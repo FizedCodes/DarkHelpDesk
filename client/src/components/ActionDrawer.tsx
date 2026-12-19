@@ -52,7 +52,7 @@ export function ActionDrawer({ host, onClose }: { host: FriendHost; onClose: () 
   };
 
   return (
-    <div className="fixed inset-0 z-40 flex justify-end bg-black/50">
+    <div className="fixed inset-0 z-50 flex justify-end bg-black/50">
       <div className="h-full w-full max-w-xl overflow-auto border-l border-[var(--line)] bg-[#10141b] p-5">
         <div className="flex items-start justify-between gap-3">
           <div>

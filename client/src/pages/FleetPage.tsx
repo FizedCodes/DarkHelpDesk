@@ -336,7 +336,7 @@ export function FleetPage() {
       {actionHost ? <ActionDrawer host={actionHost} onClose={() => setActionHost(null)} /> : null}
 
       {scanHost ? (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/60 p-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
           <div className="panel flex h-[80vh] w-full max-w-4xl flex-col p-4">
             <div className="mb-3 flex items-center justify-between">
               <h2 className="font-semibold">
@@ -353,7 +353,7 @@ export function FleetPage() {
       ) : null}
 
       {shotHost ? (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/60 p-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
           <div className="panel max-h-[85vh] w-full max-w-5xl overflow-auto p-4">
             <div className="mb-3 flex items-center justify-between">
               <div>
@@ -406,7 +406,7 @@ export function FleetPage() {
       ) : null}
 
       {compareHost && compareCache ? (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/60 p-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
           <div className="panel max-h-[85vh] w-full max-w-6xl overflow-auto p-4">
             <div className="mb-3 flex items-center justify-between">
               <h2 className="font-semibold">

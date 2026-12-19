@@ -26,6 +26,8 @@ export function TerminalPane({ host }: { host: FriendHost }) {
     socketRef.current?.close();
     socketRef.current = null;
     setConnected(false);
+    setConnecting(false);
+    setProgress(null);
     setStatus("Disconnected");
     setRouteLabel(null);
   };
@@ -66,6 +68,7 @@ export function TerminalPane({ host }: { host: FriendHost }) {
       }
       if (msg.type === "error" && msg.message) {
         setConnecting(false);
+        setProgress(null);
         setStatus(msg.message);
         term.writeln(`\r\n\x1b[31m${msg.message}\x1b[0m`);
       }
@@ -73,6 +76,7 @@ export function TerminalPane({ host }: { host: FriendHost }) {
     socket.onclose = () => {
       setConnected(false);
       setConnecting(false);
+      setProgress(null);
       setStatus((prev) => (prev === "Connecting..." ? "Connection closed" : prev === "Disconnected" ? prev : "Disconnected"));
     };
   };

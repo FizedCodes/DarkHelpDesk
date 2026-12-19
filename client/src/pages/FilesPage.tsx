@@ -104,6 +104,16 @@ export function FilesPage() {
       setParams(nextParams, { replace: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+      const fallbackPath = /^[A-Za-z]:\\?$/.test(nextPath) ? `${nextPath.slice(0, 2)}\\` : nextPath;
+      if (existing) {
+        setActiveId(existing.id);
+      } else if (active && reuse) {
+        setTabs((prev) => prev.map((tab) => (tab.id === active.id ? { ...tab, path: fallbackPath, entries: [] } : tab)));
+      } else {
+        const id = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+        setTabs((prev) => [...prev, { id, path: fallbackPath, parent: null, entries: [] }]);
+        setActiveId(id);
+      }
     } finally {
       setLoading(false);
     }
@@ -140,9 +150,13 @@ export function FilesPage() {
   }, [selected?.id]);
 
   const crumbs = useMemo(() => {
+    const driveRoot = path.match(/^([A-Za-z]:)\\?/);
+    if (driveRoot && /^[A-Za-z]:\\?$/.test(path)) {
+      return [{ label: `${driveRoot[1]}\\`, path: `${driveRoot[1]}\\` }];
+    }
     const parts = path.replace(/\\$/, "").split("\\");
     return parts.map((part, index) => ({
-      label: part,
+      label: index === 0 && /^[A-Za-z]:$/.test(part) ? `${part}\\` : part,
       path: index === 0 ? `${part}\\` : `${parts.slice(0, index + 1).join("\\")}`,
     }));
   }, [path]);

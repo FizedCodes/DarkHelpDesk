@@ -385,7 +385,7 @@ function KillDialog({
   };
 
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/60 p-4" role="dialog" aria-modal="true">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="dialog" aria-modal="true">
       <div className="panel w-full max-w-lg p-5">
         <h2 className="text-lg font-semibold">Kill {target.name}?</h2>
         <p className="mt-1 text-sm text-[var(--muted)]">

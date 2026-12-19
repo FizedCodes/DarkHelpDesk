@@ -469,26 +469,37 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
       <div ref={stageRef} className={`panel relative min-h-0 flex-1 overflow-hidden ${live ? "desktop-live bg-black" : "desktop-preview bg-[#0b1016]"}`}>
         {showPreview ? (
           <div className="absolute inset-0 z-10 flex gap-2 overflow-auto p-2">
-            {(previewMonitors.length > 0 ? previewMonitors : orderedMonitors).map((item, index) => {
-              const file = "file" in item ? (item as MonitorLayout).file : previewCache?.files[index];
-              return (
-                <div
-                  key={item.id}
-                  className="relative min-w-[280px] flex-1 overflow-hidden rounded border border-[#3d4b61] bg-[#10161f]"
-                  style={{ aspectRatio: `${item.width || 16} / ${item.height || 9}` }}
-                >
-                  <div className="absolute left-2 top-2 z-10 rounded bg-black/60 px-2 py-0.5 text-[10px]">
-                    Preview · VNC Disconnected · {item.width}×{item.height}
-                    {item.primary ? " · Primary" : ""}
+            {(previewMonitors.length > 0 ? previewMonitors : orderedMonitors).length > 0 ? (
+              (previewMonitors.length > 0 ? previewMonitors : orderedMonitors).map((item, index) => {
+                const file = "file" in item ? (item as MonitorLayout).file : previewCache?.files[index];
+                return (
+                  <div
+                    key={item.id}
+                    className="relative min-w-[280px] flex-1 overflow-hidden rounded border border-[#3d4b61] bg-[#10161f]"
+                    style={{ aspectRatio: `${item.width || 16} / ${item.height || 9}` }}
+                  >
+                    <div className="absolute left-2 top-2 z-10 rounded bg-black/60 px-2 py-0.5 text-[10px]">
+                      Preview · VNC Disconnected · {item.width}×{item.height}
+                      {item.primary ? " · Primary" : ""}
+                    </div>
+                    {file && selected ? (
+                      <img src={screenshotCacheUrl(selected.id, "latest", file)} alt={item.name} className="h-full w-full object-contain" />
+                    ) : (
+                      <div className="flex h-full items-center justify-center px-4 text-center text-sm text-[var(--muted)]">
+                        No cached screenshot yet. Press Preview.
+                      </div>
+                    )}
                   </div>
-                  {file && selected ? (
-                    <img src={screenshotCacheUrl(selected.id, "latest", file)} alt={item.name} className="h-full w-full object-contain" />
-                  ) : (
-                    <div className="flex h-full items-center justify-center text-sm text-[var(--muted)]">No cached screenshot yet. Press Preview.</div>
-                  )}
+                );
+              })
+            ) : (
+              <div className="relative min-h-[240px] min-w-[280px] flex-1 overflow-hidden rounded border border-[#3d4b61] bg-[#10161f]">
+                <div className="absolute left-2 top-2 z-10 rounded bg-black/60 px-2 py-0.5 text-[10px]">Preview · VNC Disconnected</div>
+                <div className="flex h-full items-center justify-center px-4 text-center text-sm text-[var(--muted)]">
+                  {previewBusy ? "Loading monitor preview…" : "No cached screenshot yet. Press Preview."}
                 </div>
-              );
-            })}
+              </div>
+            )}
           </div>
         ) : null}
         {sideBySide && live ? (
@@ -527,7 +538,7 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
         </p>
       ) : null}
       {shotOpen ? (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/60 p-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
           <div className="panel max-h-[85vh] w-full max-w-5xl overflow-auto p-4">
             <div className="mb-3 flex items-center justify-between">
               <div>

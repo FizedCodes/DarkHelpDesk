@@ -55,14 +55,14 @@ export function Layout({
   }, [selected?.id, selected?.status?.online]);
 
   return (
-    <div className="flex h-screen overflow-hidden">
-      <aside className="flex h-screen w-[230px] shrink-0 flex-col border-r border-[var(--line)] bg-[#10141b]">
-        <div className="px-5 py-5">
+    <div className="flex h-screen flex-col overflow-hidden md:flex-row">
+      <aside className="flex w-full shrink-0 flex-col border-b border-[var(--line)] bg-[#10141b] md:h-screen md:w-[230px] md:border-b-0 md:border-r">
+        <div className="px-5 py-4 md:py-5">
           <div className="text-xs uppercase tracking-[0.22em] text-[var(--accent)]">Lab Panel</div>
           <div className="mt-1 text-xl font-semibold">DarkHelpDesk</div>
           <div className="mt-1 text-xs text-[var(--muted)]">ZeroTier SSH fleet</div>
         </div>
-        <nav className="min-h-0 flex-1 space-y-1 overflow-y-auto px-3 pb-3">
+        <nav className="flex gap-1 overflow-x-auto px-3 pb-3 md:min-h-0 md:flex-1 md:flex-col md:space-y-1 md:overflow-y-auto">
           {links.map((link) => (
             <NavLink
               key={link.to}

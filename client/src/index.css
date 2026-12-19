@@ -197,7 +197,7 @@ select {
 
 .log-fab {
   position: fixed;
-  z-index: 45;
+  z-index: 35;
   width: 42px;
   height: 42px;
   border-radius: 999px;
@@ -209,17 +209,29 @@ select {
 
 .log-drawer {
   position: fixed;
-  z-index: 44;
-  left: 16px;
+  z-index: 34;
+  left: 246px;
   right: 16px;
   bottom: 16px;
   padding: 12px;
+}
+
+@media (max-width: 767px) {
+  .log-drawer {
+    left: 16px;
+  }
 }
 
 .ssh-steps {
   display: grid;
   gap: 6px;
   grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+@media (max-width: 720px) {
+  .ssh-steps {
+    grid-template-columns: 1fr 1fr;
+  }
 }
 
 .ssh-step {
