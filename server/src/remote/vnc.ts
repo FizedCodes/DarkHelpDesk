@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { Client } from "ssh2";
 import type { FriendHost } from "../types.js";
-import { execCommand, powershellEncoded, SshGateway } from "../ssh/client.js";
+import { execCommand, powershellCommand, SshGateway } from "../ssh/client.js";
 import {
   interactiveMonitorScript,
   MONITOR_QUERY_SCRIPT,
@@ -95,7 +95,7 @@ export async function listVncToolFiles(dir: string): Promise<string[]> {
 export async function queryRemoteMonitors(conn: Client): Promise<MonitorBounds[]> {
   const taskName = `DarkHelpDesk-Mon-${crypto.randomUUID().slice(0, 8)}`;
   try {
-    const interactive = await execCommand(conn, powershellEncoded(interactiveMonitorScript(taskName)), { timeoutMs: 30_000 });
+    const interactive = await execCommand(conn, powershellCommand(interactiveMonitorScript(taskName)), { timeoutMs: 30_000 });
     if (!interactive.code) {
       const parsed = parseMonitorBounds(interactive.stdout);
       if (parsed.length > 0) return parsed;
@@ -103,9 +103,9 @@ export async function queryRemoteMonitors(conn: Client): Promise<MonitorBounds[]
   } catch {
     // Fall back to the SSH session query.
   } finally {
-    await execCommand(conn, powershellEncoded(monitorCleanupScript(taskName)), { timeoutMs: 20_000 }).catch(() => undefined);
+    await execCommand(conn, powershellCommand(monitorCleanupScript(taskName)), { timeoutMs: 20_000 }).catch(() => undefined);
   }
-  const fallback = await execCommand(conn, powershellEncoded(MONITOR_QUERY_SCRIPT), { timeoutMs: 20_000 });
+  const fallback = await execCommand(conn, powershellCommand(MONITOR_QUERY_SCRIPT), { timeoutMs: 20_000 });
   return parseMonitorBounds(fallback.stdout);
 }
 
@@ -150,8 +150,8 @@ export class VncSessionManager {
     const serviceName = `${SERVICE_PREFIX}${crypto.randomUUID().slice(0, 8)}`;
     try {
       // Remove anything a crashed or disconnected earlier session left behind before reusing the folder.
-      await execCommand(resolved.conn, powershellEncoded(vncCleanupScript(null)), { timeoutMs: CLEANUP_TIMEOUT_MS });
-      await execCommand(resolved.conn, powershellEncoded(`New-Item -ItemType Directory -Force -Path '${REMOTE_DIR}' | Out-Null`), {
+      await execCommand(resolved.conn, powershellCommand(vncCleanupScript(null)), { timeoutMs: CLEANUP_TIMEOUT_MS });
+      await execCommand(resolved.conn, powershellCommand(`New-Item -ItemType Directory -Force -Path '${REMOTE_DIR}' | Out-Null`), {
         timeoutMs: 20_000,
       });
       const files = await listVncToolFiles(this.toolsDir);
@@ -162,7 +162,7 @@ export class VncSessionManager {
         }
       });
       const remoteExe = `${REMOTE_DIR}\\${path.basename(tools.binary)}`;
-      const start = await execCommand(resolved.conn, powershellEncoded(startVncScript(tools.kind, remoteExe, serviceName, password)), {
+      const start = await execCommand(resolved.conn, powershellCommand(startVncScript(tools.kind, remoteExe, serviceName, password)), {
         timeoutMs: START_TIMEOUT_MS,
       });
       if ((start.code && start.code !== 0) || !start.stdout.includes("VNC_READY")) {
@@ -222,7 +222,7 @@ export class VncSessionManager {
    * the gateway so the SYSTEM service, firewall rule and temp folder never linger.
    */
   private async cleanup(host: FriendHost, conn: Client, serviceName: string): Promise<boolean> {
-    const script = powershellEncoded(vncCleanupScript(serviceName));
+    const script = powershellCommand(vncCleanupScript(serviceName));
     try {
       await execCommand(conn, script, { timeoutMs: CLEANUP_TIMEOUT_MS });
       return true;

@@ -33,7 +33,24 @@ export async function loadPrivateKey(keyPath: string): Promise<Buffer> {
   }
 }
 
-export function connectSsh(target: SshTarget, privateKey: Buffer, timeoutMs = 15000): Promise<Client> {
+export interface ConnectOptions {
+  keepaliveInterval?: number;
+  keepaliveCountMax?: number;
+  onSessionError?: (err: Error) => void;
+}
+
+function logSessionError(target: SshTarget, err: Error): void {
+  console.warn(`[ssh] ${target.username}@${target.host}:${target.port} session error: ${err.message}`);
+}
+
+/**
+ * The client keeps a permanent 'error' listener for its whole life. ssh2 can
+ * emit 'error' long after 'ready' (keepalive timeout when a friend PC drops,
+ * ECONNRESET, a dead reverse tunnel), and an EventEmitter 'error' with no
+ * listener crashes the whole Node process. After 'ready' the error ends just
+ * this connection; ssh2 then emits 'close', which callers use for cleanup.
+ */
+export function connectSsh(target: SshTarget, privateKey: Buffer, timeoutMs = 15000, options: ConnectOptions = {}): Promise<Client> {
   const conn = new Client();
   const config: ConnectConfig = {
     host: target.host,
@@ -41,21 +58,32 @@ export function connectSsh(target: SshTarget, privateKey: Buffer, timeoutMs = 15
     username: target.username,
     privateKey,
     readyTimeout: timeoutMs,
-    keepaliveInterval: 10000,
+    keepaliveInterval: options.keepaliveInterval ?? 10000,
+    keepaliveCountMax: options.keepaliveCountMax ?? 3,
   };
 
   return new Promise((resolve, reject) => {
-    const onError = (err: Error) => {
-      conn.removeListener("ready", onReady);
-      reject(new SshError(err.message));
-    };
+    let ready = false;
+    conn.on("error", (err: Error) => {
+      if (!ready) {
+        conn.removeListener("ready", onReady);
+        conn.end();
+        reject(new SshError(err.message));
+        return;
+      }
+      (options.onSessionError ?? ((e: Error) => logSessionError(target, e)))(err);
+      conn.end();
+    });
     const onReady = () => {
-      conn.removeListener("error", onError);
+      ready = true;
       resolve(conn);
     };
     conn.once("ready", onReady);
-    conn.once("error", onError);
-    conn.connect(config);
+    try {
+      conn.connect(config);
+    } catch (err) {
+      reject(new SshError(err instanceof Error ? err.message : String(err)));
+    }
   });
 }
 
@@ -141,49 +169,86 @@ export class SshGateway {
   }
 }
 
-export interface ExecOptions {
-  timeoutMs?: number;
+/**
+ * A command to run over `exec`, with an optional payload written to its stdin
+ * and then EOF. Windows OpenSSH runs `exec` commands through `cmd.exe /c`,
+ * which rejects command lines over 8,191 characters ("The command line is too
+ * long."), so large payloads must travel over stdin, never the command line.
+ */
+export interface RemoteCommand {
+  command: string;
+  stdin?: string;
 }
 
-export function execCommand(
+export const CMD_EXE_MAX_COMMAND_LINE = 8191;
+/** Headroom for the `cmd.exe /c ` prefix and quoting sshd adds. */
+export const MAX_REMOTE_COMMAND_LENGTH = 8000;
+
+export interface ExecOptions {
+  timeoutMs?: number;
+  /** Receives the live channel, e.g. so a caller can cancel it. */
+  onChannel?: (stream: ClientChannel) => void;
+}
+
+function toRemoteCommand(command: string | RemoteCommand): RemoteCommand {
+  return typeof command === "string" ? { command } : command;
+}
+
+/**
+ * Opens an exec channel, writes stdin (if any) then EOF, and settles exactly
+ * once on exit, channel error, connection loss, or timeout. Every channel gets
+ * an 'error' listener so a dying connection can never surface as an
+ * unhandled 'error' event.
+ */
+function runExec(
   conn: Client,
-  command: string,
-  options: ExecOptions = {},
-): Promise<{ stdout: string; stderr: string; code: number | null }> {
+  input: string | RemoteCommand,
+  options: ExecOptions,
+  attach: (stream: ClientChannel) => void,
+): Promise<{ code: number | null }> {
+  const cmd = toRemoteCommand(input);
   return new Promise((resolve, reject) => {
+    if (cmd.command.length > MAX_REMOTE_COMMAND_LENGTH) {
+      reject(
+        new SshError(
+          `Remote command line is ${cmd.command.length} characters; Windows cmd.exe allows ${CMD_EXE_MAX_COMMAND_LINE}. Send large scripts over stdin.`,
+        ),
+      );
+      return;
+    }
     let settled = false;
     let timer: NodeJS.Timeout | undefined;
+    let channel: ClientChannel | undefined;
     const finish = (fn: () => void) => {
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
+      conn.removeListener("close", onConnClose);
       fn();
     };
+    const onConnClose = () => finish(() => reject(new SshError("SSH connection closed before the remote command finished")));
+    conn.once("close", onConnClose);
     try {
-      conn.exec(command, (err, stream) => {
+      conn.exec(cmd.command, (err, stream) => {
         if (err) {
           finish(() => reject(new SshError(err.message)));
           return;
         }
-        let stdout = "";
-        let stderr = "";
+        channel = stream;
+        stream.on("error", (streamErr: Error) => finish(() => reject(new SshError(streamErr.message))));
+        stream.stderr.on("error", () => undefined);
         if (options.timeoutMs && options.timeoutMs > 0) {
           timer = setTimeout(() => {
             finish(() => reject(new SshError(`Remote command timed out after ${options.timeoutMs} ms`)));
-            stream.close();
+            channel?.close();
           }, options.timeoutMs);
           timer.unref?.();
         }
-        stream.on("data", (chunk: Buffer) => {
-          stdout += chunk.toString("utf8");
-        });
-        stream.stderr.on("data", (chunk: Buffer) => {
-          stderr += chunk.toString("utf8");
-        });
-        stream.on("error", (streamErr: Error) => finish(() => reject(new SshError(streamErr.message))));
-        stream.on("close", (code: number | null) => {
-          finish(() => resolve({ stdout, stderr, code }));
-        });
+        attach(stream);
+        options.onChannel?.(stream);
+        stream.on("close", (code: number | null) => finish(() => resolve({ code: code ?? null })));
+        if (cmd.stdin !== undefined) stream.end(cmd.stdin);
+        else stream.end();
       });
     } catch (err) {
       finish(() => reject(new SshError(err instanceof Error ? err.message : String(err))));
@@ -191,21 +256,33 @@ export function execCommand(
   });
 }
 
+export async function execCommand(
+  conn: Client,
+  command: string | RemoteCommand,
+  options: ExecOptions = {},
+): Promise<{ stdout: string; stderr: string; code: number | null }> {
+  let stdout = "";
+  let stderr = "";
+  const { code } = await runExec(conn, command, options, (stream) => {
+    stream.on("data", (chunk: Buffer) => {
+      stdout += chunk.toString("utf8");
+    });
+    stream.stderr.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString("utf8");
+    });
+  });
+  return { stdout, stderr, code };
+}
+
 export function execStream(
   conn: Client,
-  command: string,
+  command: string | RemoteCommand,
   onLine: (line: string, stream: "stdout" | "stderr") => void,
+  options: ExecOptions = {},
 ): Promise<{ code: number | null }> {
-  return new Promise((resolve, reject) => {
-    conn.exec(command, (err, stream) => {
-      if (err) {
-        reject(new SshError(err.message));
-        return;
-      }
-      attachLineReader(stream, "stdout", onLine);
-      attachLineReader(stream.stderr, "stderr", onLine);
-      stream.on("close", (code: number | null) => resolve({ code }));
-    });
+  return runExec(conn, command, options, (stream) => {
+    attachLineReader(stream, "stdout", onLine);
+    attachLineReader(stream.stderr, "stderr", onLine);
   });
 }
 
@@ -223,6 +300,7 @@ function attachLineReader(
   });
   stream.on("end", () => {
     if (buffer.length > 0) onLine(buffer, which);
+    buffer = "";
   });
 }
 
@@ -237,8 +315,32 @@ export function openShell(
         reject(new SshError(err.message));
         return;
       }
+      stream.on("error", () => undefined);
+      stream.stderr.on("error", () => undefined);
       resolve(stream);
     });
+  });
+}
+
+/**
+ * Opens a direct-tcpip channel. `forwardOut` throws synchronously on a dead
+ * connection and the remote side can refuse it ("connect failed: No route to
+ * host"); both become a rejected promise for this one tunnel only.
+ */
+export function openForward(conn: Client, dstHost: string, dstPort: number): Promise<ClientChannel> {
+  return new Promise((resolve, reject) => {
+    try {
+      conn.forwardOut("127.0.0.1", 0, dstHost, dstPort, (err, stream) => {
+        if (err || !stream) {
+          reject(new SshError(err?.message ?? `Unable to open tunnel to ${dstHost}:${dstPort}`));
+          return;
+        }
+        stream.on("error", () => undefined);
+        resolve(stream);
+      });
+    } catch (err) {
+      reject(new SshError(err instanceof Error ? err.message : String(err)));
+    }
   });
 }
 
@@ -249,6 +351,7 @@ export function openSftp(conn: Client): Promise<SFTPWrapper> {
         reject(new SshError(err.message));
         return;
       }
+      sftp.on("error", () => undefined);
       resolve(sftp);
     });
   });
@@ -282,9 +385,29 @@ export function encodePowerShell(script: string): string {
   return Buffer.from(script, "utf16le").toString("base64");
 }
 
-export function powershellEncoded(script: string, extra = ""): string {
-  return `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass ${extra} -EncodedCommand ${encodePowerShell(script)}`.replace(
-    /\s+/g,
-    " ",
-  );
+/**
+ * Fixed stdin loader: reads the whole of stdin (base64 UTF-16LE, so it is
+ * immune to the console code page and CRLF translation), then runs it as one
+ * script block. Running it as a block (rather than `-Command -`, which feeds
+ * stdin line by line like an interactive prompt) keeps multi-line statements,
+ * `else` on its own line, here-strings, `throw` (exit 1) and `exit N` intact.
+ */
+export const POWERSHELL_STDIN_LOADER =
+  "$d=[Console]::In.ReadToEnd() -replace '\\s','';& ([ScriptBlock]::Create([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($d))))";
+
+const POWERSHELL_LOADER_COMMAND = `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -OutputFormat Text -EncodedCommand ${encodePowerShell(POWERSHELL_STDIN_LOADER)}`;
+
+/**
+ * Runs a PowerShell script of any size over `exec` without a temp file: the
+ * command line is the short, constant loader (also safe when the remote
+ * default shell is PowerShell, since it contains no quotes or `$` to expand)
+ * and the script itself is streamed over stdin. Runs in the SSH session, so it
+ * never creates a window on the friend's desktop.
+ */
+export function powershellCommand(script: string): RemoteCommand {
+  return { command: POWERSHELL_LOADER_COMMAND, stdin: `${encodePowerShell(script)}\n` };
+}
+
+export function decodePowerShellStdin(stdin: string): string {
+  return Buffer.from(stdin.replace(/\s/g, ""), "base64").toString("utf16le");
 }

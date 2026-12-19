@@ -1,7 +1,7 @@
 import type { Express } from "express";
 import express from "express";
 import type { AppContext } from "../app.js";
-import { execCommand, powershellEncoded } from "../ssh/client.js";
+import { execCommand, execStream, powershellCommand } from "../ssh/client.js";
 import { runNetworkCheck } from "./network.js";
 import { bloatCheckScript, folderScanScript, parseScanLine, scanCommand, type SizeScanStore } from "./scan.js";
 import { listingPayload, sftpDelete, sftpList, sftpMkdir, sftpReadFile, sftpRename, sftpStat, sftpWriteFile, withSftp } from "./sftp.js";
@@ -86,7 +86,7 @@ export function registerRemoteRoutes(app: Express, ctx: AppContext, remote: Remo
         const pins = await ctx.ssh.withSsh(host, async (conn) => {
           const result = await execCommand(
             conn,
-            powershellEncoded(`
+            powershellCommand(`
 Write-Output ("Desktop=" + [Environment]::GetFolderPath('Desktop'))
 Write-Output ("Downloads=" + (Join-Path $env:USERPROFILE 'Downloads'))
 Write-Output ("AppDataLocal=" + $env:LOCALAPPDATA)
@@ -268,7 +268,7 @@ Write-Output 'Root=C:\\'
     try {
       const host = await requireHost(ctx, String(req.params.id));
       const gateway = await ctx.ssh.withSsh(host, async (conn) => {
-        const result = await execCommand(conn, powershellEncoded(GATEWAY_SCRIPT));
+        const result = await execCommand(conn, powershellCommand(GATEWAY_SCRIPT));
         return result.stdout.trim() || null;
       });
       res.json({ gateway });
@@ -319,27 +319,16 @@ async function runScan(
     resolved = await ctx.ssh.connect(host);
     const conn = resolved.conn;
     remote.scans.attach(scanId, conn);
-    await new Promise<void>((resolve, reject) => {
-      conn.exec(scanCommand(script), (err, stream) => {
-        if (err) {
-          reject(err);
-          return;
-        }
-        remote.scans.attach(scanId, conn, stream);
-        let buffer = "";
-        stream.on("data", (chunk: Buffer) => {
-          buffer += chunk.toString("utf8");
-          const lines = buffer.split(/\r?\n/);
-          buffer = lines.pop() ?? "";
-          for (const line of lines) {
-            const item = parseScanLine(line, basePath);
-            if (item) remote.scans.addItem(scanId, item);
-          }
-        });
-        stream.on("close", () => resolve());
-        stream.on("error", reject);
-      });
-    });
+    await execStream(
+      conn,
+      scanCommand(script),
+      (line, which) => {
+        if (which !== "stdout") return;
+        const item = parseScanLine(line, basePath);
+        if (item) remote.scans.addItem(scanId, item);
+      },
+      { onChannel: (stream) => remote.scans.attach(scanId, conn, stream) },
+    );
     const current = remote.scans.get(scanId);
     if (current?.status === "running") remote.scans.finish(scanId, "done");
   } catch (err) {

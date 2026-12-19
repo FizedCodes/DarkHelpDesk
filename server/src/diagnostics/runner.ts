@@ -3,7 +3,7 @@ import { JobStore } from "../jobs.js";
 import { ArchiveStore, buildDiagnosis } from "../logs/archive.js";
 import { formatBanner, formatLiveLine } from "../logs/format.js";
 import { LiveLog } from "../logs/live.js";
-import { powershellEncoded, type SshGateway } from "../ssh/client.js";
+import { powershellCommand, type SshGateway } from "../ssh/client.js";
 import { execStream } from "../ssh/client.js";
 import { routeLabel } from "../ssh/routes.js";
 import type { FriendHost, JobRecord } from "../types.js";
@@ -46,7 +46,7 @@ async function runSilentScan(
   try {
     await ssh.withSsh(host, async (conn, route) => {
       await emit(`Connected via ${routeLabel(route)}`);
-      const command = powershellEncoded(DIAGNOSTIC_SCRIPT);
+      const command = powershellCommand(DIAGNOSTIC_SCRIPT);
       await execStream(conn, command, (line, stream) => {
         const text = stream === "stderr" ? `stderr: ${line}` : line;
         collected.push(text);

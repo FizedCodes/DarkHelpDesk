@@ -1,5 +1,5 @@
 import type { Client } from "ssh2";
-import { execCommand, powershellEncoded } from "../ssh/client.js";
+import { execCommand, powershellCommand } from "../ssh/client.js";
 import { withSftp, sftpWriteFile, sftpReadFile } from "./sftp.js";
 import { buildNetworkVerdict, parseWifiSignal, type RemoteDesktopReady } from "./verdict.js";
 
@@ -87,7 +87,7 @@ export async function runNetworkCheck(conn: Client): Promise<NetworkCheckResult>
   const latencyMs = average(samples);
   const jitterMs = samples.length > 1 ? average(samples.slice(1).map((value, idx) => Math.abs(value - samples[idx]))) : 0;
   const sshMbps = await measureSftpThroughput(conn);
-  const inspect = await execCommand(conn, powershellEncoded(INSPECT_SCRIPT), { timeoutMs: 30_000 });
+  const inspect = await execCommand(conn, powershellCommand(INSPECT_SCRIPT), { timeoutMs: 30_000 });
   const raw = `${inspect.stdout}\n${inspect.stderr}`.trim();
   const wifi = parseWifiSignal(raw);
   const adapterType = detectAdapterType(raw);
@@ -147,7 +147,7 @@ async function measureSftpThroughput(conn: Client): Promise<number | null> {
   } catch {
     return null;
   } finally {
-    await execCommand(conn, powershellEncoded(`Remove-Item -Force '${remote}' -ErrorAction SilentlyContinue`)).catch(() => undefined);
+    await execCommand(conn, powershellCommand(`Remove-Item -Force '${remote}' -ErrorAction SilentlyContinue`)).catch(() => undefined);
   }
 }
 

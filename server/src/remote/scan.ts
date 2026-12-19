@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import type { Client, ClientChannel } from "ssh2";
-import { powershellEncoded } from "../ssh/client.js";
+import { powershellCommand, type RemoteCommand } from "../ssh/client.js";
 import { normalizeRemotePath } from "./winpath.js";
 
 export interface SizeScanItem {
@@ -166,6 +166,6 @@ export class SizeScanStore {
   }
 }
 
-export function scanCommand(script: string): string {
-  return powershellEncoded(script);
+export function scanCommand(script: string): RemoteCommand {
+  return powershellCommand(script);
 }

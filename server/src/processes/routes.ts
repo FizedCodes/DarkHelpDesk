@@ -1,7 +1,7 @@
 import type { Express } from "express";
 import { z } from "zod";
 import type { AppContext } from "../app.js";
-import { execCommand, powershellEncoded } from "../ssh/client.js";
+import { execCommand, powershellCommand } from "../ssh/client.js";
 import { routeLabel } from "../ssh/routes.js";
 import { isProtectedProcess } from "./guard.js";
 import { parseKillOutput, parseProcessOutput, ProcessParseError } from "./parse.js";
@@ -21,7 +21,7 @@ export function registerProcessRoutes(app: Express, ctx: AppContext): void {
     try {
       const host = await requireHost(ctx, String(req.params.id));
       const result = await ctx.ssh.withSsh(host, async (conn, route) => {
-        const output = await execCommand(conn, powershellEncoded(PROCESS_QUERY_SCRIPT), { timeoutMs: QUERY_TIMEOUT_MS });
+        const output = await execCommand(conn, powershellCommand(PROCESS_QUERY_SCRIPT), { timeoutMs: QUERY_TIMEOUT_MS });
         return { snapshot: parseProcessOutput(output.stdout), route };
       });
       res.json({ ...result.snapshot, route: result.route, routeLabel: routeLabel(result.route) });
@@ -48,7 +48,7 @@ export function registerProcessRoutes(app: Express, ctx: AppContext): void {
         return;
       }
       const outcome = await ctx.ssh.withSsh(host, async (conn) => {
-        const output = await execCommand(conn, powershellEncoded(killProcessScript({ pid, tree, expectedName: name })), {
+        const output = await execCommand(conn, powershellCommand(killProcessScript({ pid, tree, expectedName: name })), {
           timeoutMs: KILL_TIMEOUT_MS,
         });
         return parseKillOutput(`${output.stdout}\n${output.stderr}`);
