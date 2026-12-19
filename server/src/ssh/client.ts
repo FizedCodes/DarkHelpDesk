@@ -1,9 +1,11 @@
 import fs from "node:fs/promises";
+import type { Socket } from "node:net";
 import { Client, type ClientChannel, type ConnectConfig, type SFTPWrapper } from "ssh2";
-import type { FriendHost, SshRouteId } from "../types.js";
+import type { FriendHost, Socks5Prefs, SshRouteId } from "../types.js";
 import { DashboardStore } from "../dashboard/store.js";
 import { tcpProbe } from "../hosts/probe.js";
 import { planRoutes, routeLabel, type RouteAttempt } from "./routes.js";
+import { socks5Connect } from "./socks.js";
 
 export interface SshTarget {
   host: string;
@@ -37,6 +39,7 @@ export interface ConnectOptions {
   keepaliveInterval?: number;
   keepaliveCountMax?: number;
   onSessionError?: (err: Error) => void;
+  sock?: Socket;
 }
 
 function logSessionError(target: SshTarget, err: Error): void {
@@ -60,6 +63,7 @@ export function connectSsh(target: SshTarget, privateKey: Buffer, timeoutMs = 15
     readyTimeout: timeoutMs,
     keepaliveInterval: options.keepaliveInterval ?? 10000,
     keepaliveCountMax: options.keepaliveCountMax ?? 3,
+    sock: options.sock,
   };
 
   return new Promise((resolve, reject) => {
@@ -115,16 +119,16 @@ export class SshGateway {
   ) {}
 
   plan(host: FriendHost) {
-    return planRoutes(host, this.dashboard.getRoute());
+    return planRoutes(host, this.dashboard.getRoute(), this.dashboard.getSocks5());
   }
 
   async resolveReachable(host: FriendHost): Promise<RouteAttempt> {
     const plan = this.plan(host);
     const errors: string[] = [];
     for (const attempt of plan.attempts) {
-      const probe = await tcpProbe(attempt.endpoint.host, attempt.endpoint.port, this.probeTimeoutMs);
+      const probe = await probeAttempt(attempt, this.probeTimeoutMs);
       if (probe.online) return attempt;
-      errors.push(`${routeLabel(attempt.id)} ${attempt.endpoint.host}:${attempt.endpoint.port} (${probe.error ?? "unreachable"})`);
+      errors.push(`${describeAttempt(attempt)} (${probe.error ?? "unreachable"})`);
     }
     throw new SshError(`No SSH route reachable for ${host.name}: ${errors.join("; ")}`);
   }
@@ -134,17 +138,13 @@ export class SshGateway {
     const plan = this.plan(host);
     const errors: string[] = [];
     for (const attempt of plan.attempts) {
-      const probe = await tcpProbe(attempt.endpoint.host, attempt.endpoint.port, this.probeTimeoutMs);
+      const probe = await probeAttempt(attempt, this.probeTimeoutMs);
       if (!probe.online) {
-        errors.push(`${routeLabel(attempt.id)} unreachable: ${probe.error ?? "TCP probe failed"}`);
+        errors.push(`${describeAttempt(attempt)} unreachable: ${probe.error ?? "TCP probe failed"}`);
         continue;
       }
       try {
-        const conn = await connectSsh(
-          { host: attempt.endpoint.host, port: attempt.endpoint.port, username: host.sshUsername },
-          key,
-          this.connectTimeoutMs,
-        );
+        const conn = await connectAttempt(attempt, host.sshUsername, key, this.connectTimeoutMs);
         return {
           conn,
           route: attempt.id,
@@ -153,7 +153,7 @@ export class SshGateway {
         };
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        errors.push(`${routeLabel(attempt.id)} SSH failed: ${message}`);
+        errors.push(`${describeAttempt(attempt)} SSH failed: ${message}`);
       }
     }
     throw new SshError(`Unable to open SSH session to ${host.name}: ${errors.join("; ")}`);
@@ -411,3 +411,49 @@ export function powershellCommand(script: string): RemoteCommand {
 export function decodePowerShellStdin(stdin: string): string {
   return Buffer.from(stdin.replace(/\s/g, ""), "base64").toString("utf16le");
 }
+
+export function describeAttempt(attempt: RouteAttempt): string {
+  if (attempt.socks5?.enabled) {
+    return `${routeLabel(attempt.id)} via SOCKS5 ${attempt.socks5.host}:${attempt.socks5.port} → ${attempt.endpoint.host}:${attempt.endpoint.port}`;
+  }
+  return `${routeLabel(attempt.id)} ${attempt.endpoint.host}:${attempt.endpoint.port}`;
+}
+
+export async function probeAttempt(
+  attempt: RouteAttempt,
+  timeoutMs: number,
+): Promise<{ online: boolean; latencyMs: number | null; error: string | null }> {
+  if (attempt.socks5?.enabled) {
+    return tcpProbe(attempt.socks5.host, attempt.socks5.port, timeoutMs);
+  }
+  return tcpProbe(attempt.endpoint.host, attempt.endpoint.port, timeoutMs);
+}
+
+export async function connectAttempt(
+  attempt: RouteAttempt,
+  username: string,
+  privateKey: Buffer,
+  timeoutMs: number,
+): Promise<Client> {
+  let sock: Socket | undefined;
+  if (attempt.socks5?.enabled) {
+    sock = await socks5Connect(
+      { host: attempt.socks5.host, port: attempt.socks5.port },
+      { host: attempt.endpoint.host, port: attempt.endpoint.port },
+      timeoutMs,
+    );
+  }
+  try {
+    return await connectSsh(
+      { host: attempt.endpoint.host, port: attempt.endpoint.port, username },
+      privateKey,
+      timeoutMs,
+      { sock },
+    );
+  } catch (err) {
+    sock?.destroy();
+    throw err;
+  }
+}
+
+export type { Socks5Prefs };

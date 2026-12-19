@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
 import type { ActionPreset, FriendHost, JobRecord } from "../types";
+import { useConfirm } from "./ConfirmDialog";
 import { LogView } from "./LogView";
+import { ProgressBanner } from "./ProgressBanner";
 
 export function ActionDrawer({ host, onClose }: { host: FriendHost; onClose: () => void }) {
   const [presets, setPresets] = useState<ActionPreset[]>([]);
@@ -10,6 +12,7 @@ export function ActionDrawer({ host, onClose }: { host: FriendHost; onClose: () 
   const [job, setJob] = useState<JobRecord | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const { confirm } = useConfirm();
 
   useEffect(() => {
     void api<{ presets: ActionPreset[] }>("/api/actions/presets").then((data) => setPresets(data.presets));
@@ -24,6 +27,14 @@ export function ActionDrawer({ host, onClose }: { host: FriendHost; onClose: () 
   }, [job]);
 
   const run = async () => {
+    const title = presets.find((preset) => preset.id === presetId)?.name ?? "Custom PowerShell";
+    const ok = await confirm({
+      title: "Run Visible Fix?",
+      message: "This opens a visible PowerShell window on the friend's desktop and can change system settings.",
+      target: `${host.name} · ${host.hostname} · ${title}`,
+      confirmLabel: "Run Visible Fix",
+    });
+    if (!ok) return;
     setBusy(true);
     setError(null);
     try {
@@ -94,6 +105,7 @@ export function ActionDrawer({ host, onClose }: { host: FriendHost; onClose: () 
         </button>
         {job ? (
           <div className="mt-4">
+            <ProgressBanner active={job.state === "running"} label="Visible Fix running on the friend PC" startedAt={job.startedAt} detail={job.lines.at(-1)} />
             <div className="mb-2 text-sm text-[var(--muted)]">
               Job {job.state}
               {job.error ? ` — ${job.error}` : ""}

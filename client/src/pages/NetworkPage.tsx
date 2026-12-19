@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api } from "../api";
-import { HostPicker, useHostPicker } from "../components/HostPicker";
+import { useHostPicker } from "../components/HostPicker";
+import { ProgressBanner } from "../components/ProgressBanner";
 
 interface NetworkResult {
   latencyMs: number | null;
@@ -18,16 +19,18 @@ interface NetworkResult {
 }
 
 export function NetworkPage() {
-  const { hosts, selected, setHost } = useHostPicker();
+  const { selected } = useHostPicker();
   const [params] = useSearchParams();
   const [result, setResult] = useState<NetworkResult | null>(null);
   const [busy, setBusy] = useState(false);
+  const [startedAt, setStartedAt] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const autoRan = useRef(false);
 
   const run = async () => {
     if (!selected) return;
     setBusy(true);
+    setStartedAt(new Date().toISOString());
     setError(null);
     try {
       const data = await api<{ result: NetworkResult }>(`/api/hosts/${selected.id}/network-check`, { method: "POST" });
@@ -38,6 +41,11 @@ export function NetworkPage() {
       setBusy(false);
     }
   };
+
+  useEffect(() => {
+    setResult(null);
+    autoRan.current = false;
+  }, [selected?.id]);
 
   useEffect(() => {
     if (autoRan.current || params.get("run") !== "1" || !selected) return;
@@ -53,13 +61,16 @@ export function NetworkPage() {
           <h1 className="text-2xl font-semibold">Network Check</h1>
           <p className="text-sm text-[var(--muted)]">About 5 seconds: SSH latency, throughput, Wi-Fi, and 3-hop reachability.</p>
         </div>
-        <div className="flex gap-2">
-          <HostPicker hosts={hosts} selected={selected} onChange={setHost} />
-          <button className="btn btn-accent" onClick={() => void run()} disabled={!selected || busy}>
-            {busy ? "Checking..." : "Network Check (~5s)"}
-          </button>
-        </div>
+        <button className="btn btn-accent" onClick={() => void run()} disabled={!selected || busy}>
+          {busy ? "Checking..." : "Network Check (~5s)"}
+        </button>
       </div>
+      <ProgressBanner
+        active={busy}
+        label="Network Check running"
+        startedAt={startedAt}
+        detail="Measuring SSH latency, SFTP throughput, adapter details, and hop reachability"
+      />
       {error ? <p className="mb-3 text-sm text-[var(--danger)]">{error}</p> : null}
       {result ? (
         <div className="space-y-4">

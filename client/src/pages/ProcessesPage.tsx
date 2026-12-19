@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../api";
-import { HostPicker, useHostPicker } from "../components/HostPicker";
+import { useConfirm } from "../components/ConfirmDialog";
+import { useHostPicker } from "../components/HostPicker";
+import { ProgressBanner } from "../components/ProgressBanner";
+import { withHostParam } from "../hostQuery";
 import { isProtectedProcess } from "../processGuard";
 import {
   defaultDirection,
@@ -29,10 +32,12 @@ const impactClass: Record<ProcessImpact, string> = {
 };
 
 export function ProcessesPage() {
-  const { hosts, selected, setHost } = useHostPicker();
+  const { selected } = useHostPicker();
+  const { confirm } = useConfirm();
   const navigate = useNavigate();
   const [snapshot, setSnapshot] = useState<ProcessSnapshot | null>(null);
   const [loading, setLoading] = useState(false);
+  const [startedAt, setStartedAt] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [query, setQuery] = useState("");
@@ -51,6 +56,7 @@ export function ProcessesPage() {
       const seq = ++requestSeq.current;
       inFlight.current = true;
       setLoading(true);
+      setStartedAt(new Date().toISOString());
       try {
         const data = await api<ProcessSnapshot>(`/api/hosts/${hostId}/processes`);
         if (seq === requestSeq.current) {
@@ -101,7 +107,16 @@ export function ProcessesPage() {
 
   const showInFiles = (proc: ProcessInfo) => {
     if (!hostId || !proc.folder) return;
-    navigate(`/files?host=${encodeURIComponent(hostId)}&path=${encodeURIComponent(proc.folder)}`);
+    navigate(withHostParam("/files", hostId, { path: proc.folder }));
+  };
+
+  const copyPath = async (proc: ProcessInfo) => {
+    try {
+      await navigator.clipboard.writeText(proc.pathLabel);
+      setNotice(`Copied ${proc.pathLabel}`);
+    } catch {
+      setNotice(proc.pathLabel);
+    }
   };
 
   const header = (key: ProcessSortKey, label: string, align = "text-left") => (
@@ -114,16 +129,13 @@ export function ProcessesPage() {
   );
 
   return (
-    <div>
+    <div className="min-w-0">
       <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold">Processes</h1>
           <p className="text-sm text-[var(--muted)]">Silent, read-only snapshot over SSH. Nothing appears on the friend's screen.</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <div className="w-64">
-            <HostPicker hosts={hosts} selected={selected} onChange={setHost} />
-          </div>
           <select className="input" style={{ width: "auto" }} value={autoMs} onChange={(e) => setAutoMs(Number(e.target.value))} aria-label="Auto-refresh interval">
             {AUTO_REFRESH_OPTIONS.map((option) => (
               <option key={option.value} value={option.value}>
@@ -136,6 +148,8 @@ export function ProcessesPage() {
           </button>
         </div>
       </div>
+
+      <ProgressBanner active={loading} label="Refreshing process snapshot" startedAt={startedAt} detail="Sampling CPU, RAM, GPU, and disk over SSH" />
 
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <input
@@ -172,8 +186,18 @@ export function ProcessesPage() {
       {error ? <p className="mb-3 text-sm text-[var(--danger)]">{error}</p> : null}
       {notice ? <p className="mb-3 text-sm text-[var(--ok)]">{notice}</p> : null}
 
-      <div className="panel overflow-x-auto">
-        <table className="w-full min-w-[1100px] text-sm">
+      <div className="panel min-w-0 overflow-x-auto">
+        <table className="w-full table-fixed text-sm">
+          <colgroup>
+            <col className="w-[18%]" />
+            <col className="w-[7%]" />
+            <col className="w-[7%]" />
+            <col className="w-[8%]" />
+            <col className="w-[7%]" />
+            <col className="w-[14%]" />
+            <col className="w-[24%]" />
+            <col className="w-[15%]" />
+          </colgroup>
           <thead className="border-b border-[var(--line)] text-xs uppercase tracking-[0.08em] text-[var(--muted)]">
             <tr>
               {header("name", "Program / Process")}
@@ -191,7 +215,7 @@ export function ProcessesPage() {
               const locked = proc.isProtected || isProtectedProcess(proc.name, proc.pid);
               return (
                 <tr key={proc.pid} className="border-b border-[var(--line)]/50 hover:bg-[#1b212c]">
-                  <td className="max-w-[220px] truncate px-2 py-1.5" title={proc.name}>
+                  <td className="truncate px-2 py-1.5" title={proc.name}>
                     {proc.name}
                     {locked ? <span className="badge ml-2 text-[10px]">Protected</span> : null}
                   </td>
@@ -199,12 +223,18 @@ export function ProcessesPage() {
                   <td className="mono px-2 py-1.5 text-right">{formatPercent(proc.cpuPercent, "—")}</td>
                   <td className="mono px-2 py-1.5 text-right">{formatRam(proc.ramMb)}</td>
                   <td className="mono px-2 py-1.5 text-right">{snapshot?.gpuAvailable ? formatPercent(proc.gpuPercent) : "N/A"}</td>
-                  <td className="px-2 py-1.5">
+                  <td className="truncate px-2 py-1.5">
                     <span className={`badge ${impactClass[proc.impact]}`}>{proc.impact}</span>
                     <span className="mono ml-2 text-xs text-[var(--muted)]">{formatRate(proc.ioBytesPerSec)}</span>
                   </td>
-                  <td className={`mono max-w-[360px] truncate px-2 py-1.5 text-xs ${proc.path ? "" : "text-[var(--muted)]"}`} title={proc.pathLabel}>
-                    {proc.pathLabel}
+                  <td className="px-2 py-1.5">
+                    <button
+                      className={`mono block w-full truncate text-left text-xs ${proc.path ? "" : "text-[var(--muted)]"}`}
+                      title={proc.pathLabel}
+                      onClick={() => void copyPath(proc)}
+                    >
+                      {proc.pathLabel}
+                    </button>
                   </td>
                   <td className="whitespace-nowrap px-2 py-1.5 text-right">
                     <button className="btn mr-1 text-xs" disabled={!proc.folder} onClick={() => showInFiles(proc)} title={proc.folder ?? "Path restricted"}>
@@ -236,7 +266,9 @@ export function ProcessesPage() {
       {killTarget && hostId ? (
         <KillDialog
           hostId={hostId}
+          hostLabel={selected ? `${selected.name} (${selected.hostname})` : hostId}
           target={killTarget}
+          confirm={confirm}
           onClose={() => setKillTarget(null)}
           onKilled={(message) => {
             setKillTarget(null);
@@ -251,12 +283,16 @@ export function ProcessesPage() {
 
 function KillDialog({
   hostId,
+  hostLabel,
   target,
+  confirm,
   onClose,
   onKilled,
 }: {
   hostId: string;
+  hostLabel: string;
   target: ProcessInfo;
+  confirm: (options: { title: string; message: string; target?: string; confirmLabel?: string }) => Promise<boolean>;
   onClose: () => void;
   onKilled: (message: string) => void;
 }) {
@@ -264,11 +300,20 @@ function KillDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const confirm = async () => {
+  const runKill = async () => {
     if (isProtectedProcess(target.name, target.pid)) {
       setError("This process is protected and cannot be killed.");
       return;
     }
+    const ok = await confirm({
+      title: `Kill ${target.name}?`,
+      message: tree
+        ? "The process and its child tree will be force-stopped silently. Unsaved work will be lost."
+        : "The process is force-stopped silently. Unsaved work in it will be lost.",
+      target: `${hostLabel} · ${target.name} · PID ${target.pid} · ${target.pathLabel}`,
+      confirmLabel: "End Task",
+    });
+    if (!ok) return;
     setBusy(true);
     setError(null);
     try {
@@ -301,7 +346,7 @@ function KillDialog({
           <button className="btn" onClick={onClose} disabled={busy}>
             Cancel
           </button>
-          <button className="btn btn-danger" onClick={() => void confirm()} disabled={busy}>
+          <button className="btn btn-danger" onClick={() => void runKill()} disabled={busy}>
             {busy ? "Killing..." : "Kill"}
           </button>
         </div>

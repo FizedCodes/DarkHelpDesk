@@ -3,6 +3,7 @@ import { createApp, createContext } from "./app.js";
 import { attachConsoleServer, createConsoleWss, upgradeConsole } from "./console.js";
 import { loadEnv } from "./env.js";
 import { attachVncBridge, createVncWss, upgradeVnc } from "./remote/bridge.js";
+import { proxyTunnelUpgrade } from "./remote/proxy.js";
 
 async function main(): Promise<void> {
   const env = loadEnv();
@@ -22,6 +23,18 @@ async function main(): Promise<void> {
     }
     if (url.startsWith("/ws/vnc")) {
       upgradeVnc(vncWss, req, socket, head);
+      return;
+    }
+    const proxyMatch = url.match(/^\/api\/tunnels\/([^/]+)\/proxy/);
+    if (proxyMatch) {
+      const token = readUpgradeToken(req);
+      if (!ctx.auth.isValid(token)) {
+        socket.destroy();
+        return;
+      }
+      void proxyTunnelUpgrade(ctx.remote.tunnels, decodeURIComponent(proxyMatch[1]), req, socket, head).catch(() => {
+        socket.destroy();
+      });
       return;
     }
     socket.destroy();
@@ -50,6 +63,18 @@ async function main(): Promise<void> {
       console.log("Dashboard PIN auth is enabled");
     }
   });
+}
+
+function readUpgradeToken(req: { headers: { cookie?: string }; url?: string }): string | undefined {
+  const url = new URL(req.url ?? "/", "http://localhost");
+  const queryToken = url.searchParams.get("token");
+  if (queryToken) return queryToken;
+  const cookie = req.headers.cookie ?? "";
+  const match = cookie
+    .split(";")
+    .map((part) => part.trim())
+    .find((part) => part.startsWith("dhd_session="));
+  return match ? decodeURIComponent(match.slice("dhd_session=".length)) : undefined;
 }
 
 main().catch((err) => {

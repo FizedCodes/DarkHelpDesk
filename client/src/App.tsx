@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
-import { Navigate, Route, Routes } from "react-router-dom";
+import { Navigate, Route, Routes, useSearchParams } from "react-router-dom";
 import { api } from "./api";
+import { ConfirmProvider } from "./components/ConfirmDialog";
+import { HostProvider } from "./components/HostContext";
 import { Layout } from "./components/Layout";
 import { ArchivesPage } from "./pages/ArchivesPage";
 import { ConsolePage } from "./pages/ConsolePage";
@@ -20,6 +22,8 @@ export default function App() {
   const [authEnabled, setAuthEnabled] = useState(false);
   const [authenticated, setAuthenticated] = useState(false);
   const [sshRoute, setSshRoute] = useState<SshRouteMode>("auto");
+  const [params] = useSearchParams();
+  const popout = params.get("popout") === "1";
 
   const refreshAuth = async () => {
     const status = await api<{ enabled: boolean; authenticated: boolean }>("/api/auth/status");
@@ -53,31 +57,41 @@ export default function App() {
   }
 
   return (
-    <Routes>
-      <Route
-        element={
-          <Layout
-            authEnabled={authEnabled}
-            sshRoute={sshRoute}
-            onRouteChange={(value) => void changeRoute(value)}
-            onLogout={() => {
-              void api("/api/auth/logout", { method: "POST" }).then(() => refreshAuth());
-            }}
-          />
-        }
-      >
-        <Route path="/" element={<FleetPage />} />
-        <Route path="/console" element={<ConsolePage />} />
-        <Route path="/desktop" element={<DesktopPage />} />
-        <Route path="/files" element={<FilesPage />} />
-        <Route path="/processes" element={<ProcessesPage />} />
-        <Route path="/network" element={<NetworkPage />} />
-        <Route path="/tunnel" element={<TunnelPage />} />
-        <Route path="/logs" element={<LogsPage />} />
-        <Route path="/archives" element={<ArchivesPage />} />
-        <Route path="/settings" element={<SettingsPage sshRoute={sshRoute} onRouteChange={(value) => void changeRoute(value)} />} />
-        <Route path="*" element={<Navigate to="/" replace />} />
-      </Route>
-    </Routes>
+    <ConfirmProvider>
+      <HostProvider>
+        {popout ? (
+          <div className="h-screen overflow-hidden bg-[var(--bg)] p-3">
+            <DesktopPage popout />
+          </div>
+        ) : (
+          <Routes>
+            <Route
+              element={
+                <Layout
+                  authEnabled={authEnabled}
+                  sshRoute={sshRoute}
+                  onRouteChange={(value) => void changeRoute(value)}
+                  onLogout={() => {
+                    void api("/api/auth/logout", { method: "POST" }).then(() => refreshAuth());
+                  }}
+                />
+              }
+            >
+              <Route path="/" element={<FleetPage />} />
+              <Route path="/console" element={<ConsolePage />} />
+              <Route path="/desktop" element={<DesktopPage />} />
+              <Route path="/files" element={<FilesPage />} />
+              <Route path="/processes" element={<ProcessesPage />} />
+              <Route path="/network" element={<NetworkPage />} />
+              <Route path="/tunnel" element={<TunnelPage />} />
+              <Route path="/logs" element={<LogsPage />} />
+              <Route path="/archives" element={<ArchivesPage />} />
+              <Route path="/settings" element={<SettingsPage sshRoute={sshRoute} onRouteChange={(value) => void changeRoute(value)} />} />
+              <Route path="*" element={<Navigate to="/" replace />} />
+            </Route>
+          </Routes>
+        )}
+      </HostProvider>
+    </ConfirmProvider>
   );
 }

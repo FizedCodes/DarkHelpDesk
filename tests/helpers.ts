@@ -26,6 +26,8 @@ export async function makeTempEnv(overrides: Partial<EnvConfig> = {}): Promise<{
     tunnelPortEnd: 18180,
     tunnelIdleMs: 600000,
     clientDist: path.join(dir, "missing-client"),
+    zerotierApiToken: "",
+    zerotierNetworkId: "",
     ...overrides,
   };
   const ctx = await createContext(env);

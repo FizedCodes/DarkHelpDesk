@@ -18,7 +18,8 @@ This is a local code-only application. Do not publish it to a public web host.
 - SFTP file browser plus a one-level TreeSize Lite scanner and Quick Bloat Check
 - Processes tab: silent live process table (CPU, RAM, GPU, disk impact, executable path), Show in Files, and guarded Kill
 - One-click Network Check for SSH latency, throughput, Wi-Fi/adapter details, and Remote Desktop readiness
-- Temporary LAN/router passthrough tunnels that follow the selected SSH Host route
+- Temporary LAN/router passthrough tunnels that follow the selected SSH Host route, plus a dashboard reverse proxy so router pages work from Tailscale/LTE
+- Optional Grok Bot SOCKS5 bridge and ZeroTier Central auto-discovery
 
 ## Requirements
 
@@ -165,7 +166,9 @@ Search by name, PID, or path, sort by Name, PID, CPU, RAM, GPU, or Disk, and tog
 
 ## LAN / router tunnel
 
-The LAN Tunnel panel detects the friend PC default gateway and can open router admin on ports 80 or 443. You can also enter a custom private LAN target such as `192.168.100.1:80`. DarkHelpDesk binds a temporary listener on Lab using `BIND_HOST` and a free port from `TUNNEL_PORT_START`–`TUNNEL_PORT_END`, then forwards that port over the selected SSH route (`Grok Bot`, `Lab`, or `Auto`). **Close Tunnel** tears it down immediately, and idle tunnels expire automatically.
+The LAN Tunnel panel detects the friend PC default gateway and can open router admin on ports 80 or 443. You can also enter a custom private LAN target such as `192.168.100.1:80`. DarkHelpDesk still binds a temporary listener on Lab using `BIND_HOST` and a free port from `TUNNEL_PORT_START`–`TUNNEL_PORT_END`, then forwards that port over the selected SSH route (`Grok Bot`, `Lab`, or `Auto`). HTTP and HTTPS pages are also available through the dashboard reverse proxy at `/api/tunnels/<id>/proxy/`, including an embedded preview and **Open in new tab**, so a MacBook on Tailscale/LTE does not need to reach `127.0.0.1:18080` on Lab. Self-signed router certificates are accepted. **Close Tunnel** tears it down immediately, and idle tunnels expire automatically.
+
+Grok Bot can use a single local SOCKS5 proxy (`127.0.0.1:1080` by default) to reach any `10.241.x.x:22` friend PC. Existing per-host reverse-forward ports remain as fallback. Optional ZeroTier Central API credentials in Settings enable **Sync / Discover from ZeroTier**.
 
 ## Silent diagnostics
 
@@ -211,4 +214,4 @@ You can also run custom PowerShell. The remote window prints each step and close
 npm test
 ```
 
-The suite covers host config CRUD/validation, live-log formatting and archiving, archive path-traversal protection, SSH route planning/failover, the main API endpoints, SFTP path validation, monitor-bounds parsing, network verdicts, tunnel lifecycle/cleanup, and the new Remote Desktop / Files / Network / LAN Tunnel routes.
+The suite covers host config CRUD/validation, live-log formatting and archiving, archive path-traversal protection, SSH route planning/failover, the main API endpoints, SFTP path validation, monitor-bounds parsing, network verdicts, tunnel lifecycle/cleanup, Remote Desktop / Files / Network / LAN Tunnel routes, the tunnel reverse proxy, SOCKS5 dialer/fallback, scan/VNC progress, and ZeroTier discovery.

@@ -125,3 +125,30 @@ select {
   height: 100%;
   padding: 8px;
 }
+
+.monitor-box {
+  min-width: 88px;
+  border: 1px solid var(--line);
+  background: #0f131a;
+  border-radius: 10px;
+  padding: 0.45rem 0.6rem;
+  text-align: left;
+}
+
+.monitor-box-active {
+  border-color: #2a6d66;
+  background: #163834;
+}
+
+.progress-indeterminate {
+  animation: dhd-progress 1.2s ease-in-out infinite;
+}
+
+@keyframes dhd-progress {
+  0% {
+    transform: translateX(-40%);
+  }
+  100% {
+    transform: translateX(220%);
+  }
+}

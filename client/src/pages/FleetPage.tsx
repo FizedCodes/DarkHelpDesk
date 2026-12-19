@@ -1,11 +1,15 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, archiveRawUrl, openEventSource } from "../api";
 import { ActionDrawer } from "../components/ActionDrawer";
+import { useConfirm } from "../components/ConfirmDialog";
 import { HostForm } from "../components/HostForm";
+import { useHosts } from "../components/HostContext";
 import { Lightbox } from "../components/Lightbox";
 import { LogView } from "../components/LogView";
-import { hostToInput, type FriendHost, type HostInput, type HostRouteOverride, type JobRecord } from "../types";
+import { ProgressBanner } from "../components/ProgressBanner";
+import { withHostParam } from "../hostQuery";
+import { hostToInput, type FriendHost, type HostInput, type HostRouteOverride, type JobRecord, type ZeroTierMember } from "../types";
 
 function formatSeen(value: string | null | undefined): string {
   if (!value) return "Never";
@@ -13,61 +17,61 @@ function formatSeen(value: string | null | undefined): string {
 }
 
 export function FleetPage() {
-  const [hosts, setHosts] = useState<FriendHost[]>([]);
+  const { hosts, selected, setHost, reloadHosts } = useHosts();
+  const { confirm } = useConfirm();
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState<FriendHost | "new" | null>(null);
   const [actionHost, setActionHost] = useState<FriendHost | null>(null);
   const [scanHost, setScanHost] = useState<FriendHost | null>(null);
   const [scanLines, setScanLines] = useState<string[]>([]);
+  const [scanStarted, setScanStarted] = useState<string | null>(null);
+  const [scanRunning, setScanRunning] = useState(false);
   const [shotHost, setShotHost] = useState<FriendHost | null>(null);
   const [shots, setShots] = useState<string[]>([]);
   const [shotStatus, setShotStatus] = useState("");
+  const [shotStarted, setShotStarted] = useState<string | null>(null);
+  const [shotRunning, setShotRunning] = useState(false);
   const [lightbox, setLightbox] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
-
-  const load = async () => {
-    const data = await api<{ hosts: FriendHost[] }>("/api/hosts");
-    setHosts(data.hosts);
-  };
-
-  useEffect(() => {
-    void load().catch((err) => setError(err instanceof Error ? err.message : String(err)));
-    const timer = setInterval(() => {
-      void load().catch(() => undefined);
-    }, 5000);
-    return () => clearInterval(timer);
-  }, []);
+  const [discovering, setDiscovering] = useState(false);
+  const [members, setMembers] = useState<ZeroTierMember[] | null>(null);
 
   const onlineCount = useMemo(() => hosts.filter((host) => host.status?.online).length, [hosts]);
+  const active = selected ?? hosts[0];
 
   const saveHost = async (input: HostInput) => {
-    if (editing && editing !== "new") {
+    if (editing && editing !== "new" && editing.id) {
       await api(`/api/hosts/${editing.id}`, { method: "PUT", body: JSON.stringify(input) });
     } else {
       await api("/api/hosts", { method: "POST", body: JSON.stringify(input) });
     }
     setEditing(null);
-    await load();
+    await reloadHosts();
   };
 
   const removeHost = async (host: FriendHost) => {
-    if (!window.confirm(`Remove ${host.name} from the fleet?`)) return;
+    const ok = await confirm({
+      title: `Remove ${host.name} from the fleet?`,
+      message: "This deletes the saved PC from DarkHelpDesk. The remote machine is not changed.",
+      target: `${host.name} · ${host.hostname} · ${host.zerotierIp}`,
+      confirmLabel: "Remove PC",
+    });
+    if (!ok) return;
     await api(`/api/hosts/${host.id}`, { method: "DELETE" });
-    await load();
+    await reloadHosts();
   };
 
   const setHostRoute = async (host: FriendHost, routeOverride: HostRouteOverride) => {
-    setHosts((prev) => prev.map((item) => (item.id === host.id ? { ...item, routeOverride } : item)));
     try {
       await api(`/api/hosts/${host.id}`, {
         method: "PUT",
         body: JSON.stringify({ ...hostToInput(host), routeOverride }),
       });
       await api(`/api/hosts/${host.id}/probe`, { method: "POST" });
-      await load();
+      await reloadHosts();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
-      await load();
+      await reloadHosts();
     }
   };
 
@@ -75,7 +79,7 @@ export function FleetPage() {
     setRefreshing(true);
     try {
       await api("/api/hosts/probe-all", { method: "POST" });
-      await load();
+      await reloadHosts();
     } finally {
       setRefreshing(false);
     }
@@ -84,27 +88,41 @@ export function FleetPage() {
   const startScan = async (host: FriendHost) => {
     setScanHost(host);
     setScanLines([]);
+    setScanRunning(true);
+    setScanStarted(new Date().toISOString());
     const data = await api<{ job: JobRecord }>(`/api/hosts/${host.id}/scan`, { method: "POST" });
-    const source = openEventSource(`/api/jobs/${data.job.id}/stream`, (line) => {
-      setScanLines((prev) => [...prev, line]);
-    }, (job) => {
-      const record = job as JobRecord;
-      if (record.state !== "running") source.close();
-    });
+    const source = openEventSource(
+      `/api/jobs/${data.job.id}/stream`,
+      (line) => {
+        setScanLines((prev) => [...prev, line]);
+      },
+      (job) => {
+        const record = job as JobRecord;
+        if (record.state !== "running") {
+          setScanRunning(false);
+          source.close();
+        }
+      },
+    );
   };
 
   const startShots = async (host: FriendHost) => {
     setShotHost(host);
     setShots([]);
+    setShotRunning(true);
+    setShotStarted(new Date().toISOString());
     setShotStatus("Capturing displays...");
     try {
       const data = await api<{ job: JobRecord }>(`/api/hosts/${host.id}/screenshot`, { method: "POST" });
       const poll = async () => {
         const current = await api<{ job: JobRecord }>(`/api/jobs/${data.job.id}`);
+        const last = current.job.lines.at(-1);
+        if (last) setShotStatus(last.replace(/^\[[^\]]+\]\s*/, ""));
         if (current.job.state === "running") {
           setTimeout(() => void poll(), 800);
           return;
         }
+        setShotRunning(false);
         if (current.job.state === "failed") {
           setShotStatus(current.job.error || "Screenshot failed");
           return;
@@ -114,8 +132,41 @@ export function FleetPage() {
       };
       void poll();
     } catch (err) {
+      setShotRunning(false);
       setShotStatus(err instanceof Error ? err.message : String(err));
     }
+  };
+
+  const discover = async () => {
+    setDiscovering(true);
+    setError(null);
+    try {
+      const data = await api<{ members: ZeroTierMember[] }>("/api/zerotier/members");
+      setMembers(data.members);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDiscovering(false);
+    }
+  };
+
+  const addMember = async (member: ZeroTierMember) => {
+    if (!member.zerotierIp) return;
+    const hostname = member.name.replace(/[^A-Za-z0-9._-]/g, "-").slice(0, 63) || "friend-pc";
+    setEditing({
+      id: "",
+      name: member.name,
+      hostname,
+      zerotierIp: member.zerotierIp,
+      sshUsername: "",
+      sshPort: 22,
+      sshKeyPath: hosts[0]?.sshKeyPath ?? "",
+      notes: `Discovered from ZeroTier node ${member.nodeId}`,
+      routes: { lab: { host: member.zerotierIp, port: 22 }, grokbot: null },
+      routeOverride: "inherit",
+      primaryRoute: "lab",
+      autoFailover: true,
+    });
   };
 
   return (
@@ -127,110 +178,161 @@ export function FleetPage() {
             {hosts.length} friend PC{hosts.length === 1 ? "" : "s"} · {onlineCount} online
           </p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <button className="btn" onClick={() => void refresh()} disabled={refreshing}>
             {refreshing ? "Refreshing..." : "Refresh Status"}
+          </button>
+          <button className="btn" onClick={() => void discover()} disabled={discovering}>
+            {discovering ? "Discovering..." : "Sync / Discover from ZeroTier"}
           </button>
           <button className="btn btn-accent" onClick={() => setEditing("new")}>
             Add PC
           </button>
         </div>
       </div>
+      <ProgressBanner active={refreshing} label="Probing SSH reachability for every friend PC" />
+      <ProgressBanner active={discovering} label="Fetching authorized ZeroTier members" />
       {error ? <p className="mb-3 text-sm text-[var(--danger)]">{error}</p> : null}
+
+      {active ? (
+        <div className="panel mb-4 p-4">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="text-xs uppercase tracking-[0.16em] text-[var(--muted)]">Selected PC Action Bar</div>
+              <div className="text-lg font-semibold">
+                {active.name} · {active.hostname}
+              </div>
+            </div>
+            <label className="text-sm text-[var(--muted)]">
+              Host Route Override
+              <select
+                className="input mt-1"
+                value={active.routeOverride ?? "inherit"}
+                onChange={(e) => void setHostRoute(active, e.target.value as HostRouteOverride)}
+              >
+                <option value="inherit">Inherit global SSH Host</option>
+                <option value="auto">Auto (Failover)</option>
+                <option value="grokbot">Grok Bot</option>
+                <option value="lab">Lab</option>
+              </select>
+            </label>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button className="btn btn-accent" onClick={() => void startScan(active)}>
+              Silent Scan
+            </button>
+            <button className="btn" onClick={() => void startShots(active)}>
+              Grab Screenshot
+            </button>
+            <button className="btn" onClick={() => setActionHost(active)}>
+              Visible Fix
+            </button>
+            <Link className="btn" to={withHostParam("/console", active.id)}>
+              Console
+            </Link>
+            <Link className="btn" to={withHostParam("/desktop", active.id)}>
+              Remote Desktop
+            </Link>
+            <Link className="btn" to={withHostParam("/files", active.id)}>
+              Files
+            </Link>
+            <Link className="btn" to={withHostParam("/processes", active.id)}>
+              Processes
+            </Link>
+            <Link className="btn" to={withHostParam("/network", active.id, { run: "1" })}>
+              Network
+            </Link>
+            <Link className="btn" to={withHostParam("/tunnel", active.id)}>
+              LAN Tunnel
+            </Link>
+          </div>
+        </div>
+      ) : null}
+
       {hosts.length === 0 ? (
         <div className="panel p-8 text-center text-[var(--muted)]">No friend PCs yet. Add one to start probing SSH reachability.</div>
       ) : (
         <div className="grid gap-4 xl:grid-cols-2">
-          {hosts.map((host) => (
-            <article key={host.id} className="panel p-4">
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <h2 className="text-lg font-semibold">{host.name}</h2>
-                  <div className="mono text-sm text-[var(--muted)]">
-                    {host.hostname} · {host.zerotierIp}:{host.sshPort}
+          {hosts.map((host) => {
+            const selectedCard = active?.id === host.id;
+            return (
+              <article
+                key={host.id}
+                className={`panel cursor-pointer p-4 ${selectedCard ? "ring-2 ring-[var(--accent)]" : ""}`}
+                onClick={() => setHost(host.id)}
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <h2 className="text-lg font-semibold">{host.name}</h2>
+                    <div className="mono text-sm text-[var(--muted)]">
+                      {host.hostname} · {host.zerotierIp}:{host.sshPort}
+                    </div>
+                  </div>
+                  <div className="flex flex-col items-end gap-1">
+                    <span className={`badge ${host.status?.online ? "badge-online" : "badge-offline"}`}>
+                      {host.status?.online ? "Online" : "Offline"}
+                    </span>
+                    {host.status?.activeRouteLabel ? <span className="badge">via {host.status.activeRouteLabel}</span> : null}
                   </div>
                 </div>
-                <div className="flex flex-col items-end gap-1">
-                  <span className={`badge ${host.status?.online ? "badge-online" : "badge-offline"}`}>
-                    {host.status?.online ? "Online" : "Offline"}
-                  </span>
-                  {host.status?.activeRouteLabel ? (
-                    <span className="badge">via {host.status.activeRouteLabel}</span>
-                  ) : null}
+                <div className="mt-3 grid gap-1 text-sm text-[var(--muted)]">
+                  <div>SSH user: {host.sshUsername}</div>
+                  <div>Last seen: {formatSeen(host.status?.lastSeen)}</div>
+                  <div>Last check: {formatSeen(host.status?.lastChecked)}</div>
+                  {host.notes ? <div>Notes: {host.notes}</div> : null}
                 </div>
-              </div>
-              <div className="mt-3 grid gap-1 text-sm text-[var(--muted)]">
-                <div>SSH user: {host.sshUsername}</div>
-                <div>
-                  Lab route: {host.routes?.lab.host ?? host.zerotierIp}:{host.routes?.lab.port ?? host.sshPort}
+                <div className="mt-4 flex flex-wrap gap-2" onClick={(e) => e.stopPropagation()}>
+                  <button className="btn" onClick={() => setEditing(host)}>
+                    Edit
+                  </button>
+                  <button className="btn btn-danger" onClick={() => void removeHost(host)}>
+                    Remove
+                  </button>
                 </div>
-                <div>
-                  Grok Bot route:{" "}
-                  {host.routes?.grokbot ? `${host.routes.grokbot.host}:${host.routes.grokbot.port}` : "not configured"}
-                </div>
-                <div>Last seen: {formatSeen(host.status?.lastSeen)}</div>
-                <div>Last check: {formatSeen(host.status?.lastChecked)}</div>
-                {host.notes ? <div>Notes: {host.notes}</div> : null}
-                <label className="mt-1 block">
-                  Host route override
-                  <select
-                    className="input mt-1"
-                    value={host.routeOverride ?? "inherit"}
-                    onChange={(e) => void setHostRoute(host, e.target.value as HostRouteOverride)}
-                  >
-                    <option value="inherit">Inherit global SSH Host</option>
-                    <option value="auto">Auto (Failover)</option>
-                    <option value="grokbot">Grok Bot</option>
-                    <option value="lab">Lab</option>
-                  </select>
-                </label>
-              </div>
-              <div className="mt-4 flex flex-wrap gap-2">
-                <Link className="btn" to={`/console?host=${host.id}`}>
-                  Console
-                </Link>
-                <Link className="btn" to={`/desktop?host=${host.id}`}>
-                  Remote Desktop
-                </Link>
-                <Link className="btn" to={`/files?host=${host.id}`}>
-                  Files
-                </Link>
-                <Link className="btn" to={`/processes?host=${host.id}`}>
-                  Processes
-                </Link>
-                <Link className="btn" to={`/network?host=${host.id}&run=1`}>
-                  Network Check (~5s)
-                </Link>
-                <Link className="btn" to={`/tunnel?host=${host.id}`}>
-                  LAN Tunnel
-                </Link>
-                <button className="btn" onClick={() => void startScan(host)}>
-                  Silent Scan
-                </button>
-                <button className="btn" onClick={() => void startShots(host)}>
-                  Screenshot
-                </button>
-                <button className="btn" onClick={() => setActionHost(host)}>
-                  Visible Fix
-                </button>
-                <Link className="btn" to={`/archives?friend=${encodeURIComponent(`${host.name} (${host.hostname})`)}`}>
-                  Logs
-                </Link>
-                <button className="btn" onClick={() => setEditing(host)}>
-                  Edit
-                </button>
-                <button className="btn btn-danger" onClick={() => void removeHost(host)}>
-                  Remove
-                </button>
-              </div>
-            </article>
-          ))}
+              </article>
+            );
+          })}
         </div>
       )}
 
+      {members ? (
+        <div className="panel mt-4 p-4">
+          <div className="mb-3 flex items-center justify-between">
+            <h2 className="font-semibold">ZeroTier members</h2>
+            <button className="btn" onClick={() => setMembers(null)}>
+              Close
+            </button>
+          </div>
+          <div className="space-y-2">
+            {members.filter((member) => member.zerotierIp).length === 0 ? (
+              <div className="text-sm text-[var(--muted)]">No authorized 10.241.x.x members were returned.</div>
+            ) : null}
+            {members
+              .filter((member) => member.zerotierIp)
+              .map((member) => (
+                <div key={member.nodeId} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--line)] px-3 py-2">
+                  <div>
+                    <div className="font-medium">{member.name}</div>
+                    <div className="mono text-xs text-[var(--muted)]">
+                      {member.zerotierIp} · {member.nodeId}
+                    </div>
+                  </div>
+                  {member.alreadyAdded ? (
+                    <span className="badge">Already in fleet</span>
+                  ) : (
+                    <button className="btn btn-accent" onClick={() => void addMember(member)}>
+                      Add to Fleet
+                    </button>
+                  )}
+                </div>
+              ))}
+          </div>
+        </div>
+      ) : null}
+
       {editing ? (
         <HostForm
-          initial={editing === "new" ? undefined : editing}
+          initial={editing === "new" || !editing.id ? (editing === "new" ? undefined : editing) : editing}
           onCancel={() => setEditing(null)}
           onSave={saveHost}
         />
@@ -248,6 +350,7 @@ export function FleetPage() {
                 Close
               </button>
             </div>
+            <ProgressBanner active={scanRunning} label="Silent Scan running" startedAt={scanStarted} detail={scanLines.at(-1) ?? "Connecting over SSH"} />
             <LogView lines={scanLines} className="min-h-0 flex-1" />
           </div>
         </div>
@@ -267,6 +370,7 @@ export function FleetPage() {
                 Close
               </button>
             </div>
+            <ProgressBanner active={shotRunning} label="Grabbing silent multi-monitor screenshots" startedAt={shotStarted} detail={shotStatus} />
             <div className="grid gap-3 md:grid-cols-2">
               {shots.map((rel) => (
                 <button key={rel} className="overflow-hidden rounded-lg border border-[var(--line)]" onClick={() => setLightbox(archiveRawUrl(rel))}>

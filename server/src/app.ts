@@ -17,9 +17,12 @@ import { PathTraversalError } from "./paths.js";
 import { registerProcessRoutes } from "./processes/routes.js";
 import { startScreenshotCapture } from "./screenshots/capture.js";
 import { registerRemoteRoutes, type RemoteServices } from "./remote/routes.js";
+import { proxyTunnelHttp } from "./remote/proxy.js";
 import { SizeScanStore } from "./remote/scan.js";
 import { TunnelManager } from "./remote/tunnels.js";
 import { inspectVncTools, VncSessionManager } from "./remote/vnc.js";
+import { VncProgressStore } from "./remote/vnc-progress.js";
+import { fetchZeroTierMembers } from "./zerotier/discover.js";
 import { RemotePathError } from "./remote/winpath.js";
 import { SshGateway } from "./ssh/client.js";
 import type { EnvConfig, SshRouteMode } from "./types.js";
@@ -54,7 +57,15 @@ export async function createContext(env: EnvConfig): Promise<AppContext> {
     vnc: new VncSessionManager(ssh, env.vncToolsDir),
     tunnels: new TunnelManager(ssh, env.bindHost, env.tunnelPortStart, env.tunnelPortEnd, env.tunnelIdleMs),
     scans: new SizeScanStore(),
+    vncProgress: new VncProgressStore(),
   };
+  if (env.zerotierApiToken || env.zerotierNetworkId) {
+    const current = dashboard.getZeroTier();
+    await dashboard.setZeroTier({
+      networkId: current.networkId || env.zerotierNetworkId,
+      apiToken: current.apiToken || env.zerotierApiToken,
+    });
+  }
   return { env, hosts, probes, archives, liveLog, jobs, auth, dashboard, ssh, remote };
 }
 
@@ -63,6 +74,10 @@ export function createApp(ctx: AppContext): express.Express {
   app.disable("x-powered-by");
   app.use((req, res, next) => {
     if (req.method === "PUT" && req.path.includes("/files/upload")) {
+      next();
+      return;
+    }
+    if (req.path.includes("/proxy")) {
       next();
       return;
     }
@@ -130,6 +145,11 @@ export function createApp(ctx: AppContext): express.Express {
         vncToolsReady: tools.ready,
         tunnelPortStart: ctx.env.tunnelPortStart,
         tunnelPortEnd: ctx.env.tunnelPortEnd,
+        socks5Enabled: ctx.dashboard.get().socks5Enabled,
+        socks5Host: ctx.dashboard.get().socks5Host,
+        socks5Port: ctx.dashboard.get().socks5Port,
+        zerotierNetworkId: ctx.dashboard.get().zerotierNetworkId,
+        zerotierConfigured: Boolean(ctx.dashboard.get().zerotierApiToken),
       });
     } catch (err) {
       next(err);
@@ -146,6 +166,61 @@ export function createApp(ctx: AppContext): express.Express {
       const prefs = await ctx.dashboard.setRoute(sshRoute);
       void ctx.probes.probeAll();
       res.json({ sshRoute: prefs.sshRoute });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.put("/api/settings/socks5", async (req, res, next) => {
+    try {
+      const enabled = Boolean(req.body?.enabled);
+      const host = typeof req.body?.host === "string" && req.body.host.trim() ? req.body.host.trim() : "127.0.0.1";
+      const port = Number(req.body?.port ?? 1080);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        res.status(400).json({ error: "socks5Port must be between 1 and 65535" });
+        return;
+      }
+      const prefs = await ctx.dashboard.setSocks5({ enabled, host, port });
+      void ctx.probes.probeAll();
+      res.json({
+        socks5Enabled: prefs.socks5Enabled,
+        socks5Host: prefs.socks5Host,
+        socks5Port: prefs.socks5Port,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.put("/api/settings/zerotier", async (req, res, next) => {
+    try {
+      const networkId = typeof req.body?.networkId === "string" ? req.body.networkId.trim() : undefined;
+      const apiToken = typeof req.body?.apiToken === "string" ? req.body.apiToken.trim() : undefined;
+      const clearToken = req.body?.clearToken === true;
+      if (clearToken) await ctx.dashboard.clearZeroTierToken();
+      const prefs = await ctx.dashboard.setZeroTier({ networkId, apiToken });
+      res.json({
+        zerotierNetworkId: prefs.zerotierNetworkId,
+        zerotierConfigured: Boolean(prefs.zerotierApiToken),
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get("/api/zerotier/members", async (_req, res, next) => {
+    try {
+      const zt = ctx.dashboard.getZeroTier();
+      const discovery = await fetchZeroTierMembers(zt.networkId, zt.apiToken);
+      const hosts = await ctx.hosts.list();
+      const known = new Set(hosts.map((host) => host.zerotierIp));
+      res.json({
+        networkId: discovery.networkId,
+        members: discovery.members.map((member) => ({
+          ...member,
+          alreadyAdded: member.zerotierIp ? known.has(member.zerotierIp) : false,
+        })),
+      });
     } catch (err) {
       next(err);
     }
@@ -388,6 +463,10 @@ export function createApp(ctx: AppContext): express.Express {
 
   registerRemoteRoutes(app, ctx, ctx.remote);
   registerProcessRoutes(app, ctx);
+
+  app.use("/api/tunnels/:id/proxy", (req, res, next) => {
+    void proxyTunnelHttp(ctx.remote.tunnels, String(req.params.id), req, res).catch(next);
+  });
 
   if (fs.existsSync(ctx.env.clientDist)) {
     app.use(express.static(ctx.env.clientDist));

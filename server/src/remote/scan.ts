@@ -17,6 +17,11 @@ export interface SizeScanState {
   status: "running" | "done" | "cancelled" | "failed";
   items: SizeScanItem[];
   error: string | null;
+  total: number;
+  scanned: number;
+  current: string | null;
+  percent: number;
+  startedAt: string;
 }
 
 export function folderScanScript(remotePath: string): string {
@@ -25,17 +30,22 @@ export function folderScanScript(remotePath: string): string {
 $ErrorActionPreference = 'Continue'
 try { (Get-Process -Id $PID).PriorityClass = 'BelowNormal' } catch {}
 $root = '${target}'
+$children = @(Get-ChildItem -LiteralPath $root -Force -ErrorAction SilentlyContinue)
 Write-Output ("SCAN_START|" + $root)
-Get-ChildItem -LiteralPath $root -Force -ErrorAction SilentlyContinue | ForEach-Object {
+Write-Output ("SCAN_TOTAL|" + $children.Count)
+$index = 0
+foreach ($child in $children) {
+  $index += 1
+  Write-Output ("SCAN_CURRENT|" + $index + "|" + $children.Count + "|" + $child.Name)
   $bytes = [int64]0
-  if ($_.PSIsContainer) {
+  if ($child.PSIsContainer) {
     try {
-      $sum = (Get-ChildItem -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum
+      $sum = (Get-ChildItem -LiteralPath $child.FullName -Recurse -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum
       if ($sum) { $bytes = [int64]$sum }
     } catch {}
-    Write-Output ("ITEM|" + $_.Name + "|" + $bytes + "|dir")
+    Write-Output ("ITEM|" + $child.Name + "|" + $bytes + "|dir")
   } else {
-    Write-Output ("ITEM|" + $_.Name + "|" + ([int64]$_.Length) + "|file")
+    Write-Output ("ITEM|" + $child.Name + "|" + ([int64]$child.Length) + "|file")
   }
 }
 Write-Output "SCAN_END"
@@ -63,15 +73,31 @@ function Measure-Path([string]$Label, [string]$Path) {
   } catch {}
   Write-Output ("ITEM|" + $Label + "|" + $bytes + "|dir")
 }
+$labels = @(
+  "Downloads",
+  "Temp",
+  "Windows Temp",
+  "AppData Local",
+  "AppData Roaming",
+  "Windows SoftwareDistribution",
+  "CrashDumps",
+  "Recycle Bin"
+)
 Write-Output "SCAN_START|bloat"
-Measure-Path "Downloads" (Join-Path $env:USERPROFILE "Downloads")
-Measure-Path "Temp" $env:TEMP
-Measure-Path "Windows Temp" "C:\\Windows\\Temp"
-Measure-Path "AppData Local" $env:LOCALAPPDATA
-Measure-Path "AppData Roaming" $env:APPDATA
-Measure-Path "Windows SoftwareDistribution" "C:\\Windows\\SoftwareDistribution"
-Measure-Path "CrashDumps" (Join-Path $env:LOCALAPPDATA "CrashDumps")
-Measure-Path "Recycle Bin" ('C:\' + '$Recycle.Bin')
+Write-Output "SCAN_TOTAL|12"
+$script:bloatIndex = 0
+function Next-Bloat([string]$Label) {
+  $script:bloatIndex += 1
+  Write-Output ("SCAN_CURRENT|" + $script:bloatIndex + "|12|" + $Label)
+}
+Next-Bloat "Downloads"; Measure-Path "Downloads" (Join-Path $env:USERPROFILE "Downloads")
+Next-Bloat "Temp"; Measure-Path "Temp" $env:TEMP
+Next-Bloat "Windows Temp"; Measure-Path "Windows Temp" "C:\\Windows\\Temp"
+Next-Bloat "AppData Local"; Measure-Path "AppData Local" $env:LOCALAPPDATA
+Next-Bloat "AppData Roaming"; Measure-Path "AppData Roaming" $env:APPDATA
+Next-Bloat "Windows SoftwareDistribution"; Measure-Path "Windows SoftwareDistribution" "C:\\Windows\\SoftwareDistribution"
+Next-Bloat "CrashDumps"; Measure-Path "CrashDumps" (Join-Path $env:LOCALAPPDATA "CrashDumps")
+Next-Bloat "Recycle Bin"; Measure-Path "Recycle Bin" ('C:\\' + '$Recycle.Bin')
 $pf86 = [Environment]::GetEnvironmentVariable('ProgramFiles(x86)')
 $gameRoots = @(
   (Join-Path $env:USERPROFILE "Saved Games"),
@@ -79,7 +105,10 @@ $gameRoots = @(
   (Join-Path $env:ProgramFiles "Epic Games"),
   (Join-Path $pf86 "Steam\\steamapps")
 )
-foreach ($game in $gameRoots) { Measure-Path ("Game: " + $game) $game }
+foreach ($game in $gameRoots) {
+  Next-Bloat ("Game: " + $game)
+  Measure-Path ("Game: " + $game) $game
+}
 Write-Output "SCAN_END"
 `.trim();
 }
@@ -96,6 +125,26 @@ export function parseScanLine(line: string, basePath: string): SizeScanItem | nu
   return { name, path, bytes, kind };
 }
 
+export function parseScanProgress(line: string): { total?: number; scanned?: number; current?: string } | null {
+  if (line.startsWith("SCAN_TOTAL|")) {
+    const total = Number(line.slice("SCAN_TOTAL|".length));
+    return Number.isFinite(total) ? { total } : null;
+  }
+  if (line.startsWith("SCAN_CURRENT|")) {
+    const parts = line.split("|");
+    const scanned = Number(parts[1]);
+    const total = Number(parts[2]);
+    const current = parts.slice(3).join("|");
+    if (!Number.isFinite(scanned)) return null;
+    return {
+      scanned,
+      total: Number.isFinite(total) ? total : undefined,
+      current: current || undefined,
+    };
+  }
+  return null;
+}
+
 export class SizeScanStore {
   private readonly scans = new Map<string, SizeScanState>();
   private readonly channels = new Map<string, { conn: Client; stream?: ClientChannel }>();
@@ -109,6 +158,11 @@ export class SizeScanStore {
       status: "running",
       items: [],
       error: null,
+      total: 0,
+      scanned: 0,
+      current: null,
+      percent: 0,
+      startedAt: new Date().toISOString(),
     };
     this.scans.set(scan.id, scan);
     return scan;
@@ -122,11 +176,23 @@ export class SizeScanStore {
     this.channels.set(id, { conn, stream });
   }
 
+  applyProgress(id: string, progress: { total?: number; scanned?: number; current?: string }): void {
+    const scan = this.scans.get(id);
+    if (!scan || scan.status !== "running") return;
+    if (progress.total !== undefined) scan.total = progress.total;
+    if (progress.scanned !== undefined) scan.scanned = progress.scanned;
+    if (progress.current !== undefined) scan.current = progress.current;
+    scan.percent = scan.total > 0 ? Math.min(100, Math.round((scan.scanned / scan.total) * 100)) : 0;
+    this.emit(scan);
+  }
+
   addItem(id: string, item: SizeScanItem): void {
     const scan = this.scans.get(id);
     if (!scan || scan.status !== "running") return;
     scan.items.push(item);
     scan.items.sort((a, b) => b.bytes - a.bytes);
+    if (scan.scanned < scan.items.length) scan.scanned = scan.items.length;
+    if (scan.total > 0) scan.percent = Math.min(100, Math.round((scan.scanned / scan.total) * 100));
     this.emit(scan);
   }
 
@@ -135,6 +201,10 @@ export class SizeScanStore {
     if (!scan) return;
     scan.status = status;
     scan.error = error;
+    if (status === "done") {
+      scan.percent = 100;
+      scan.current = null;
+    }
     this.channels.delete(id);
     this.emit(scan);
   }

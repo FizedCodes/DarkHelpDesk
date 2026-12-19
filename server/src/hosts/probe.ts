@@ -66,7 +66,7 @@ export class ProbeService {
     const now = new Date().toISOString();
     let plan;
     try {
-      plan = planRoutes(host, globalRoute);
+      plan = planRoutes(host, globalRoute, this.dashboard.getSocks5());
     } catch (err) {
       const status: HostStatus = {
         hostId: host.id,
@@ -85,7 +85,9 @@ export class ProbeService {
 
     const errors: string[] = [];
     for (const attempt of plan.attempts) {
-      const result = await tcpProbe(attempt.endpoint.host, attempt.endpoint.port, this.timeoutMs);
+      const probeHost = attempt.socks5?.enabled ? attempt.socks5.host : attempt.endpoint.host;
+      const probePort = attempt.socks5?.enabled ? attempt.socks5.port : attempt.endpoint.port;
+      const result = await tcpProbe(probeHost, probePort, this.timeoutMs);
       if (result.online) {
         const status: HostStatus = {
           hostId: host.id,
@@ -95,13 +97,17 @@ export class ProbeService {
           latencyMs: result.latencyMs,
           error: null,
           activeRoute: attempt.id,
-          activeRouteLabel: routeLabel(attempt.id),
+          activeRouteLabel: attempt.socks5?.enabled ? `${routeLabel(attempt.id)} SOCKS5` : routeLabel(attempt.id),
           routeMode: mode,
         };
         this.statuses.set(host.id, status);
         return status;
       }
-      errors.push(`${routeLabel(attempt.id)} ${attempt.endpoint.host}:${attempt.endpoint.port}: ${result.error ?? "unreachable"}`);
+      errors.push(
+        attempt.socks5?.enabled
+          ? `${routeLabel(attempt.id)} SOCKS5 ${probeHost}:${probePort}: ${result.error ?? "unreachable"}`
+          : `${routeLabel(attempt.id)} ${attempt.endpoint.host}:${attempt.endpoint.port}: ${result.error ?? "unreachable"}`,
+      );
     }
 
     const status: HostStatus = {

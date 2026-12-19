@@ -3,16 +3,18 @@ import express from "express";
 import type { AppContext } from "../app.js";
 import { execCommand, execStream, powershellCommand } from "../ssh/client.js";
 import { runNetworkCheck } from "./network.js";
-import { bloatCheckScript, folderScanScript, parseScanLine, scanCommand, type SizeScanStore } from "./scan.js";
+import { bloatCheckScript, folderScanScript, parseScanLine, parseScanProgress, scanCommand, type SizeScanStore } from "./scan.js";
 import { listingPayload, sftpDelete, sftpList, sftpMkdir, sftpReadFile, sftpRename, sftpStat, sftpWriteFile, withSftp } from "./sftp.js";
 import { GATEWAY_SCRIPT, type TunnelManager } from "./tunnels.js";
 import { inspectVncTools, queryRemoteMonitors, type VncSessionManager } from "./vnc.js";
+import type { VncProgressStore } from "./vnc-progress.js";
 import { joinRemotePath, normalizeRemotePath } from "./winpath.js";
 
 export interface RemoteServices {
   vnc: VncSessionManager;
   tunnels: TunnelManager;
   scans: SizeScanStore;
+  vncProgress: VncProgressStore;
 }
 
 export function registerRemoteRoutes(app: Express, ctx: AppContext, remote: RemoteServices): void {
@@ -27,16 +29,74 @@ export function registerRemoteRoutes(app: Express, ctx: AppContext, remote: Remo
   app.post("/api/hosts/:id/vnc/start", async (req, res, next) => {
     try {
       const host = await requireHost(ctx, String(req.params.id));
-      const session = await remote.vnc.start(host);
-      res.status(201).json({
-        sessionId: session.id,
-        password: session.password,
-        monitors: session.monitors,
-        startedAt: session.startedAt,
-      });
+      const wantsProgress = req.query.progress === "1" || req.body?.progress === true;
+      if (!wantsProgress) {
+        const session = await remote.vnc.start(host);
+        res.status(201).json({
+          sessionId: session.id,
+          password: session.password,
+          monitors: session.monitors,
+          startedAt: session.startedAt,
+        });
+        return;
+      }
+      const tools = await inspectVncTools(ctx.env.vncToolsDir);
+      if (!tools.ready) {
+        res.status(409).json({ error: tools.hint });
+        return;
+      }
+      const progress = remote.vncProgress.create(host.id);
+      res.status(202).json({ progress });
+      void remote.vnc
+        .start(host, (stage) => remote.vncProgress.stage(progress.id, stage))
+        .then((session) => {
+          remote.vncProgress.stage(progress.id, "tunnel");
+          remote.vncProgress.succeed(progress.id, {
+            sessionId: session.id,
+            password: session.password,
+            monitors: session.monitors,
+          });
+        })
+        .catch((err: unknown) => {
+          remote.vncProgress.fail(progress.id, err instanceof Error ? err.message : String(err));
+        });
     } catch (err) {
       next(err);
     }
+  });
+
+  app.get("/api/vnc/progress/:id", (req, res) => {
+    const progress = remote.vncProgress.get(String(req.params.id));
+    if (!progress) {
+      res.status(404).json({ error: "VNC progress not found" });
+      return;
+    }
+    res.json({ progress: publicVncProgress(progress) });
+  });
+
+  app.get("/api/vnc/progress/:id/stream", (req, res) => {
+    const progress = remote.vncProgress.get(String(req.params.id));
+    if (!progress) {
+      res.status(404).json({ error: "VNC progress not found" });
+      return;
+    }
+    res.status(200);
+    res.setHeader("Content-Type", "text/event-stream");
+    res.setHeader("Cache-Control", "no-cache");
+    res.flushHeaders?.();
+    res.write(`data: ${JSON.stringify({ progress: publicVncProgress(progress) })}\n\n`);
+    if (progress.status !== "running") {
+      res.end();
+      return;
+    }
+    const unsubscribe = remote.vncProgress.subscribe(progress.id, (next) => {
+      res.write(`data: ${JSON.stringify({ progress: publicVncProgress(next) })}\n\n`);
+      if (next.status !== "running") {
+        unsubscribe();
+        res.end();
+      }
+    });
+    req.on("close", unsubscribe);
   });
 
   app.post("/api/hosts/:id/vnc/stop", async (req, res, next) => {
@@ -324,6 +384,8 @@ async function runScan(
       scanCommand(script),
       (line, which) => {
         if (which !== "stdout") return;
+        const progress = parseScanProgress(line);
+        if (progress) remote.scans.applyProgress(scanId, progress);
         const item = parseScanLine(line, basePath);
         if (item) remote.scans.addItem(scanId, item);
       },
@@ -346,5 +408,33 @@ async function requireHost(ctx: AppContext, id: string) {
     throw Object.assign(new Error("Host not found"), { status: 404 });
   }
   return host;
+}
+
+function publicVncProgress(progress: {
+  id: string;
+  hostId: string;
+  status: string;
+  stage: string;
+  label: string;
+  percent: number;
+  startedAt: string;
+  error: string | null;
+  sessionId: string | null;
+  password: string | null;
+  monitors: unknown[];
+}) {
+  return {
+    id: progress.id,
+    hostId: progress.hostId,
+    status: progress.status,
+    stage: progress.stage,
+    label: progress.label,
+    percent: progress.percent,
+    startedAt: progress.startedAt,
+    error: progress.error,
+    sessionId: progress.sessionId,
+    password: progress.status === "succeeded" ? progress.password : null,
+    monitors: progress.monitors,
+  };
 }
 

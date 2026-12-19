@@ -95,6 +95,11 @@ export interface AppSettings {
   vncToolsReady: boolean;
   tunnelPortStart: number;
   tunnelPortEnd: number;
+  socks5Enabled: boolean;
+  socks5Host: string;
+  socks5Port: number;
+  zerotierNetworkId: string;
+  zerotierConfigured: boolean;
 }
 
 export function hostToInput(host: FriendHost): HostInput {
@@ -149,4 +154,14 @@ export interface ProcessSnapshot {
   sampledAt: string;
   route: SshRouteId;
   routeLabel: string;
+}
+
+export interface ZeroTierMember {
+  nodeId: string;
+  name: string;
+  authorized: boolean;
+  ipAssignments: string[];
+  zerotierIp: string | null;
+  online: boolean;
+  alreadyAdded: boolean;
 }

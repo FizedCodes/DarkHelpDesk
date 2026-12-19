@@ -109,6 +109,8 @@ export async function queryRemoteMonitors(conn: Client): Promise<MonitorBounds[]
   return parseMonitorBounds(fallback.stdout);
 }
 
+export type VncStageReporter = (stage: "tools" | "connect" | "cleanup" | "upload" | "service" | "monitors" | "tunnel" | "viewer") => void;
+
 export class VncSessionManager {
   private readonly sessions = new Map<string, LiveVncSession>();
   private readonly attachTimeoutMs: number;
@@ -138,22 +140,26 @@ export class VncSessionManager {
     session.attachTimer = undefined;
   }
 
-  async start(host: FriendHost): Promise<VncSession> {
+  async start(host: FriendHost, onStage?: VncStageReporter): Promise<VncSession> {
+    onStage?.("tools");
     const tools = await inspectVncTools(this.toolsDir);
     if (!tools.ready || !tools.binary || !tools.kind) {
       throw Object.assign(new Error(tools.hint), { status: 409, tools });
     }
     await this.stopHost(host.id);
 
+    onStage?.("connect");
     const resolved = await this.ssh.connect(host);
     const password = randomVncPassword();
     const serviceName = `${SERVICE_PREFIX}${crypto.randomUUID().slice(0, 8)}`;
     try {
       // Remove anything a crashed or disconnected earlier session left behind before reusing the folder.
+      onStage?.("cleanup");
       await execCommand(resolved.conn, powershellCommand(vncCleanupScript(null)), { timeoutMs: CLEANUP_TIMEOUT_MS });
       await execCommand(resolved.conn, powershellCommand(`New-Item -ItemType Directory -Force -Path '${REMOTE_DIR}' | Out-Null`), {
         timeoutMs: 20_000,
       });
+      onStage?.("upload");
       const files = await listVncToolFiles(this.toolsDir);
       await withSftp(resolved.conn, async (sftp) => {
         for (const file of files) {
@@ -161,6 +167,7 @@ export class VncSessionManager {
           await sftpWriteFile(sftp, `${REMOTE_DIR}\\${path.basename(file)}`, data);
         }
       });
+      onStage?.("service");
       const remoteExe = `${REMOTE_DIR}\\${path.basename(tools.binary)}`;
       const start = await execCommand(resolved.conn, powershellCommand(startVncScript(tools.kind, remoteExe, serviceName, password)), {
         timeoutMs: START_TIMEOUT_MS,
@@ -168,6 +175,7 @@ export class VncSessionManager {
       if ((start.code && start.code !== 0) || !start.stdout.includes("VNC_READY")) {
         throw new Error(start.stderr.trim() || start.stdout.trim() || "Failed to start temporary VNC service");
       }
+      onStage?.("monitors");
       const session: LiveVncSession = {
         id: crypto.randomUUID(),
         hostId: host.id,

@@ -7,6 +7,12 @@ export interface RouteEndpoint {
   port: number;
 }
 
+export interface Socks5Prefs {
+  enabled: boolean;
+  host: string;
+  port: number;
+}
+
 export interface FriendHost {
   id: string;
   name: string;
@@ -27,6 +33,11 @@ export interface FriendHost {
 
 export interface DashboardPrefs {
   sshRoute: SshRouteMode;
+  socks5Enabled: boolean;
+  socks5Host: string;
+  socks5Port: number;
+  zerotierNetworkId: string;
+  zerotierApiToken: string;
 }
 
 export interface HostsFile {
@@ -88,6 +99,11 @@ export interface AppSettings {
   vncToolsReady: boolean;
   tunnelPortStart: number;
   tunnelPortEnd: number;
+  socks5Enabled: boolean;
+  socks5Host: string;
+  socks5Port: number;
+  zerotierNetworkId: string;
+  zerotierConfigured: boolean;
 }
 
 export interface EnvConfig {
@@ -105,4 +121,6 @@ export interface EnvConfig {
   tunnelPortEnd: number;
   tunnelIdleMs: number;
   clientDist: string;
+  zerotierApiToken: string;
+  zerotierNetworkId: string;
 }

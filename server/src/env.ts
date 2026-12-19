@@ -20,6 +20,8 @@ const envSchema = z.object({
   TUNNEL_PORT_START: z.coerce.number().int().min(1024).max(65535).default(18080),
   TUNNEL_PORT_END: z.coerce.number().int().min(1024).max(65535).default(18180),
   TUNNEL_IDLE_MS: z.coerce.number().int().min(15000).max(3_600_000).default(600000),
+  ZEROTIER_API_TOKEN: z.string().default(""),
+  ZEROTIER_NETWORK_ID: z.string().default(""),
 });
 
 export function projectRoot(): string {
@@ -55,6 +57,8 @@ export function loadEnv(overrides: Partial<EnvConfig> = {}, envFile?: string): E
     TUNNEL_PORT_START: process.env.TUNNEL_PORT_START,
     TUNNEL_PORT_END: process.env.TUNNEL_PORT_END,
     TUNNEL_IDLE_MS: process.env.TUNNEL_IDLE_MS,
+    ZEROTIER_API_TOKEN: process.env.ZEROTIER_API_TOKEN,
+    ZEROTIER_NETWORK_ID: process.env.ZEROTIER_NETWORK_ID,
   });
 
   const dashboardPin = overrides.dashboardPin ?? parsed.DASHBOARD_PIN;
@@ -86,5 +90,7 @@ export function loadEnv(overrides: Partial<EnvConfig> = {}, envFile?: string): E
     tunnelPortEnd: overrides.tunnelPortEnd ?? parsed.TUNNEL_PORT_END,
     tunnelIdleMs: overrides.tunnelIdleMs ?? parsed.TUNNEL_IDLE_MS,
     clientDist,
+    zerotierApiToken: overrides.zerotierApiToken ?? parsed.ZEROTIER_API_TOKEN,
+    zerotierNetworkId: overrides.zerotierNetworkId ?? parsed.ZEROTIER_NETWORK_ID,
   };
 }

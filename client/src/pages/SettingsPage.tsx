@@ -11,9 +11,25 @@ export function SettingsPage({
   onRouteChange: (value: SshRouteMode) => void;
 }) {
   const [settings, setSettings] = useState<AppSettings | null>(null);
+  const [socksEnabled, setSocksEnabled] = useState(false);
+  const [socksHost, setSocksHost] = useState("127.0.0.1");
+  const [socksPort, setSocksPort] = useState(1080);
+  const [networkId, setNetworkId] = useState("");
+  const [token, setToken] = useState("");
+  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = async () => {
+    const data = await api<AppSettings>("/api/settings");
+    setSettings(data);
+    setSocksEnabled(data.socks5Enabled);
+    setSocksHost(data.socks5Host);
+    setSocksPort(data.socks5Port);
+    setNetworkId(data.zerotierNetworkId);
+  };
 
   useEffect(() => {
-    void api<AppSettings>("/api/settings").then(setSettings);
+    void load();
   }, [sshRoute]);
 
   if (!settings) return <div className="text-[var(--muted)]">Loading settings...</div>;
@@ -31,16 +47,89 @@ export function SettingsPage({
     ["LAN tunnel ports", `${settings.tunnelPortStart}–${settings.tunnelPortEnd}`],
   ];
 
+  const saveSocks = async () => {
+    setError(null);
+    try {
+      await api("/api/settings/socks5", {
+        method: "PUT",
+        body: JSON.stringify({ enabled: socksEnabled, host: socksHost, port: socksPort }),
+      });
+      setNotice("SOCKS5 settings saved.");
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const saveZeroTier = async () => {
+    setError(null);
+    try {
+      await api("/api/settings/zerotier", {
+        method: "PUT",
+        body: JSON.stringify({ networkId, apiToken: token }),
+      });
+      setToken("");
+      setNotice("ZeroTier discovery settings saved. The API token is stored locally and never shown again.");
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
   return (
     <div>
       <h1 className="text-2xl font-semibold">Settings</h1>
       <p className="mb-4 text-sm text-[var(--muted)]">Runtime values come from .env on the Lab host. Restart DarkHelpDesk after edits.</p>
+      {notice ? <p className="mb-3 text-sm text-[var(--ok)]">{notice}</p> : null}
+      {error ? <p className="mb-3 text-sm text-[var(--danger)]">{error}</p> : null}
       <div className="panel mb-4 p-4">
         <div className="mb-2 text-sm font-medium">SSH Host / Route</div>
         <p className="mb-3 text-sm text-[var(--muted)]">
-          Auto tries the host primary route first, then fails over. Grok Bot uses the reverse-forwarded local port. Lab uses the direct ZeroTier or jump endpoint.
+          Auto tries the host primary route first, then fails over. Grok Bot uses SOCKS5 when enabled, then the reverse-forwarded local port. Lab uses the direct ZeroTier or jump endpoint.
         </p>
         <RouteSelector value={sshRoute} onChange={onRouteChange} />
+      </div>
+      <div className="panel mb-4 p-4">
+        <div className="mb-2 text-sm font-medium">Grok Bot SOCKS5 bridge</div>
+        <p className="mb-3 text-sm text-[var(--muted)]">
+          When enabled, the Grok Bot route connects to each friend&apos;s 10.241.x.x:22 through this local SOCKS5 proxy. Existing per-host reverse-forward ports stay available as fallback.
+        </p>
+        <label className="mb-3 flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={socksEnabled} onChange={(e) => setSocksEnabled(e.target.checked)} />
+          Use SOCKS5 for the Grok Bot route
+        </label>
+        <div className="grid gap-3 md:grid-cols-2">
+          <label className="text-sm">
+            SOCKS5 host
+            <input className="input mt-1 mono" value={socksHost} onChange={(e) => setSocksHost(e.target.value)} />
+          </label>
+          <label className="text-sm">
+            SOCKS5 port
+            <input className="input mt-1" type="number" value={socksPort} onChange={(e) => setSocksPort(Number(e.target.value))} />
+          </label>
+        </div>
+        <button className="btn btn-accent mt-3" onClick={() => void saveSocks()}>
+          Save SOCKS5
+        </button>
+      </div>
+      <div className="panel mb-4 p-4">
+        <div className="mb-2 text-sm font-medium">ZeroTier auto-discovery</div>
+        <p className="mb-3 text-sm text-[var(--muted)]">
+          Optional. The API token is stored in local dashboard config and is never returned to the browser or written to logs.
+        </p>
+        <div className="grid gap-3 md:grid-cols-2">
+          <label className="text-sm">
+            Network ID
+            <input className="input mt-1 mono" value={networkId} onChange={(e) => setNetworkId(e.target.value)} />
+          </label>
+          <label className="text-sm">
+            API token {settings.zerotierConfigured ? "(saved)" : ""}
+            <input className="input mt-1" type="password" value={token} onChange={(e) => setToken(e.target.value)} placeholder={settings.zerotierConfigured ? "Leave blank to keep the saved token" : ""} />
+          </label>
+        </div>
+        <button className="btn btn-accent mt-3" onClick={() => void saveZeroTier()}>
+          Save ZeroTier
+        </button>
       </div>
       <div className="panel divide-y divide-[var(--line)]">
         {rows.map(([label, value]) => (

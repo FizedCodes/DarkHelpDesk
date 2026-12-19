@@ -13,12 +13,14 @@ export interface TunnelRecord {
   localHost: string;
   localPort: number;
   url: string;
+  proxyPath: string;
+  httpPreview: boolean;
   createdAt: string;
   lastActivityAt: string;
   status: "active" | "closed";
 }
 
-interface LiveTunnel extends TunnelRecord {
+export interface LiveTunnel extends TunnelRecord {
   server: net.Server;
   conn: Client;
   idleTimer: NodeJS.Timeout;
@@ -63,6 +65,15 @@ export class TunnelManager {
   get(id: string): TunnelRecord | undefined {
     const tunnel = this.tunnels.get(id);
     return tunnel ? publicTunnel(tunnel) : undefined;
+  }
+
+  getLive(id: string): LiveTunnel | undefined {
+    return this.tunnels.get(id);
+  }
+
+  touchById(id: string): void {
+    const tunnel = this.tunnels.get(id);
+    if (tunnel) this.touch(tunnel);
   }
 
   async open(host: FriendHost, targetIp: string, targetPort: number): Promise<TunnelRecord> {
@@ -127,6 +138,8 @@ export class TunnelManager {
       localHost: displayHost,
       localPort,
       url: `${scheme}://${displayHost}:${localPort}`,
+      proxyPath: `/api/tunnels/${id}/proxy/`,
+      httpPreview: target.targetPort === 80 || target.targetPort === 443 || target.targetPort === 8080 || target.targetPort === 8443,
       createdAt: now,
       lastActivityAt: now,
       status: "active",
@@ -189,6 +202,8 @@ function publicTunnel(tunnel: LiveTunnel | TunnelRecord): TunnelRecord {
     localHost: tunnel.localHost,
     localPort: tunnel.localPort,
     url: tunnel.url,
+    proxyPath: tunnel.proxyPath,
+    httpPreview: tunnel.httpPreview,
     createdAt: tunnel.createdAt,
     lastActivityAt: tunnel.lastActivityAt,
     status: tunnel.status,
