@@ -14,6 +14,7 @@ import { JobStore } from "./jobs.js";
 import { ArchiveStore } from "./logs/archive.js";
 import { LiveLog } from "./logs/live.js";
 import { PathTraversalError } from "./paths.js";
+import { registerProcessRoutes } from "./processes/routes.js";
 import { startScreenshotCapture } from "./screenshots/capture.js";
 import { registerRemoteRoutes, type RemoteServices } from "./remote/routes.js";
 import { SizeScanStore } from "./remote/scan.js";
@@ -386,6 +387,7 @@ export function createApp(ctx: AppContext): express.Express {
   });
 
   registerRemoteRoutes(app, ctx, ctx.remote);
+  registerProcessRoutes(app, ctx);
 
   if (fs.existsSync(ctx.env.clientDist)) {
     app.use(express.static(ctx.env.clientDist));
