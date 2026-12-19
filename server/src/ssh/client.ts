@@ -141,25 +141,53 @@ export class SshGateway {
   }
 }
 
-export function execCommand(conn: Client, command: string): Promise<{ stdout: string; stderr: string; code: number | null }> {
+export interface ExecOptions {
+  timeoutMs?: number;
+}
+
+export function execCommand(
+  conn: Client,
+  command: string,
+  options: ExecOptions = {},
+): Promise<{ stdout: string; stderr: string; code: number | null }> {
   return new Promise((resolve, reject) => {
-    conn.exec(command, (err, stream) => {
-      if (err) {
-        reject(new SshError(err.message));
-        return;
-      }
-      let stdout = "";
-      let stderr = "";
-      stream.on("data", (chunk: Buffer) => {
-        stdout += chunk.toString("utf8");
+    let settled = false;
+    let timer: NodeJS.Timeout | undefined;
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      fn();
+    };
+    try {
+      conn.exec(command, (err, stream) => {
+        if (err) {
+          finish(() => reject(new SshError(err.message)));
+          return;
+        }
+        let stdout = "";
+        let stderr = "";
+        if (options.timeoutMs && options.timeoutMs > 0) {
+          timer = setTimeout(() => {
+            finish(() => reject(new SshError(`Remote command timed out after ${options.timeoutMs} ms`)));
+            stream.close();
+          }, options.timeoutMs);
+          timer.unref?.();
+        }
+        stream.on("data", (chunk: Buffer) => {
+          stdout += chunk.toString("utf8");
+        });
+        stream.stderr.on("data", (chunk: Buffer) => {
+          stderr += chunk.toString("utf8");
+        });
+        stream.on("error", (streamErr: Error) => finish(() => reject(new SshError(streamErr.message))));
+        stream.on("close", (code: number | null) => {
+          finish(() => resolve({ stdout, stderr, code }));
+        });
       });
-      stream.stderr.on("data", (chunk: Buffer) => {
-        stderr += chunk.toString("utf8");
-      });
-      stream.on("close", (code: number | null) => {
-        resolve({ stdout, stderr, code });
-      });
-    });
+    } catch (err) {
+      finish(() => reject(new SshError(err instanceof Error ? err.message : String(err))));
+    }
   });
 }
 

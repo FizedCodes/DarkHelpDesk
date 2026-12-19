@@ -1,3 +1,5 @@
+import { hiddenPowerShellActionPs, oneShotTaskCleanupPs, oneShotTaskSettingsPs } from "./hidden-task.js";
+
 export interface MonitorBounds {
   id: string;
   name: string;
@@ -65,9 +67,9 @@ $lines = foreach ($screen in [System.Windows.Forms.Screen]::AllScreens) {
 $lines | Set-Content -Path 'C:\\Windows\\Temp\\dt-mon\\bounds.txt' -Encoding ASCII
 '@ | Set-Content -Path $payloadPath -Encoding UTF8
 Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
-$action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $payloadPath + '"')
+${hiddenPowerShellActionPs("$out", "$payloadPath")}
 $principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Highest
-$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -Hidden
+${oneShotTaskSettingsPs(1, true)}
 Register-ScheduledTask -TaskName $taskName -Action $action -Principal $principal -Settings $settings -Force | Out-Null
 Start-ScheduledTask -TaskName $taskName
 $deadline = (Get-Date).AddSeconds(12)
@@ -81,10 +83,5 @@ Get-Content -Path $boundsPath
 }
 
 export function monitorCleanupScript(taskName: string): string {
-  return `
-$ErrorActionPreference = 'Continue'
-Unregister-ScheduledTask -TaskName '${taskName}' -Confirm:$false -ErrorAction SilentlyContinue
-schtasks.exe /Delete /TN '${taskName}' /F 2>$null | Out-Null
-if (Test-Path '${MONITOR_DIR}') { Remove-Item -Recurse -Force '${MONITOR_DIR}' -ErrorAction SilentlyContinue }
-`.trim();
+  return oneShotTaskCleanupPs(taskName, MONITOR_DIR);
 }

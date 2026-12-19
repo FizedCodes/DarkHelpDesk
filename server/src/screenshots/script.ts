@@ -1,3 +1,5 @@
+import { hiddenPowerShellActionPs, oneShotTaskCleanupPs, oneShotTaskSettingsPs } from "../remote/hidden-task.js";
+
 export const CAPTURE_DIR = "C:\\Windows\\Temp\\dt-cap";
 export const CAPTURE_TASK = "DarkHelpDesk-Cap";
 
@@ -46,9 +48,9 @@ New-Item -ItemType Directory -Force -Path $out | Out-Null
 ${CAPTURE_PAYLOAD}
 '@ | Set-Content -Path $payloadPath -Encoding UTF8
 Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
-$action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $payloadPath + '"')
+${hiddenPowerShellActionPs("$out", "$payloadPath")}
 $principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Highest
-$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -Hidden
+${oneShotTaskSettingsPs(2, true)}
 Register-ScheduledTask -TaskName $taskName -Action $action -Principal $principal -Settings $settings -Force | Out-Null
 Start-ScheduledTask -TaskName $taskName
 $deadline = (Get-Date).AddSeconds(25)
@@ -62,12 +64,5 @@ Get-ChildItem -Path $out -Filter 'mon-*.png' | Select-Object -ExpandProperty Nam
 }
 
 export function captureCleanupScript(taskName: string): string {
-  return `
-$ErrorActionPreference = 'Continue'
-Unregister-ScheduledTask -TaskName '${taskName}' -Confirm:$false -ErrorAction SilentlyContinue
-schtasks.exe /Delete /TN '${taskName}' /F 2>$null | Out-Null
-if (Test-Path 'C:\\Windows\\Temp\\dt-cap') {
-  Remove-Item -Recurse -Force 'C:\\Windows\\Temp\\dt-cap' -ErrorAction SilentlyContinue
-}
-`.trim();
+  return oneShotTaskCleanupPs(taskName, CAPTURE_DIR);
 }

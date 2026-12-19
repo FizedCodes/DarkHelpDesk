@@ -314,16 +314,18 @@ async function runScan(
     remote.scans.finish(scanId, "failed", "Host not found");
     return;
   }
+  let resolved: Awaited<ReturnType<typeof ctx.ssh.connect>> | undefined;
   try {
-    const resolved = await ctx.ssh.connect(host);
-    remote.scans.attach(scanId, resolved.conn);
+    resolved = await ctx.ssh.connect(host);
+    const conn = resolved.conn;
+    remote.scans.attach(scanId, conn);
     await new Promise<void>((resolve, reject) => {
-      resolved.conn.exec(scanCommand(script), (err, stream) => {
+      conn.exec(scanCommand(script), (err, stream) => {
         if (err) {
           reject(err);
           return;
         }
-        remote.scans.attach(scanId, resolved.conn, stream);
+        remote.scans.attach(scanId, conn, stream);
         let buffer = "";
         stream.on("data", (chunk: Buffer) => {
           buffer += chunk.toString("utf8");
@@ -340,11 +342,12 @@ async function runScan(
     });
     const current = remote.scans.get(scanId);
     if (current?.status === "running") remote.scans.finish(scanId, "done");
-    resolved.conn.end();
   } catch (err) {
     const current = remote.scans.get(scanId);
     if (current?.status === "cancelled") return;
     remote.scans.finish(scanId, "failed", err instanceof Error ? err.message : String(err));
+  } finally {
+    resolved?.conn.end();
   }
 }
 

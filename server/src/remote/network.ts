@@ -30,10 +30,17 @@ export interface NetworkCheckResult {
   raw: string;
 }
 
-const INSPECT_SCRIPT = `
+export const INSPECT_SCRIPT = `
 $ErrorActionPreference = 'Continue'
+$ProgressPreference = 'SilentlyContinue'
 Write-Output '=== WIFI ==='
-netsh wlan show interfaces
+$build = [Environment]::OSVersion.Version.Build
+$locationConsent = (Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\location' -Name 'Value' -ErrorAction SilentlyContinue).Value
+if ($build -lt 26100 -or $locationConsent -eq 'Allow') {
+  netsh wlan show interfaces
+} else {
+  Write-Output 'WLAN_SKIPPED=location-permission'
+}
 Write-Output '=== ADAPTERS ==='
 Get-NetAdapter | Select-Object Name, InterfaceDescription, Status, LinkSpeed, MediaType | Format-List | Out-String -Width 200
 Write-Output '=== GATEWAY ==='
@@ -74,13 +81,13 @@ export async function runNetworkCheck(conn: Client): Promise<NetworkCheckResult>
   const samples: number[] = [];
   for (let i = 0; i < 4; i += 1) {
     const started = Date.now();
-    await execCommand(conn, "echo dhd-ping");
+    await execCommand(conn, "echo dhd-ping", { timeoutMs: 10_000 });
     samples.push(Date.now() - started);
   }
   const latencyMs = average(samples);
   const jitterMs = samples.length > 1 ? average(samples.slice(1).map((value, idx) => Math.abs(value - samples[idx]))) : 0;
   const sshMbps = await measureSftpThroughput(conn);
-  const inspect = await execCommand(conn, powershellEncoded(INSPECT_SCRIPT));
+  const inspect = await execCommand(conn, powershellEncoded(INSPECT_SCRIPT), { timeoutMs: 30_000 });
   const raw = `${inspect.stdout}\n${inspect.stderr}`.trim();
   const wifi = parseWifiSignal(raw);
   const adapterType = detectAdapterType(raw);

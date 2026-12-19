@@ -48,11 +48,12 @@ async function runScreenshotCapture(
   await liveLog.append(formatBanner("START", "SCREENSHOT", host));
   await emit("Starting silent multi-monitor capture");
 
+  let remoteCleaned = false;
   try {
     const files = await ssh.withSsh(host, async (conn, route) => {
       await emit(`Connected via ${routeLabel(route)}`);
       try {
-        const start = await execCommand(conn, powershellEncoded(captureOrchestratorScript(taskName)));
+        const start = await execCommand(conn, powershellEncoded(captureOrchestratorScript(taskName)), { timeoutMs: 60_000 });
         if (start.code && start.code !== 0) {
           throw new Error(start.stderr.trim() || start.stdout.trim() || "Screenshot orchestrator failed");
         }
@@ -76,7 +77,9 @@ async function runScreenshotCapture(
         }
         return saved;
       } finally {
-        await execCommand(conn, powershellEncoded(captureCleanupScript(taskName))).catch(() => undefined);
+        remoteCleaned = await execCommand(conn, powershellEncoded(captureCleanupScript(taskName)), { timeoutMs: 30_000 })
+          .then(() => true)
+          .catch(() => false);
       }
     });
 
@@ -86,6 +89,11 @@ async function runScreenshotCapture(
     return jobs.finish(job.id, "succeeded")!;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
+    if (!remoteCleaned) {
+      await ssh
+        .withSsh(host, (conn) => execCommand(conn, powershellEncoded(captureCleanupScript(taskName)), { timeoutMs: 30_000 }))
+        .catch(() => undefined);
+    }
     await emit(`Screenshot failed: ${message}`);
     await liveLog.append(formatBanner("END", "SCREENSHOT", host));
     return jobs.finish(job.id, "failed", message)!;

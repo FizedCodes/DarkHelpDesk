@@ -1,3 +1,5 @@
+import crypto from "node:crypto";
+
 const VNC_KEY = Buffer.from([23, 82, 107, 6, 35, 78, 88, 7]);
 
 function reverseBits(value: number): number {
@@ -20,11 +22,24 @@ export function encodeVncPassword(password: string): string {
   return desEncryptBlock(raw, VNC_KEY).toString("hex");
 }
 
+/**
+ * UltraVNC reads `passwd=` with GetPrivateProfileStruct, which expects the hex
+ * bytes followed by a one-byte checksum (sum of the bytes mod 256). Without the
+ * checksum the read fails, UltraVNC treats the password as unset and opens its
+ * "no password" properties dialog on the friend's desktop.
+ */
+export function encodeUltraVncIniPassword(password: string): string {
+  const hex = encodeVncPassword(password);
+  const bytes = Buffer.from(hex, "hex");
+  const checksum = bytes.reduce((sum, byte) => (sum + byte) & 0xff, 0);
+  return `${hex}${checksum.toString(16).padStart(2, "0")}`.toUpperCase();
+}
+
 export function randomVncPassword(): string {
   const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
   let out = "";
   for (let i = 0; i < 8; i += 1) {
-    out += alphabet[Math.floor(Math.random() * alphabet.length)];
+    out += alphabet[crypto.randomInt(alphabet.length)];
   }
   return out;
 }

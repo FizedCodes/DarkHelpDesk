@@ -42,8 +42,10 @@ async function handleVnc(
   session.conn.forwardOut("127.0.0.1", 0, "127.0.0.1", VNC_PORT, (err, stream) => {
     if (err || !stream) {
       socket.close(1011, err?.message ?? "Unable to open VNC tunnel");
+      void sessions.stop(session.id);
       return;
     }
+    sessions.markAttached(session.id);
     socket.on("message", (data) => {
       stream.write(rawToBuffer(data));
     });

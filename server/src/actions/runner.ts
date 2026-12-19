@@ -4,10 +4,14 @@ import { LiveLog } from "../logs/live.js";
 import { execCommand, powershellEncoded, type SshGateway } from "../ssh/client.js";
 import { routeLabel } from "../ssh/routes.js";
 import type { FriendHost, JobRecord } from "../types.js";
+import { oneShotTaskCleanupPs, oneShotTaskSettingsPs } from "../remote/hidden-task.js";
 
-const ACTION_DIR = "C:\\Windows\\Temp\\dt-act";
+export const ACTION_DIR = "C:\\Windows\\Temp\\dt-act";
+export const ACTION_TIME_LIMIT_MINUTES = 60;
+export const ACTION_CLOSE_DELAY_SECONDS = 10;
+const CLEANUP_TIMEOUT_MS = (ACTION_TIME_LIMIT_MINUTES + 3) * 60_000;
 
-function visibleOrchestrator(taskName: string, actionScript: string): string {
+export function visibleOrchestrator(taskName: string, actionScript: string): string {
   if (actionScript.split(/\r?\n/).some((line) => line.trim() === "'@")) {
     throw Object.assign(new Error("Action script contains an unsupported here-string terminator"), { status: 400 });
   }
@@ -25,41 +29,61 @@ Write-Host "DarkHelpDesk visible action"
 Write-Host "==========================="
 ${actionScript}
 Write-Host ""
-Write-Host "Finished. This window will close in 10 seconds."
+Write-Host "Finished."
 '@ | Set-Content -Path $ps1 -Encoding UTF8
 @"
 @echo off
 title DarkHelpDesk Repair
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0action.ps1"
+echo started> "%~dp0started.txt"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Normal -File "%~dp0action.ps1"
 echo.
-echo This window will close in 10 seconds.
-timeout /t 10
+echo This window will close in ${ACTION_CLOSE_DELAY_SECONDS} seconds.
+echo done> "%~dp0done.txt"
+timeout /t ${ACTION_CLOSE_DELAY_SECONDS} /nobreak
 exit
 "@ | Set-Content -Path $cmd -Encoding ASCII
 Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
 $action = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument ('/c "' + $cmd + '"')
 $principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Highest
-Register-ScheduledTask -TaskName $taskName -Action $action -Principal $principal -Force | Out-Null
+${oneShotTaskSettingsPs(ACTION_TIME_LIMIT_MINUTES, false)}
+Register-ScheduledTask -TaskName $taskName -Action $action -Principal $principal -Settings $settings -Force | Out-Null
 Start-ScheduledTask -TaskName $taskName
 Write-Output "Visible action started"
 `.trim();
 }
 
-function visibleCleanup(taskName: string): string {
+/**
+ * Waits for the visible window to actually start (Start-ScheduledTask returns
+ * before the task is Running), then for it to finish and auto-close, and only
+ * then deletes the one-shot task and its folder.
+ */
+export function visibleCleanup(taskName: string): string {
   return `
 $ErrorActionPreference = 'Continue'
-$deadline = (Get-Date).AddMinutes(15)
+$started = Join-Path '${ACTION_DIR}' 'started.txt'
+$done = Join-Path '${ACTION_DIR}' 'done.txt'
+$startDeadline = (Get-Date).AddSeconds(45)
 do {
   $task = Get-ScheduledTask -TaskName '${taskName}' -ErrorAction SilentlyContinue
   if (-not $task) { break }
-  if ($task.State -ne 'Running') { break }
+  if ((Test-Path $started) -or $task.State -eq 'Running') { break }
+  Start-Sleep -Milliseconds 500
+} while ((Get-Date) -lt $startDeadline)
+if (-not (Test-Path $started)) { Write-Output 'Visible window never started (is the friend logged on to the desktop?)' }
+$deadline = (Get-Date).AddMinutes(${ACTION_TIME_LIMIT_MINUTES})
+do {
+  $task = Get-ScheduledTask -TaskName '${taskName}' -ErrorAction SilentlyContinue
+  if (-not $task) { break }
+  if ($task.State -ne 'Running' -and $task.State -ne 'Queued') { break }
   Start-Sleep -Seconds 2
 } while ((Get-Date) -lt $deadline)
-Unregister-ScheduledTask -TaskName '${taskName}' -Confirm:$false -ErrorAction SilentlyContinue
-schtasks.exe /Delete /TN '${taskName}' /F 2>$null | Out-Null
-if (Test-Path '${ACTION_DIR}') {
-  Remove-Item -Recurse -Force '${ACTION_DIR}' -ErrorAction SilentlyContinue
+if (Test-Path $done) {
+  $closeDeadline = (Get-Date).AddSeconds(${ACTION_CLOSE_DELAY_SECONDS + 10})
+  while (((Get-ScheduledTask -TaskName '${taskName}' -ErrorAction SilentlyContinue).State -eq 'Running') -and (Get-Date) -lt $closeDeadline) {
+    Start-Sleep -Seconds 1
+  }
 }
+${oneShotTaskCleanupPs(taskName, ACTION_DIR)}
 `.trim();
 }
 
@@ -102,12 +126,12 @@ async function runVisibleAction(
   try {
     await ssh.withSsh(host, async (conn, route) => {
       await emit(`Connected via ${routeLabel(route)}`);
-      const started = await execCommand(conn, powershellEncoded(visibleOrchestrator(taskName, script)));
+      const started = await execCommand(conn, powershellEncoded(visibleOrchestrator(taskName, script)), { timeoutMs: 60_000 });
       if (started.code && started.code !== 0) {
         throw new Error(started.stderr.trim() || started.stdout.trim() || "Failed to start visible action");
       }
       await emit("Visible window launched on the remote desktop");
-      const cleanup = await execCommand(conn, powershellEncoded(visibleCleanup(taskName)));
+      const cleanup = await execCommand(conn, powershellEncoded(visibleCleanup(taskName)), { timeoutMs: CLEANUP_TIMEOUT_MS });
       if (cleanup.stdout.trim()) {
         await emit(cleanup.stdout.trim());
       }
@@ -119,7 +143,7 @@ async function runVisibleAction(
     const message = err instanceof Error ? err.message : String(err);
     try {
       await ssh.withSsh(host, async (conn) => {
-        await execCommand(conn, powershellEncoded(visibleCleanup(taskName)));
+        await execCommand(conn, powershellEncoded(visibleCleanup(taskName)), { timeoutMs: CLEANUP_TIMEOUT_MS });
       });
     } catch {
       // Best-effort cleanup if the first session already failed.
