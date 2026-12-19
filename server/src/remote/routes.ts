@@ -5,6 +5,7 @@ import { execCommand, execStream, powershellCommand } from "../ssh/client.js";
 import { runNetworkCheck } from "./network.js";
 import { bloatCheckScript, folderScanScript, parseScanLine, parseScanProgress, scanCommand, type SizeScanStore } from "./scan.js";
 import { listingPayload, sftpDelete, sftpList, sftpMkdir, sftpReadFile, sftpRename, sftpStat, sftpWriteFile, withSftp } from "./sftp.js";
+import { parsePlacesOutput, PLACES_SCRIPT } from "./places.js";
 import { GATEWAY_SCRIPT, type TunnelManager } from "./tunnels.js";
 import { inspectVncTools, queryRemoteMonitors, type VncSessionManager } from "./vnc.js";
 import type { VncProgressStore } from "./vnc-progress.js";
@@ -136,6 +137,37 @@ export function registerRemoteRoutes(app: Express, ctx: AppContext, remote: Remo
       const remotePath = normalizeRemotePath(typeof req.query.path === "string" ? req.query.path : "C:\\");
       const entries = await ctx.ssh.withSsh(host, (conn) => withSftp(conn, (sftp) => sftpList(sftp, remotePath)));
       res.json(listingPayload(remotePath, entries));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get("/api/hosts/:id/files/places", async (req, res, next) => {
+    try {
+      const host = await requireHost(ctx, String(req.params.id));
+      const fallback = {
+        pins: [
+          { label: "Desktop", path: `C:\\Users\\${host.sshUsername}\\Desktop` },
+          { label: "Downloads", path: `C:\\Users\\${host.sshUsername}\\Downloads` },
+          { label: "Documents", path: `C:\\Users\\${host.sshUsername}\\Documents` },
+          { label: "AppData\\Local", path: `C:\\Users\\${host.sshUsername}\\AppData\\Local` },
+          { label: "Temp", path: "C:\\Windows\\Temp" },
+          { label: "C:\\ProgramData", path: "C:\\ProgramData" },
+        ],
+        drives: [{ path: "C:\\", freeBytes: 0, totalBytes: 0, description: "Local Disk" }],
+      };
+      try {
+        const places = await ctx.ssh.withSsh(host, async (conn) => {
+          const result = await execCommand(conn, powershellCommand(PLACES_SCRIPT), { timeoutMs: 20_000 });
+          return parsePlacesOutput(result.stdout);
+        });
+        res.json({
+          pins: places.pins.length > 0 ? places.pins : fallback.pins,
+          drives: places.drives.length > 0 ? places.drives : fallback.drives,
+        });
+      } catch {
+        res.json(fallback);
+      }
     } catch (err) {
       next(err);
     }

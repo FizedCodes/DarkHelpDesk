@@ -5,7 +5,17 @@ import type { FriendHost, Socks5Prefs, SshRouteId } from "../types.js";
 import { DashboardStore } from "../dashboard/store.js";
 import { sshBannerProbe } from "../hosts/probe.js";
 import { pathLabel, planRoutes, type RouteAttempt } from "./routes.js";
+import { sshKexAlgorithms } from "./kex.js";
 import { socks5Connect } from "./socks.js";
+
+export type SshConnectStageId = "socks" | "handshake" | "auth" | "shell";
+
+export interface SshConnectProgress {
+  stage: 1 | 2 | 3 | 4;
+  total: 4;
+  id: SshConnectStageId;
+  label: string;
+}
 
 export interface SshTarget {
   host: string;
@@ -39,6 +49,7 @@ export interface ConnectOptions {
   keepaliveInterval?: number;
   keepaliveCountMax?: number;
   onSessionError?: (err: Error) => void;
+  onProgress?: (progress: SshConnectProgress) => void;
   sock?: Socket;
 }
 
@@ -64,6 +75,9 @@ export function connectSsh(target: SshTarget, privateKey: Buffer, timeoutMs = 15
     keepaliveInterval: options.keepaliveInterval ?? 10000,
     keepaliveCountMax: options.keepaliveCountMax ?? 3,
     sock: options.sock,
+    algorithms: {
+      kex: sshKexAlgorithms(),
+    },
   };
 
   return new Promise((resolve, reject) => {
@@ -77,6 +91,9 @@ export function connectSsh(target: SshTarget, privateKey: Buffer, timeoutMs = 15
       }
       (options.onSessionError ?? ((e: Error) => logSessionError(target, e)))(err);
       conn.end();
+    });
+    conn.once("handshake", () => {
+      options.onProgress?.({ stage: 3, total: 4, id: "auth", label: "Authenticating" });
     });
     const onReady = () => {
       ready = true;
@@ -137,7 +154,7 @@ export class SshGateway {
     throw new SshError(`No SSH route reachable for ${host.name}: ${errors.join("; ")}`);
   }
 
-  async connect(host: FriendHost): Promise<ResolvedSsh> {
+  async connect(host: FriendHost, onProgress?: (progress: SshConnectProgress) => void): Promise<ResolvedSsh> {
     const key = await loadPrivateKey(host.sshKeyPath);
     const plan = this.plan(host);
     const errors: string[] = [];
@@ -148,7 +165,7 @@ export class SshGateway {
         continue;
       }
       try {
-        const conn = await connectAttempt(attempt, host.sshUsername, key, this.connectTimeoutMs);
+        const conn = await connectAttempt(attempt, host.sshUsername, key, this.connectTimeoutMs, onProgress);
         return {
           conn,
           route: attempt.id,
@@ -435,21 +452,26 @@ export async function connectAttempt(
   username: string,
   privateKey: Buffer,
   timeoutMs: number,
+  onProgress?: (progress: SshConnectProgress) => void,
 ): Promise<Client> {
   let sock: Socket | undefined;
   if (attempt.socks5?.enabled) {
+    onProgress?.({ stage: 1, total: 4, id: "socks", label: "Opening SOCKS5 tunnel" });
     sock = await socks5Connect(
       { host: attempt.socks5.host, port: attempt.socks5.port },
       { host: attempt.endpoint.host, port: attempt.endpoint.port },
       timeoutMs,
     );
+  } else {
+    onProgress?.({ stage: 1, total: 4, id: "socks", label: "Opening TCP connection" });
   }
+  onProgress?.({ stage: 2, total: 4, id: "handshake", label: "SSH handshake" });
   try {
     return await connectSsh(
       { host: attempt.endpoint.host, port: attempt.endpoint.port, username },
       privateKey,
       timeoutMs,
-      { sock },
+      { sock, onProgress },
     );
   } catch (err) {
     sock?.destroy();

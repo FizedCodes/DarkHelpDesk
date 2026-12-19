@@ -3,6 +3,7 @@ dist/
 .env
 config/hosts.json
 config/dashboard.json
+config/server-tools.json
 data/
 *.log
 .DS_Store

@@ -16,7 +16,16 @@ export interface NetworkCheckResult {
   wifi: {
     ssid: string | null;
     signalPercent: number | null;
-    band: "2.4 GHz" | "5/6 GHz" | null;
+    band: "2.4 GHz" | "5 GHz" | "6 GHz" | "5/6 GHz" | null;
+  };
+  adapterName: string | null;
+  localIp: string | null;
+  dnsServers: string[];
+  zerotier: {
+    path: "direct" | "relay" | "unknown";
+    latencyMs: number | null;
+    peer: string | null;
+    detail: string | null;
   };
   gatewayIp: string | null;
   hops: {
@@ -68,9 +77,14 @@ if ($isWifi) {
     Write-Output $wlan
     if ($wlan -match '(?im)^\\s*SSID\\s*:\\s*(.+)$') { Write-Output ("WIFI_SSID=" + $matches[1].Trim()) }
     if ($wlan -match '(?im)^\\s*Signal\\s*:\\s*(\\d+)\\s*%') { Write-Output ("WIFI_SIGNAL=" + $matches[1]) }
-    if ($wlan -match '(?im)^\\s*Channel\\s*:\\s*(\\d+)') {
+    if ($wlan -match '(?im)^\\s*Band\\s*:\\s*(.+)$') {
+      $bandText = $matches[1].Trim()
+      if ($bandText -match '6') { Write-Output 'WIFI_BAND=6 GHz' }
+      elseif ($bandText -match '5') { Write-Output 'WIFI_BAND=5 GHz' }
+      elseif ($bandText -match '2\\.4') { Write-Output 'WIFI_BAND=2.4 GHz' }
+    } elseif ($wlan -match '(?im)^\\s*Channel\\s*:\\s*(\\d+)') {
       $ch = [int]$matches[1]
-      Write-Output ("WIFI_BAND=" + $(if ($ch -le 14) { '2.4 GHz' } else { '5/6 GHz' }))
+      Write-Output ("WIFI_BAND=" + $(if ($ch -le 14) { '2.4 GHz' } elseif ($ch -ge 181) { '6 GHz' } else { '5 GHz' }))
     }
   } else {
     Write-Output 'WLAN_SKIPPED=location-permission'
@@ -82,6 +96,23 @@ if ($isWifi) {
 }
 $gw = if ($route) { $route.NextHop } else { '' }
 Write-Output ("GATEWAY=" + $gw)
+$localIp = ''
+try {
+  $localIp = [string](Get-NetIPAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty IPAddress)
+} catch {}
+Write-Output ("LOCAL_IP=" + $localIp)
+$dns = @()
+try {
+  $dns = @(Get-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -ExpandProperty ServerAddresses)
+} catch {}
+Write-Output ("DNS_SERVERS=" + ($dns -join ','))
+Write-Output '=== ZEROTIER ==='
+try {
+  $peers = & zerotier-cli listpeers 2>$null | Out-String
+  Write-Output $peers
+} catch {
+  Write-Output 'ZEROTIER_CLI=unavailable'
+}
 function Ping-Ms([string]$Target) {
   if (-not $Target) { return '' }
   $r = Test-Connection -ComputerName $Target -Count 1 -ErrorAction SilentlyContinue
@@ -134,6 +165,13 @@ export async function runNetworkCheck(conn: Client): Promise<NetworkCheckResult>
   const adapterType = parseAdapterType(raw);
   const wifi = adapterType === "Wi-Fi" ? parseWifiSignal(raw) : { ssid: null, signalPercent: null, band: null, radio: null };
   const link = parseLinkSpeedMbps(raw);
+  const adapterName = raw.match(/^ADAPTER_NAME=(.*)$/im)?.[1]?.trim() || null;
+  const localIp = raw.match(/^LOCAL_IP=([0-9.]+)/im)?.[1] ?? null;
+  const dnsServers = (raw.match(/^DNS_SERVERS=(.*)$/im)?.[1] ?? "")
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
+  const zerotier = parseZeroTierPath(raw);
   const gatewayIp = raw.match(/GATEWAY=([0-9.]+)/)?.[1] ?? null;
   const gatewayMs = parseHop(raw, "HOP_GW");
   const internetMs = parseHop(raw, "HOP_INET");
@@ -169,9 +207,32 @@ export async function runNetworkCheck(conn: Client): Promise<NetworkCheckResult>
     linkRxMbps: link,
     linkTxMbps: link,
     wifi: { ssid: wifi.ssid, signalPercent: wifi.signalPercent, band: wifi.band },
+    adapterName,
+    localIp,
+    dnsServers,
+    zerotier,
     gatewayIp,
     hops,
     raw,
+  };
+}
+
+export function parseZeroTierPath(raw: string): NetworkCheckResult["zerotier"] {
+  const lines = raw.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const peerLines = lines.filter((line) => /^[0-9a-f]{10}\s/i.test(line) || /\b(DIRECT|RELAY)\b/i.test(line));
+  const direct = peerLines.find((line) => /\bDIRECT\b/i.test(line));
+  const relay = peerLines.find((line) => /\bRELAY\b/i.test(line));
+  const chosen = direct ?? relay ?? peerLines[0];
+  if (!chosen) {
+    return { path: "unknown", latencyMs: null, peer: null, detail: raw.includes("ZEROTIER_CLI=unavailable") ? "zerotier-cli unavailable" : null };
+  }
+  const latencyMatch = chosen.match(/\b(\d+)\s*ms\b/i) ?? chosen.match(/\s(\d+)\s+(DIRECT|RELAY)\b/i);
+  const peer = chosen.split(/\s+/)[0] ?? null;
+  return {
+    path: /\bDIRECT\b/i.test(chosen) ? "direct" : /\bRELAY\b/i.test(chosen) ? "relay" : "unknown",
+    latencyMs: latencyMatch ? Number(latencyMatch[1]) : null,
+    peer,
+    detail: chosen,
   };
 }
 

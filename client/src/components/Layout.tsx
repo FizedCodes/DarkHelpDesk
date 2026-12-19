@@ -1,6 +1,10 @@
+import { useEffect, useState } from "react";
 import { NavLink, Outlet } from "react-router-dom";
+import { api } from "../api";
+import type { DeviceIdentity } from "../types";
 import { useHosts } from "./HostContext";
 import { HostPicker } from "./HostPicker";
+import { LogDrawer } from "./LogDrawer";
 import { useRelay } from "./RelayContext";
 
 const links = [
@@ -11,6 +15,7 @@ const links = [
   { to: "/processes", label: "Processes" },
   { to: "/network", label: "Network" },
   { to: "/tunnel", label: "LAN Tunnel" },
+  { to: "/tools", label: "Server Tools" },
   { to: "/logs", label: "Live Logs" },
   { to: "/archives", label: "Archives" },
   { to: "/settings", label: "Settings" },
@@ -28,6 +33,26 @@ export function Layout({
   const { hosts, selected, setHost } = useHosts();
   const { relayEnabled, toggleRelay } = useRelay();
   const pathLabel = socks5Enabled ? "SOCKS5" : "Direct";
+  const [device, setDevice] = useState<DeviceIdentity | null>(null);
+
+  useEffect(() => {
+    setDevice(null);
+    if (!selected?.status?.online) return;
+    let cancelled = false;
+    const load = () => {
+      void api<{ device: DeviceIdentity }>(`/api/hosts/${selected.id}/device`)
+        .then((data) => {
+          if (!cancelled) setDevice(data.device);
+        })
+        .catch(() => undefined);
+    };
+    load();
+    const timer = window.setInterval(load, 20000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [selected?.id, selected?.status?.online]);
 
   return (
     <div className="flex h-screen overflow-hidden">
@@ -66,7 +91,21 @@ export function Layout({
               <div className="text-[10px] uppercase tracking-[0.16em] text-[var(--muted)]">Client PC</div>
               <HostPicker hosts={hosts} selected={selected} onChange={setHost} />
             </div>
-            {selected?.status?.online ? <span className="badge badge-online">Online</span> : selected ? <span className="badge badge-offline">Offline</span> : null}
+            {selected?.status?.online ? (
+              <span className="badge badge-online">
+                Online
+                {selected.status.latencyMs != null ? ` · ${Math.round(selected.status.latencyMs)} ms` : ""}
+              </span>
+            ) : selected ? (
+              <span className="badge badge-offline">Offline</span>
+            ) : null}
+            {device ? <span className="badge">{device.kind}</span> : null}
+            {device?.kind === "Laptop" && device.battery.present ? (
+              <span className="badge">
+                {device.battery.percent ?? "—"}%
+                {device.battery.charging ? " · Charging" : device.battery.pluggedIn ? " · Plugged in" : " · On battery"}
+              </span>
+            ) : null}
             <span className="badge">via {selected?.status?.activeRouteLabel ?? pathLabel}</span>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -83,6 +122,7 @@ export function Layout({
           <Outlet />
         </main>
       </div>
+      <LogDrawer />
     </div>
   );
 }

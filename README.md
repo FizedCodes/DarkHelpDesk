@@ -19,6 +19,7 @@ This is a local code-only application. Do not publish it to a public web host.
 - Processes tab: silent live process table (CPU, RAM, GPU, disk impact, executable path), Show in Files, and guarded Kill
 - One-click Network Check for SSH latency, throughput, Wi-Fi/adapter details, and Remote Desktop readiness
 - Temporary LAN/router passthrough tunnels over the Lab SOCKS5 or Direct SSH path, plus a dashboard reverse proxy so router pages work from Tailscale/LTE
+- Server Tools for Lab port forwards through the `zerotier-socks5` container and temporary friend-PC co-op firewall ports
 - Low-Data Mode for weak Wi-Fi/NAT or LTE, plus optional ZeroTier Central auto-discovery
 
 ## Requirements
@@ -160,7 +161,13 @@ Search by name, PID, or path, sort by Name, PID, CPU, RAM, GPU, or Disk, and tog
 
 ## Network Check
 
-**Network Check (~5s)** measures SSH round-trip latency and jitter, a short SFTP throughput probe, and a Cloudflare download from the friend PC. It also runs read-only adapter/Wi-Fi inspection and a 3-hop test: default gateway, `1.1.1.1`, then DNS. The result includes a **Remote Desktop Ready** badge (`Smooth`, `Low-Quality Only`, `Relay / Low-Data OK`, or `CLI Only`) and a plain-English verdict such as weak Wi-Fi, local link with no internet, DNS failure, or healthy Remote Desktop readiness. Adapter details come from the default-route physical uplink, Wi-Fi fields appear only on Wi-Fi, and DNS timing uses a warmed `[System.Net.Dns]::GetHostAddresses` lookup.
+**Network Check (~5s)** measures SSH round-trip latency and jitter, a short SFTP throughput probe, and a Cloudflare download from the friend PC. It also runs read-only adapter/Wi-Fi inspection, ZeroTier path status (Direct P2P vs Relay), and a 3-hop test: default gateway, `1.1.1.1`, then DNS. The result includes adapter name, local IP, DNS servers, negotiated link speed, Wi-Fi SSID/band/signal, a **Remote Desktop Ready** badge (`Smooth`, `Low-Quality Only`, `Relay / Low-Data OK`, or `CLI Only`) and a plain-English verdict such as weak Wi-Fi, local link with no internet, DNS failure, or healthy Remote Desktop readiness. Adapter details come from the default-route physical uplink, Wi-Fi fields appear only on Wi-Fi, and DNS timing uses a warmed `[System.Net.Dns]::GetHostAddresses` lookup.
+
+## Server Tools
+
+**Server → Friends Port Forwarding** opens selected Lab-hosted ports through the isolated `zerotier-socks5` container while every other inbound ZeroTier port stays blocked. Presets cover Minecraft (`TCP+UDP 25565`) and Jellyfin (`TCP 8096` / `TCP 8920`). Custom forwards take a label, port, and `TCP` / `UDP` / `BOTH`. Failed applies roll back to the previous persisted set.
+
+**Co-op Game Hosting** temporarily opens one port on a friend PC for ZeroTier peers (`10.241.0.0/16`). DarkHelpDesk coordinates with `DarkTech-ZeroTier-Block-Peers` by replacing the blanket block with complementary port-range blocks while a session is active, then restores the original block when the last co-op port closes. Read-only firewall inspection stays silent. Opening or closing a port always asks for confirmation.
 
 ## LAN / router tunnel
 
@@ -214,4 +221,4 @@ You can also run custom PowerShell. The remote window prints each step and close
 npm test
 ```
 
-The suite covers host config CRUD/validation, live-log formatting and archiving, archive path-traversal protection, Lab SOCKS5 route planning, SSH-banner probes, Low-Data Mode defaults, the main API endpoints, SFTP path validation, monitor-bounds parsing, network verdicts, tunnel lifecycle/cleanup, Remote Desktop / Files / Network / LAN Tunnel routes, the tunnel reverse proxy, the SOCKS5 dialer, scan/VNC progress, and ZeroTier discovery.
+The suite covers host config CRUD/validation, live-log formatting and archiving, archive path-traversal protection, Lab SOCKS5 route planning, SSH-banner probes, Low-Data Mode defaults, the main API endpoints, SFTP path validation, physical monitor sorting, log colorizer parsing, SSH KEX exclusion, SOCKS5 socket handoff, Server Tools validation/rules, network verdicts, tunnel lifecycle/cleanup, Remote Desktop / Files / Network / LAN Tunnel routes, the tunnel reverse proxy, the SOCKS5 dialer, scan/VNC progress, and ZeroTier discovery.

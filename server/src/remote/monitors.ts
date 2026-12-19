@@ -32,7 +32,7 @@ export function parseMonitorBounds(output: string): MonitorBounds[] {
     }
     monitors.push(bounds);
   }
-  return monitors;
+  return monitors.sort((a, b) => a.x - b.x || a.y - b.y);
 }
 
 export const MONITOR_QUERY_SCRIPT = `

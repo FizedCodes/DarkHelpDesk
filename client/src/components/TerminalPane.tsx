@@ -19,6 +19,8 @@ export function TerminalPane({ host }: { host: FriendHost }) {
   const [routeLabel, setRouteLabel] = useState<string | null>(host.status?.activeRouteLabel ?? null);
   const [mirror, setMirror] = useState(false);
   const [connected, setConnected] = useState(false);
+  const [progress, setProgress] = useState<{ stage: number; total: number; label: string; percent: number } | null>(null);
+  const [connecting, setConnecting] = useState(false);
 
   const disconnect = () => {
     socketRef.current?.close();
@@ -38,23 +40,39 @@ export function TerminalPane({ host }: { host: FriendHost }) {
     const socket = new WebSocket(url);
     socketRef.current = socket;
     setStatus("Connecting...");
+    setConnecting(true);
+    setProgress({ stage: 1, total: 4, label: "Opening SOCKS5 tunnel", percent: 8 });
     socket.onopen = () => {
       setConnected(true);
       fitRef.current?.fit();
       socket.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
     };
     socket.onmessage = (event) => {
-      const msg = JSON.parse(String(event.data)) as { type: string; data?: string; message?: string; label?: string };
+      const msg = JSON.parse(String(event.data)) as {
+        type: string;
+        data?: string;
+        message?: string;
+        label?: string;
+        stage?: number;
+        total?: number;
+        percent?: number;
+      };
       if (msg.type === "data" && msg.data) term.write(msg.data);
       if (msg.type === "status" && msg.message) setStatus(msg.message);
       if (msg.type === "route" && msg.label) setRouteLabel(msg.label);
+      if (msg.type === "progress" && msg.stage && msg.label) {
+        setProgress({ stage: msg.stage, total: msg.total ?? 4, label: msg.label, percent: msg.percent ?? msg.stage * 25 });
+        if (msg.stage >= 4 && (msg.percent ?? 0) >= 100) setConnecting(false);
+      }
       if (msg.type === "error" && msg.message) {
+        setConnecting(false);
         setStatus(msg.message);
         term.writeln(`\r\n\x1b[31m${msg.message}\x1b[0m`);
       }
     };
     socket.onclose = () => {
       setConnected(false);
+      setConnecting(false);
       setStatus((prev) => (prev === "Connecting..." ? "Connection closed" : prev === "Disconnected" ? prev : "Disconnected"));
     };
   };
@@ -121,6 +139,26 @@ export function TerminalPane({ host }: { host: FriendHost }) {
           Mirror to live-session.log
         </label>
       </div>
+      {connecting || (progress && progress.percent < 100) ? (
+        <div className="panel p-3">
+          <div className="mb-2 flex items-center justify-between text-sm">
+            <span>
+              Stage {progress?.stage ?? 1}/{progress?.total ?? 4}: {progress?.label ?? "Opening SOCKS5 tunnel"}
+            </span>
+            <span className="text-xs text-[var(--muted)]">{Math.round(progress?.percent ?? 8)}%</span>
+          </div>
+          <div className="ssh-steps mb-2">
+            {["Opening SOCKS5 tunnel", "SSH handshake", "Authenticating", "Shell ready"].map((label, index) => (
+              <div key={label} className={`ssh-step ${(progress?.stage ?? 1) > index + 1 ? "ssh-step-done" : (progress?.stage ?? 1) === index + 1 ? "ssh-step-active" : ""}`}>
+                {index + 1}. {label}
+              </div>
+            ))}
+          </div>
+          <div className="h-2 overflow-hidden rounded bg-[#0f131a]">
+            <div className="h-2 rounded bg-[var(--accent)]" style={{ width: `${Math.max(6, progress?.percent ?? 8)}%` }} />
+          </div>
+        </div>
+      ) : null}
       <div className="flex flex-wrap gap-2">
         {SNIPPETS.map((snippet) => (
           <button

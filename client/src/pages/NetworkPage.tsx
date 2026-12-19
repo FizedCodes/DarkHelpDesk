@@ -19,8 +19,12 @@ interface NetworkResult {
   readiness: string;
   verdict: string;
   adapterType: string;
+  adapterName: string | null;
+  localIp: string | null;
+  dnsServers: string[];
   linkRxMbps: number | null;
   wifi: { ssid: string | null; signalPercent: number | null; band: string | null };
+  zerotier: { path: "direct" | "relay" | "unknown"; latencyMs: number | null; peer: string | null; detail: string | null };
   gatewayIp: string | null;
   hops: { gatewayMs: number | null; internetMs: number | null; dnsMs: number | null };
 }
@@ -66,7 +70,7 @@ export function NetworkPage() {
       <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold">Network Check</h1>
-          <p className="text-sm text-[var(--muted)]">About 5 seconds: SSH latency, throughput, Wi-Fi, and 3-hop reachability.</p>
+          <p className="text-sm text-[var(--muted)]">SSH latency, throughput, ZeroTier path, adapter, Wi-Fi, and 3-hop reachability.</p>
         </div>
         <button className="btn btn-accent" onClick={() => void run()} disabled={!selected || busy}>
           {busy ? "Checking..." : "Network Check (~5s)"}
@@ -92,8 +96,15 @@ export function NetworkPage() {
             <div className="panel p-4 text-sm">Jitter: {result.jitterMs ?? "n/a"} ms</div>
             <div className="panel p-4 text-sm">SFTP throughput: {result.sshMbps ?? "n/a"} Mbps</div>
             <div className="panel p-4 text-sm">Internet download: {result.internetMbps ?? "n/a"} Mbps</div>
-            <div className="panel p-4 text-sm">Adapter: {result.adapterType === "Ethernet" ? "Ethernet" : result.adapterType}</div>
+            <div className="panel p-4 text-sm">Connection: {result.adapterType === "Ethernet" ? "Ethernet" : result.adapterType}</div>
+            <div className="panel p-4 text-sm">Adapter: {result.adapterName ?? "n/a"}</div>
             <div className="panel p-4 text-sm">Link speed: {formatLinkSpeed(result.linkRxMbps)}</div>
+            <div className="panel p-4 text-sm">Local IP: {result.localIp ?? "n/a"}</div>
+            <div className="panel p-4 text-sm">DNS: {result.dnsServers?.length ? result.dnsServers.join(", ") : "n/a"}</div>
+            <div className="panel p-4 text-sm">
+              ZeroTier path: {result.zerotier?.path === "direct" ? "Direct P2P" : result.zerotier?.path === "relay" ? "Relay" : "Unknown"}
+              {result.zerotier?.latencyMs != null ? ` · ${result.zerotier.latencyMs} ms` : ""}
+            </div>
             {result.adapterType === "Wi-Fi" ? (
               <>
                 <div className="panel p-4 text-sm">Wi-Fi SSID: {result.wifi.ssid ?? "n/a"}</div>

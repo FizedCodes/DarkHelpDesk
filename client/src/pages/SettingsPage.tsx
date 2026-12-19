@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
+import { loadLogCorner, saveLogCorner, type LogCorner } from "../components/LogDrawer";
 import { useRelay } from "../components/RelayContext";
 import type { AppSettings } from "../types";
 
@@ -13,6 +14,7 @@ export function SettingsPage({ onSettingsSaved }: { onSettingsSaved?: () => void
   const [token, setToken] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [logCorner, setLogCorner] = useState<LogCorner>(() => loadLogCorner());
 
   const load = async () => {
     const data = await api<AppSettings>("/api/settings");
@@ -78,6 +80,25 @@ export function SettingsPage({ onSettingsSaved }: { onSettingsSaved?: () => void
       <p className="mb-4 text-sm text-[var(--muted)]">Runtime values come from .env on the Lab host. Restart DarkHelpDesk after edits.</p>
       {notice ? <p className="mb-3 text-sm text-[var(--ok)]">{notice}</p> : null}
       {error ? <p className="mb-3 text-sm text-[var(--danger)]">{error}</p> : null}
+      <div className="panel mb-4 p-4">
+        <div className="mb-2 text-sm font-medium">Live Logs button corner</div>
+        <p className="mb-3 text-sm text-[var(--muted)]">The floating Live Logs arrow can sit in any corner so verbose output stays reachable from every page.</p>
+        <div className="flex flex-wrap gap-2">
+          {(["bottom-right", "bottom-left", "top-right", "top-left"] as const).map((corner) => (
+            <button
+              key={corner}
+              className={`btn ${logCorner === corner ? "btn-accent" : ""}`}
+              onClick={() => {
+                saveLogCorner(corner);
+                setLogCorner(corner);
+                window.dispatchEvent(new Event("dhd-log-corner"));
+              }}
+            >
+              {corner}
+            </button>
+          ))}
+        </div>
+      </div>
       <div className="panel mb-4 p-4">
         <div className="mb-2 text-sm font-medium">Low-Data Mode</div>
         <p className="mb-3 text-sm text-[var(--muted)]">

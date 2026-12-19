@@ -40,6 +40,24 @@ try {
     }
   }
 } catch {}
+$batteryPercent = $null
+$batteryCharging = $null
+$batteryPlugged = $null
+$deviceKind = 'Unknown'
+try {
+  $chassis = @(Get-CimInstance -ClassName Win32_SystemEnclosure | ForEach-Object { @($_.ChassisTypes) } | ForEach-Object { [int]$_ })
+  $laptopChassis = @(8, 9, 10, 11, 12, 14, 18, 21, 30, 31, 32)
+  $bats = @(Get-CimInstance -ClassName Win32_Battery)
+  if (($chassis | Where-Object { $laptopChassis -contains $_ }) -or $bats.Count -gt 0) { $deviceKind = 'Laptop' }
+  elseif ($chassis.Count -gt 0) { $deviceKind = 'Desktop' }
+  $bat = $bats | Select-Object -First 1
+  if ($bat) {
+    if ($null -ne $bat.EstimatedChargeRemaining) { $batteryPercent = [int]$bat.EstimatedChargeRemaining }
+    $code = [int]$bat.BatteryStatus
+    $batteryCharging = ($code -eq 2 -or $code -eq 6 -or $code -eq 7 -or $code -eq 8 -or $code -eq 9)
+    $batteryPlugged = ($code -eq 2 -or $batteryCharging)
+  }
+} catch {}
 $payload = [pscustomobject]@{
   cpuPercent = $cpu
   ramUsedGb = $ramUsedGb
@@ -50,6 +68,10 @@ $payload = [pscustomobject]@{
   vramUsedMb = $vramUsedMb
   vramTotalMb = $vramTotalMb
   sampledAt = (Get-Date).ToString('o')
+  batteryPercent = $batteryPercent
+  batteryCharging = $batteryCharging
+  batteryPluggedIn = $batteryPlugged
+  deviceKind = $deviceKind
 }
 Write-Output ('${LOAD_JSON_MARKER}' + ($payload | ConvertTo-Json -Compress))
 `.trim();
@@ -64,6 +86,10 @@ export interface SystemLoad {
   vramUsedMb: number | null;
   vramTotalMb: number | null;
   sampledAt: string;
+  batteryPercent?: number | null;
+  batteryCharging?: boolean | null;
+  batteryPluggedIn?: boolean | null;
+  deviceKind?: "Laptop" | "Desktop" | "Unknown";
 }
 
 export function parseLoadOutput(stdout: string): SystemLoad {
@@ -83,6 +109,10 @@ export function parseLoadOutput(stdout: string): SystemLoad {
     vramUsedMb: numberOrNull(parsed.vramUsedMb),
     vramTotalMb: numberOrNull(parsed.vramTotalMb),
     sampledAt: typeof parsed.sampledAt === "string" ? parsed.sampledAt : new Date().toISOString(),
+    batteryPercent: numberOrNull(parsed.batteryPercent),
+    batteryCharging: typeof parsed.batteryCharging === "boolean" ? parsed.batteryCharging : null,
+    batteryPluggedIn: typeof parsed.batteryPluggedIn === "boolean" ? parsed.batteryPluggedIn : null,
+    deviceKind: parsed.deviceKind === "Laptop" || parsed.deviceKind === "Desktop" ? parsed.deviceKind : "Unknown",
   };
 }
 

@@ -122,7 +122,7 @@ describe("network verdict logic", () => {
 `);
     expect(wifi.ssid).toBe("LabNet");
     expect(wifi.signalPercent).toBe(82);
-    expect(wifi.band).toBe("5/6 GHz");
+    expect(wifi.band).toBe("5 GHz");
   });
 });
 

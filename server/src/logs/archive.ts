@@ -45,7 +45,7 @@ export class ArchiveStore {
     const entries = await fs.readdir(this.logRoot, { withFileTypes: true });
     const friends: ArchiveFriend[] = [];
     for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
+      if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
       const friendPath = path.join(this.logRoot, entry.name);
       const sessions = await fs.readdir(friendPath, { withFileTypes: true });
       const sessionList = [];
@@ -56,7 +56,14 @@ export class ArchiveStore {
           .filter((file) => file.isFile())
           .map((file) => file.name)
           .sort();
-        sessionList.push({ id: session.name, files });
+        const screenshots = files.filter((name) => /^mon-\d+\.(png|jpg|jpeg)$/i.test(name));
+        sessionList.push({
+          id: session.name,
+          files,
+          empty: files.length === 0,
+          failed: files.length === 0 || (screenshots.length === 0 && files.every((name) => name === "monitors.json")),
+          screenshots,
+        });
       }
       sessionList.sort((a, b) => b.id.localeCompare(a.id));
       friends.push({ folder: entry.name, sessions: sessionList });

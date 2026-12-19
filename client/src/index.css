@@ -182,6 +182,79 @@ select {
   z-index: 15;
 }
 
+.log-line {
+  white-space: pre-wrap;
+}
+
+.log-banner { color: #9ad7ff; }
+.log-host { color: #3dd6c6; font-weight: 650; }
+.log-time { color: #93a0b5; }
+.log-command { color: #f3dea6; }
+.log-success { color: #7fd962; }
+.log-warn { color: #e6c07b; }
+.log-error { color: #f07178; }
+.log-normal { color: #d5deea; }
+
+.log-fab {
+  position: fixed;
+  z-index: 45;
+  width: 42px;
+  height: 42px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: #163834;
+  color: #b8fff6;
+  font-size: 18px;
+}
+
+.log-drawer {
+  position: fixed;
+  z-index: 44;
+  left: 16px;
+  right: 16px;
+  bottom: 16px;
+  padding: 12px;
+}
+
+.ssh-steps {
+  display: grid;
+  gap: 6px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.ssh-step {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 6px 8px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.ssh-step-active {
+  border-color: #2a6d66;
+  color: #b8fff6;
+  background: #163834;
+}
+
+.ssh-step-done {
+  border-color: #2f5a28;
+  color: #c8f5b4;
+}
+
+.status-pill-preview {
+  color: #9ad7ff;
+  background: #172433;
+  border-color: #2d4d6d;
+}
+
+.desktop-preview {
+  border-color: #2d4d6d;
+}
+
+.desktop-live {
+  border-color: #2f5a28;
+}
+
 .progress-indeterminate {
   animation: dhd-progress 1.2s ease-in-out infinite;
 }

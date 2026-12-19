@@ -28,6 +28,9 @@ export async function makeTempEnv(overrides: Partial<EnvConfig> = {}): Promise<{
     clientDist: path.join(dir, "missing-client"),
     zerotierApiToken: "",
     zerotierNetworkId: "",
+    serverToolsPath: path.join(dir, "server-tools.json"),
+    screenshotCacheDir: path.join(dir, "logs", ".cache", "screenshots"),
+    ztSocksContainer: "zerotier-socks5",
     ...overrides,
   };
   const ctx = await createContext(env);

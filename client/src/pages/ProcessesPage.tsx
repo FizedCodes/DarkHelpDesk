@@ -187,6 +187,14 @@ export function ProcessesPage() {
         </div>
         <div>
           GPU <span className="mono font-semibold">{load?.gpuPercent ?? "—"}%</span>
+          {load?.deviceKind === "Laptop" ? (
+            <span className="ml-3">
+              Battery{" "}
+              <span className="mono font-semibold">
+                {load.batteryPercent ?? "—"}%{load.batteryCharging ? " charging" : load.batteryPluggedIn ? " plugged in" : ""}
+              </span>
+            </span>
+          ) : null}
           {load?.gpuTempC != null ? <span className="ml-2 text-[var(--muted)]">{load.gpuTempC}°C</span> : null}
           {load?.vramUsedMb != null && load?.vramTotalMb != null ? (
             <span className="ml-2 text-[var(--muted)]">

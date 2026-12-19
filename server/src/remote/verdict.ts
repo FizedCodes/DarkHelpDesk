@@ -55,19 +55,24 @@ export function buildNetworkVerdict(input: VerdictInput): VerdictResult {
 export function parseWifiSignal(output: string): {
   ssid: string | null;
   signalPercent: number | null;
-  band: "2.4 GHz" | "5/6 GHz" | null;
+  band: "2.4 GHz" | "5 GHz" | "6 GHz" | "5/6 GHz" | null;
   radio: string | null;
 } {
   const structuredSsid = output.match(/^WIFI_SSID=(.*)$/im)?.[1]?.trim() ?? null;
   const structuredSignal = output.match(/^WIFI_SIGNAL=(\d+)/im)?.[1];
-  const structuredBand = output.match(/^WIFI_BAND=(2\.4 GHz|5\/6 GHz)/im)?.[1] as "2.4 GHz" | "5/6 GHz" | undefined;
+  const structuredBand = output.match(/^WIFI_BAND=(2\.4 GHz|5 GHz|6 GHz|5\/6 GHz)/im)?.[1] as
+    | "2.4 GHz"
+    | "5 GHz"
+    | "6 GHz"
+    | "5/6 GHz"
+    | undefined;
   const ssid = structuredSsid || output.match(/^\s*SSID\s*:\s*(.+)$/im)?.[1]?.trim() || null;
   const signalRaw = structuredSignal ?? output.match(/^\s*Signal\s*:\s*(\d+)\s*%/im)?.[1];
   const radio = output.match(/^\s*Radio type\s*:\s*(.+)$/im)?.[1]?.trim() ?? null;
   const channelRaw = output.match(/^\s*Channel\s*:\s*(\d+)/im)?.[1];
   const channel = channelRaw ? Number(channelRaw) : null;
-  let band: "2.4 GHz" | "5/6 GHz" | null = structuredBand ?? null;
-  if (!band && channel !== null) band = channel <= 14 ? "2.4 GHz" : "5/6 GHz";
+  let band: "2.4 GHz" | "5 GHz" | "6 GHz" | "5/6 GHz" | null = structuredBand ?? null;
+  if (!band && channel !== null) band = channel <= 14 ? "2.4 GHz" : channel >= 181 ? "6 GHz" : "5 GHz";
   else if (!band && radio && /802\.11a|802\.11ac|802\.11ax/i.test(radio) && !/802\.11b|802\.11g|802\.11n/i.test(radio)) {
     band = "5/6 GHz";
   }

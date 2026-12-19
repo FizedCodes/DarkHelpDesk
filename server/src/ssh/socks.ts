@@ -12,6 +12,34 @@ export class Socks5Error extends Error {
   }
 }
 
+type FlowingSocket = net.Socket & {
+  readableFlowing?: boolean | null;
+  _readableState?: { flowing: boolean | null };
+};
+
+/**
+ * Node 26 can leave `readableFlowing` as `null` after SOCKS5 handshake
+ * listeners are removed. ssh2 then pauses/resumes the socket and never
+ * sees the SSH banner, so the session stalls. Reset to the initial
+ * undecided flowing state and pause until the next consumer attaches.
+ */
+export function handoffSocksSocket(socket: net.Socket): net.Socket {
+  const flowing = socket as FlowingSocket;
+  // Pause just long enough to keep leftover SSH bytes buffered, then restore
+  // the initial undecided state. Leaving flowing=false would stop the next
+  // 'data' listener (ssh2, probes, tests) from auto-resuming on Node 26.
+  socket.pause();
+  if (flowing._readableState) {
+    flowing._readableState.flowing = null;
+  }
+  try {
+    flowing.readableFlowing = null;
+  } catch {
+    // Some Node builds expose readableFlowing as a getter only.
+  }
+  return socket;
+}
+
 /**
  * Opens a TCP socket through a SOCKS5 proxy using the CONNECT command and
  * no-auth. The returned socket is already past the handshake and can be
@@ -41,7 +69,7 @@ export function socks5Connect(
         reject(err instanceof Socks5Error ? err : new Socks5Error(err.message));
         return;
       }
-      resolve(result ?? socket);
+      resolve(handoffSocksSocket(result ?? socket));
     };
 
     const onError = (err: Error) => finish(err);
@@ -73,8 +101,8 @@ export function socks5Connect(
             return;
           }
           const leftover = buffer.subarray(parsed.consumed);
-          finish(null, socket);
           if (leftover.length > 0) socket.unshift(leftover);
+          finish(null, socket);
         }
       } catch (err) {
         finish(err instanceof Error ? err : new Socks5Error(String(err)));

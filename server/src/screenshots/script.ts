@@ -52,6 +52,24 @@ ${saveBlock}
   $bmp.Dispose()
   $i++
 }
+$meta = @()
+$n = 1
+foreach ($screen in [System.Windows.Forms.Screen]::AllScreens) {
+  $b = $screen.Bounds
+  $ext = '${jpeg ? "jpg" : "png"}'
+  $meta += [pscustomobject]@{
+    id = "monitor-$n"
+    name = [string]$screen.DeviceName
+    file = ("mon-" + $n + "." + $ext)
+    x = [int]$b.X
+    y = [int]$b.Y
+    width = [int]$b.Width
+    height = [int]$b.Height
+    primary = [bool]$screen.Primary
+  }
+  $n++
+}
+($meta | ConvertTo-Json -Compress -Depth 4) | Set-Content -Path (Join-Path $out 'monitors.json') -Encoding UTF8
 Set-Content -Path (Join-Path $out 'done.txt') -Value 'ok' -Encoding ASCII
 `.trim();
 }
@@ -86,6 +104,7 @@ do {
 } while (-not $done -and (Get-Date) -lt $deadline)
 if (-not $done) { throw 'Screenshot task did not finish. An interactive desktop session is required.' }
 Get-ChildItem -Path $out -Filter '${filter}' | Select-Object -ExpandProperty Name
+if (Test-Path (Join-Path $out 'monitors.json')) { Write-Output 'monitors.json' }
 `.trim();
 }
 

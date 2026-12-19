@@ -22,6 +22,8 @@ const envSchema = z.object({
   TUNNEL_IDLE_MS: z.coerce.number().int().min(15000).max(3_600_000).default(600000),
   ZEROTIER_API_TOKEN: z.string().default(""),
   ZEROTIER_NETWORK_ID: z.string().default(""),
+  SERVER_TOOLS_PATH: z.string().min(1).default("./config/server-tools.json"),
+  ZT_SOCKS_CONTAINER: z.string().min(1).default("zerotier-socks5"),
 });
 
 export function projectRoot(): string {
@@ -59,6 +61,8 @@ export function loadEnv(overrides: Partial<EnvConfig> = {}, envFile?: string): E
     TUNNEL_IDLE_MS: process.env.TUNNEL_IDLE_MS,
     ZEROTIER_API_TOKEN: process.env.ZEROTIER_API_TOKEN,
     ZEROTIER_NETWORK_ID: process.env.ZEROTIER_NETWORK_ID,
+    SERVER_TOOLS_PATH: process.env.SERVER_TOOLS_PATH,
+    ZT_SOCKS_CONTAINER: process.env.ZT_SOCKS_CONTAINER,
   });
 
   const dashboardPin = overrides.dashboardPin ?? parsed.DASHBOARD_PIN;
@@ -92,5 +96,8 @@ export function loadEnv(overrides: Partial<EnvConfig> = {}, envFile?: string): E
     clientDist,
     zerotierApiToken: overrides.zerotierApiToken ?? parsed.ZEROTIER_API_TOKEN,
     zerotierNetworkId: overrides.zerotierNetworkId ?? parsed.ZEROTIER_NETWORK_ID,
+    serverToolsPath: path.resolve(root, overrides.serverToolsPath ?? parsed.SERVER_TOOLS_PATH),
+    screenshotCacheDir: overrides.screenshotCacheDir ?? path.join(logRoot, ".cache", "screenshots"),
+    ztSocksContainer: overrides.ztSocksContainer ?? parsed.ZT_SOCKS_CONTAINER,
   };
 }

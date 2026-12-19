@@ -86,6 +86,9 @@ export interface JobRecord {
 export interface ArchiveSession {
   id: string;
   files: string[];
+  empty?: boolean;
+  failed?: boolean;
+  screenshots?: string[];
 }
 
 export interface ArchiveFriend {
@@ -132,4 +135,7 @@ export interface EnvConfig {
   clientDist: string;
   zerotierApiToken: string;
   zerotierNetworkId: string;
+  serverToolsPath: string;
+  screenshotCacheDir: string;
+  ztSocksContainer: string;
 }

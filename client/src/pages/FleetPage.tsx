@@ -10,7 +10,8 @@ import { LogView } from "../components/LogView";
 import { ProgressBanner } from "../components/ProgressBanner";
 import { useRelay } from "../components/RelayContext";
 import { withHostParam } from "../hostQuery";
-import { type FriendHost, type HostInput, type JobRecord, type ZeroTierMember } from "../types";
+import { screenshotCacheUrl } from "../monitorLayout";
+import { type CachedCapture, type FriendHost, type HostInput, type JobRecord, type MonitorLayout, type ZeroTierMember } from "../types";
 
 function formatSeen(value: string | null | undefined): string {
   if (!value) return "Never";
@@ -37,6 +38,9 @@ export function FleetPage() {
   const [refreshing, setRefreshing] = useState(false);
   const [discovering, setDiscovering] = useState(false);
   const [members, setMembers] = useState<ZeroTierMember[] | null>(null);
+  const [compareHost, setCompareHost] = useState<FriendHost | null>(null);
+  const [compareCache, setCompareCache] = useState<{ latest: CachedCapture | null; previous: CachedCapture | null } | null>(null);
+  const [shotMeta, setShotMeta] = useState<MonitorLayout[]>([]);
 
   const onlineCount = useMemo(() => hosts.filter((host) => host.status?.online).length, [hosts]);
   const active = selected ?? hosts[0];
@@ -97,6 +101,7 @@ export function FleetPage() {
   const startShots = async (host: FriendHost) => {
     setShotHost(host);
     setShots([]);
+    setShotMeta([]);
     setShotRunning(true);
     setShotStarted(new Date().toISOString());
     setShotStatus("Capturing displays...");
@@ -119,6 +124,8 @@ export function FleetPage() {
           return;
         }
         setShots(current.job.screenshots);
+        const monitors = (current.job.result?.monitors as MonitorLayout[] | undefined) ?? [];
+        setShotMeta(monitors);
         setShotStatus(`Captured ${current.job.screenshots.length} monitor(s)`);
       };
       void poll();
@@ -202,6 +209,17 @@ export function FleetPage() {
             <button className="btn" onClick={() => void startShots(active)}>
               Grab Screenshot
             </button>
+            <button
+              className="btn"
+              onClick={() => {
+                void api<{ latest: CachedCapture | null; previous: CachedCapture | null }>(`/api/hosts/${active.id}/screenshots/cache`).then((data) => {
+                  setCompareHost(active);
+                  setCompareCache(data);
+                });
+              }}
+            >
+              Last Capture / Compare
+            </button>
             <button className="btn" onClick={() => setActionHost(active)}>
               Visible Fix
             </button>
@@ -248,7 +266,7 @@ export function FleetPage() {
                   </div>
                   <div className="flex flex-col items-end gap-1">
                     <span className={`badge ${host.status?.online ? "badge-online" : "badge-offline"}`}>
-                      {host.status?.online ? "Online" : "Offline"}
+                      {host.status?.online ? `Online${host.status.latencyMs != null ? ` · ${Math.round(host.status.latencyMs)} ms` : ""}` : "Offline"}
                     </span>
                     {host.status?.activeRouteLabel ? <span className="badge">via {host.status.activeRouteLabel}</span> : null}
                   </div>
@@ -349,12 +367,70 @@ export function FleetPage() {
               </button>
             </div>
             <ProgressBanner active={shotRunning} label="Grabbing silent multi-monitor screenshots" startedAt={shotStarted} detail={shotStatus} />
+            <div className="mb-3">
+              <button
+                className="btn"
+                onClick={() => {
+                  void api<{ latest: CachedCapture | null; previous: CachedCapture | null }>(`/api/hosts/${shotHost.id}/screenshots/cache`).then((data) => {
+                    setCompareHost(shotHost);
+                    setCompareCache(data);
+                  });
+                }}
+              >
+                Last Capture / Compare
+              </button>
+            </div>
             <div className="grid gap-3 md:grid-cols-2">
-              {shots.map((rel) => (
-                <button key={rel} className="overflow-hidden rounded-lg border border-[var(--line)]" onClick={() => setLightbox(archiveRawUrl(rel))}>
-                  <img src={archiveRawUrl(rel)} alt={rel} className="w-full" />
-                </button>
-              ))}
+              {shots.map((rel) => {
+                const file = rel.split("/").pop() ?? rel;
+                const meta = shotMeta.find((item) => item.file === file);
+                return (
+                  <button key={rel} className="overflow-hidden rounded-lg border border-[var(--line)] text-left" onClick={() => setLightbox(archiveRawUrl(rel))}>
+                    <img src={archiveRawUrl(rel)} alt={rel} className="w-full" />
+                    <div className="flex flex-wrap gap-1 p-2 text-[11px]">
+                      {meta ? <span className="badge">{meta.position}</span> : null}
+                      {meta?.primary ? <span className="badge">Primary</span> : null}
+                      {meta?.width ? (
+                        <span className="badge">
+                          {meta.width}×{meta.height}
+                        </span>
+                      ) : null}
+                      {meta ? <span className="badge">{meta.name}</span> : <span className="badge">{file}</span>}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {compareHost && compareCache ? (
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/60 p-4">
+          <div className="panel max-h-[85vh] w-full max-w-6xl overflow-auto p-4">
+            <div className="mb-3 flex items-center justify-between">
+              <h2 className="font-semibold">
+                Compare · {compareHost.name} ({compareHost.hostname})
+              </h2>
+              <button className="btn" onClick={() => setCompareHost(null)}>
+                Close
+              </button>
+            </div>
+            <div className="grid gap-4 md:grid-cols-2">
+              {(["previous", "latest"] as const).map((slot) => {
+                const capture = compareCache[slot];
+                return (
+                  <div key={slot}>
+                    <div className="mb-2 text-sm font-medium">{slot === "previous" ? "Previous capture" : "Latest capture"}</div>
+                    {!capture ? <div className="text-sm text-[var(--muted)]">No {slot} capture cached yet.</div> : null}
+                    <div className="grid gap-2">
+                      {capture?.files.map((file) => (
+                        <img key={file} src={screenshotCacheUrl(compareHost.id, slot, file)} alt={`${slot} ${file}`} className="w-full rounded border border-[var(--line)]" />
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </div>
         </div>

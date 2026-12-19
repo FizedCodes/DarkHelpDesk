@@ -74,7 +74,43 @@ export interface JobRecord {
 
 export interface ArchiveFriend {
   folder: string;
-  sessions: Array<{ id: string; files: string[] }>;
+  sessions: Array<{ id: string; files: string[]; empty?: boolean; failed?: boolean; screenshots?: string[] }>;
+}
+
+export interface MonitorLayout {
+  id: string;
+  name: string;
+  file: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  primary: boolean;
+  position: string;
+}
+
+export interface CaptureMetadata {
+  capturedAt: string;
+  monitors: MonitorLayout[];
+}
+
+export interface CachedCapture {
+  capturedAt: string;
+  files: string[];
+  metadata: CaptureMetadata | null;
+}
+
+export interface DeviceIdentity {
+  kind: "Laptop" | "Desktop" | "Unknown";
+  chassisTypes: number[];
+  battery: {
+    present: boolean;
+    percent: number | null;
+    charging: boolean | null;
+    pluggedIn: boolean | null;
+    status: string | null;
+  };
+  sampledAt: string;
 }
 
 export interface ActionPreset {
@@ -115,6 +151,10 @@ export interface SystemLoad {
   vramUsedMb: number | null;
   vramTotalMb: number | null;
   sampledAt: string;
+  batteryPercent?: number | null;
+  batteryCharging?: boolean | null;
+  batteryPluggedIn?: boolean | null;
+  deviceKind?: "Laptop" | "Desktop" | "Unknown";
 }
 
 export function hostToInput(host: FriendHost): HostInput {

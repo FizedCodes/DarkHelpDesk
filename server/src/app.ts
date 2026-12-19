@@ -17,6 +17,13 @@ import { LiveLog } from "./logs/live.js";
 import { PathTraversalError } from "./paths.js";
 import { registerProcessRoutes } from "./processes/routes.js";
 import { startScreenshotCapture } from "./screenshots/capture.js";
+import { ScreenshotCache } from "./screenshots/cache.js";
+import { parseCaptureMetadata } from "./screenshots/layout.js";
+import { DEVICE_QUERY_SCRIPT, parseDeviceOutput } from "./hosts/device.js";
+import { execCommand, powershellCommand } from "./ssh/client.js";
+import { registerServerToolsRoutes, type ServerToolsServices } from "./tools/routes.js";
+import { DockerForwardApplier, LabForwardManager, MemoryForwardApplier } from "./tools/lab-forward.js";
+import { ServerToolsStore } from "./tools/store.js";
 import { registerRemoteRoutes, type RemoteServices } from "./remote/routes.js";
 import { proxyTunnelHttp } from "./remote/proxy.js";
 import { SizeScanStore } from "./remote/scan.js";
@@ -39,6 +46,8 @@ export interface AppContext {
   dashboard: DashboardStore;
   ssh: SshGateway;
   remote: RemoteServices;
+  screenshots: ScreenshotCache;
+  tools: ServerToolsServices;
 }
 
 export async function createContext(env: EnvConfig): Promise<AppContext> {
@@ -54,6 +63,17 @@ export async function createContext(env: EnvConfig): Promise<AppContext> {
   const jobs = new JobStore();
   const auth = new AuthService(env.dashboardPin, env.sessionSecret);
   const ssh = new SshGateway(dashboard, env.probeTimeoutMs);
+  const screenshots = new ScreenshotCache(env.screenshotCacheDir);
+  await screenshots.ensure();
+  const toolsStore = new ServerToolsStore(env.serverToolsPath);
+  await toolsStore.load();
+  const tools: ServerToolsServices = {
+    store: toolsStore,
+    forwards: new LabForwardManager(
+      process.env.VITEST ? new MemoryForwardApplier() : new DockerForwardApplier(env.ztSocksContainer),
+      env.ztSocksContainer,
+    ),
+  };
   const remote: RemoteServices = {
     vnc: new VncSessionManager(ssh, env.vncToolsDir),
     tunnels: new TunnelManager(ssh, env.bindHost, env.tunnelPortStart, env.tunnelPortEnd, env.tunnelIdleMs, (req) =>
@@ -69,7 +89,7 @@ export async function createContext(env: EnvConfig): Promise<AppContext> {
       apiToken: current.apiToken || env.zerotierApiToken,
     });
   }
-  return { env, hosts, probes, archives, liveLog, jobs, auth, dashboard, ssh, remote };
+  return { env, hosts, probes, archives, liveLog, jobs, auth, dashboard, ssh, remote, screenshots, tools };
 }
 
 export function createApp(ctx: AppContext): express.Express {
@@ -337,7 +357,7 @@ export function createApp(ctx: AppContext): express.Express {
       const { job, done } = startScreenshotCapture(host, ctx.jobs, ctx.archives, ctx.liveLog, ctx.ssh, {
         jpeg: relay,
         pollMs: relay ? 250 : 400,
-      });
+      }, ctx.screenshots);
       void done;
       res.status(202).json({ job });
     } catch (err) {
@@ -485,8 +505,58 @@ export function createApp(ctx: AppContext): express.Express {
     }
   });
 
+  app.get("/api/hosts/:id/device", async (req, res, next) => {
+    try {
+      const host = await requireHost(ctx, req.params.id);
+      const device = await ctx.ssh.withSsh(host, async (conn) => {
+        const output = await execCommand(conn, powershellCommand(DEVICE_QUERY_SCRIPT), { timeoutMs: 20_000 });
+        return parseDeviceOutput(output.stdout);
+      });
+      res.json({ device });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get("/api/hosts/:id/screenshots/cache", async (req, res, next) => {
+    try {
+      const host = await requireHost(ctx, req.params.id);
+      res.json(await ctx.screenshots.read(host.id));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get("/api/hosts/:id/screenshots/cache/:slot/:file", async (req, res, next) => {
+    try {
+      const host = await requireHost(ctx, req.params.id);
+      const slot = req.params.slot === "previous" ? "previous" : "latest";
+      const abs = ctx.screenshots.resolveFile(host.id, slot, String(req.params.file));
+      res.sendFile(abs);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get("/api/archives/session", async (req, res, next) => {
+    try {
+      const folder = typeof req.query.folder === "string" ? req.query.folder : "";
+      const session = typeof req.query.session === "string" ? req.query.session : "";
+      const rel = `${folder}/${session}/monitors.json`;
+      try {
+        const text = await ctx.archives.readText(rel);
+        res.json({ metadata: parseCaptureMetadata(text), path: rel });
+      } catch {
+        res.json({ metadata: null, path: rel });
+      }
+    } catch (err) {
+      next(err);
+    }
+  });
+
   registerRemoteRoutes(app, ctx, ctx.remote);
   registerProcessRoutes(app, ctx);
+  registerServerToolsRoutes(app, ctx, ctx.tools);
 
   app.use("/api/tunnels/:id/proxy", (req, res, next) => {
     void proxyTunnelHttp(ctx.remote.tunnels, String(req.params.id), req, res).catch(next);

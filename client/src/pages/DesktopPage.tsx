@@ -15,7 +15,8 @@ import {
   saveViewOnlyHotkey,
   type HotkeyBinding,
 } from "../hotkey";
-import type { JobRecord } from "../types";
+import { screenshotCacheUrl, sortMonitorsByPhysical } from "../monitorLayout";
+import type { CachedCapture, JobRecord, MonitorLayout } from "../types";
 
 interface MonitorBounds {
   id: string;
@@ -76,6 +77,9 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
   const [recordingHotkey, setRecordingHotkey] = useState(false);
   const [detecting, setDetecting] = useState(false);
   const qualityTouched = useRef(false);
+  const [preview, setPreview] = useState(true);
+  const [previewCache, setPreviewCache] = useState<CachedCapture | null>(null);
+  const [previewBusy, setPreviewBusy] = useState(false);
 
   useEffect(() => {
     void api<ToolsStatus>("/api/vnc/tools").then(setTools);
@@ -90,7 +94,7 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
     setDetecting(true);
     try {
       const data = await api<{ monitors: MonitorBounds[] }>(`/api/hosts/${selected.id}/vnc/monitors`);
-      if (data.monitors.length > 0) setMonitors(data.monitors);
+      if (data.monitors.length > 0) setMonitors(sortMonitorsByPhysical(data.monitors));
     } catch {
       // Keep the last known layout if the lightweight query fails.
     } finally {
@@ -103,6 +107,11 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
     setMonitor("all");
     setViewOnly(true);
     if (selected?.status?.online) void detectMonitors();
+    if (selected) {
+      void api<{ latest: CachedCapture | null }>(`/api/hosts/${selected.id}/screenshots/cache`)
+        .then((data) => setPreviewCache(data.latest))
+        .catch(() => setPreviewCache(null));
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selected?.id, selected?.status?.online]);
 
@@ -120,7 +129,8 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
   const attachViewer = (started: { sessionId: string; password: string; monitors: MonitorBounds[] }) => {
     if (!screenRef.current) return;
     setSessionId(started.sessionId);
-    if (started.monitors.length > 0) setMonitors(started.monitors);
+    if (started.monitors.length > 0) setMonitors(sortMonitorsByPhysical(started.monitors));
+    setPreview(false);
     setProgress((prev) => (prev ? { ...prev, stage: "viewer", label: "Connecting VNC viewer", percent: 96 } : prev));
     const proto = window.location.protocol === "https:" ? "wss" : "ws";
     const url = `${proto}://${window.location.host}/ws/vnc?sessionId=${encodeURIComponent(started.sessionId)}`;
@@ -212,6 +222,10 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
         }
         setShots(current.job.screenshots);
         setShotStatus(`Captured ${current.job.screenshots.length} monitor(s)`);
+        if (selected) {
+          const cache = await api<{ latest: CachedCapture | null }>(`/api/hosts/${selected.id}/screenshots/cache`);
+          setPreviewCache(cache.latest);
+        }
       };
       void poll();
     } catch (err) {
@@ -269,7 +283,25 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
     [],
   );
 
-  const selectedMonitor = monitors.find((item) => item.id === monitor);
+  const loadPreview = async () => {
+    if (!selected) return;
+    setPreview(true);
+    setPreviewBusy(true);
+    try {
+      const cache = await api<{ latest: CachedCapture | null }>(`/api/hosts/${selected.id}/screenshots/cache`);
+      if (cache.latest) {
+        setPreviewCache(cache.latest);
+        return;
+      }
+      await grabScreenshot();
+    } finally {
+      setPreviewBusy(false);
+    }
+  };
+
+  const orderedMonitors = useMemo(() => sortMonitorsByPhysical(monitors), [monitors]);
+  const previewMonitors = previewCache?.metadata?.monitors ?? [];
+  const selectedMonitor = orderedMonitors.find((item) => item.id === monitor);
   const virtual = monitors.reduce(
     (acc, item) => ({
       minX: Math.min(acc.minX, item.x),
@@ -291,9 +323,11 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
 
   const sideBySide = layout === "side" && monitor === "all" && monitors.length > 1;
   const popoutHref = selected ? withHostParam("/desktop", selected.id, { popout: "1" }) : "/desktop?popout=1";
-  const monitorBoxes = useMemo(() => monitors, [monitors]);
+  const monitorBoxes = orderedMonitors;
   const canDisconnect = Boolean(sessionId) || connecting || status === "Live";
   const frozen = status === "Disconnected";
+  const live = status === "Live";
+  const showPreview = preview && !live;
 
   return (
     <div className={`flex flex-col gap-3 ${popout ? "h-full" : "h-[calc(100vh-8rem)]"}`}>
@@ -334,6 +368,9 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
         >
           Fullscreen
         </button>
+        <button className="btn" onClick={() => void loadPreview()} disabled={!selected || previewBusy}>
+          {previewBusy ? "Loading preview…" : "Preview"}
+        </button>
         <button className="btn" onClick={() => void grabScreenshot()} disabled={!selected || shotRunning}>
           Grab Screenshot
         </button>
@@ -370,8 +407,8 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
             ))}
           </select>
         </label>
-        <span className={`status-pill status-pill-${status.toLowerCase()}`}>
-          {status === "Live" ? "● Live" : status === "Connecting" ? "● Connecting" : status === "Disconnected" ? "● Disconnected" : "Idle"}
+        <span className={`status-pill ${live ? "status-pill-live" : showPreview ? "status-pill-preview" : `status-pill-${status.toLowerCase()}`}`}>
+          {live ? "Live VNC Connected" : showPreview ? "Preview · VNC Disconnected" : status === "Connecting" ? "● Connecting" : status === "Disconnected" ? "● Disconnected" : "Idle"}
         </span>
       </div>
       <div className="flex flex-wrap items-center gap-2">
@@ -429,13 +466,37 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
           Sync local clipboard
         </button>
       </div>
-      <div ref={stageRef} className="panel relative min-h-0 flex-1 overflow-hidden bg-black">
-        {sideBySide ? (
+      <div ref={stageRef} className={`panel relative min-h-0 flex-1 overflow-hidden ${live ? "desktop-live bg-black" : "desktop-preview bg-[#0b1016]"}`}>
+        {showPreview ? (
+          <div className="absolute inset-0 z-10 flex gap-2 overflow-auto p-2">
+            {(previewMonitors.length > 0 ? previewMonitors : orderedMonitors).map((item, index) => {
+              const file = "file" in item ? (item as MonitorLayout).file : previewCache?.files[index];
+              return (
+                <div
+                  key={item.id}
+                  className="relative min-w-[280px] flex-1 overflow-hidden rounded border border-[#3d4b61] bg-[#10161f]"
+                  style={{ aspectRatio: `${item.width || 16} / ${item.height || 9}` }}
+                >
+                  <div className="absolute left-2 top-2 z-10 rounded bg-black/60 px-2 py-0.5 text-[10px]">
+                    Preview · VNC Disconnected · {item.width}×{item.height}
+                    {item.primary ? " · Primary" : ""}
+                  </div>
+                  {file && selected ? (
+                    <img src={screenshotCacheUrl(selected.id, "latest", file)} alt={item.name} className="h-full w-full object-contain" />
+                  ) : (
+                    <div className="flex h-full items-center justify-center text-sm text-[var(--muted)]">No cached screenshot yet. Press Preview.</div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        ) : null}
+        {sideBySide && live ? (
           <div className="absolute inset-0 z-10 flex gap-2 overflow-auto bg-black p-2">
-            {monitors.map((item) => (
+            {orderedMonitors.map((item) => (
               <button
                 key={item.id}
-                className="relative min-w-[280px] flex-1 overflow-hidden rounded border border-[var(--line)] bg-black"
+                className="relative min-w-[280px] flex-1 overflow-hidden rounded border border-[#2f5a28] bg-black"
                 style={{ aspectRatio: `${item.width} / ${item.height}` }}
                 onClick={() => {
                   setMonitor(item.id);
@@ -443,7 +504,7 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
                 }}
               >
                 <div className="absolute left-2 top-2 z-10 rounded bg-black/60 px-2 py-0.5 text-[10px]">
-                  {item.width}×{item.height}
+                  Live VNC Connected · {item.width}×{item.height}
                   {item.primary ? " · Primary" : ""}
                 </div>
                 <MonitorTile source={screenRef} monitor={item} virtual={virtual} />
@@ -451,7 +512,7 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
             ))}
           </div>
         ) : null}
-        <div className={`h-full w-full ${sideBySide ? "pointer-events-none opacity-0" : ""} ${frozen ? "opacity-50" : ""}`} style={sideBySide ? undefined : cropStyle}>
+        <div className={`h-full w-full ${sideBySide || showPreview ? "pointer-events-none opacity-0" : ""} ${frozen ? "opacity-50" : ""}`} style={sideBySide ? undefined : cropStyle}>
           <div ref={screenRef} className="h-full w-full" />
         </div>
         {frozen ? (
