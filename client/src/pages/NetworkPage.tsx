@@ -1,0 +1,93 @@
+import { useEffect, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
+import { api } from "../api";
+import { HostPicker, useHostPicker } from "../components/HostPicker";
+
+interface NetworkResult {
+  latencyMs: number | null;
+  jitterMs: number | null;
+  sshMbps: number | null;
+  internetMbps: number | null;
+  readiness: string;
+  verdict: string;
+  adapterType: string;
+  linkRxMbps: number | null;
+  wifi: { ssid: string | null; signalPercent: number | null; band: string | null };
+  gatewayIp: string | null;
+  hops: { gatewayMs: number | null; internetMs: number | null; dnsMs: number | null };
+}
+
+export function NetworkPage() {
+  const { hosts, selected, setHost } = useHostPicker();
+  const [params] = useSearchParams();
+  const [result, setResult] = useState<NetworkResult | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const autoRan = useRef(false);
+
+  const run = async () => {
+    if (!selected) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const data = await api<{ result: NetworkResult }>(`/api/hosts/${selected.id}/network-check`, { method: "POST" });
+      setResult(data.result);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    if (autoRan.current || params.get("run") !== "1" || !selected) return;
+    autoRan.current = true;
+    void run();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [params, selected?.id]);
+
+  return (
+    <div>
+      <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold">Network Check</h1>
+          <p className="text-sm text-[var(--muted)]">About 5 seconds: SSH latency, throughput, Wi-Fi, and 3-hop reachability.</p>
+        </div>
+        <div className="flex gap-2">
+          <HostPicker hosts={hosts} selected={selected} onChange={setHost} />
+          <button className="btn btn-accent" onClick={() => void run()} disabled={!selected || busy}>
+            {busy ? "Checking..." : "Network Check (~5s)"}
+          </button>
+        </div>
+      </div>
+      {error ? <p className="mb-3 text-sm text-[var(--danger)]">{error}</p> : null}
+      {result ? (
+        <div className="space-y-4">
+          <div className="panel p-4">
+            <div className="text-lg font-semibold">{result.verdict}</div>
+            <div className="mt-2">
+              <span className="badge">Remote Desktop Ready: {result.readiness}</span>
+            </div>
+          </div>
+          <div className="grid gap-3 md:grid-cols-3">
+            <div className="panel p-4 text-sm">SSH latency: {result.latencyMs ?? "n/a"} ms</div>
+            <div className="panel p-4 text-sm">Jitter: {result.jitterMs ?? "n/a"} ms</div>
+            <div className="panel p-4 text-sm">SFTP throughput: {result.sshMbps ?? "n/a"} Mbps</div>
+            <div className="panel p-4 text-sm">Internet download: {result.internetMbps ?? "n/a"} Mbps</div>
+            <div className="panel p-4 text-sm">Adapter: {result.adapterType}</div>
+            <div className="panel p-4 text-sm">Link speed: {result.linkRxMbps ?? "n/a"} Mbps</div>
+            <div className="panel p-4 text-sm">Wi-Fi SSID: {result.wifi.ssid ?? "n/a"}</div>
+            <div className="panel p-4 text-sm">Signal: {result.wifi.signalPercent ?? "n/a"}%</div>
+            <div className="panel p-4 text-sm">Band: {result.wifi.band ?? "n/a"}</div>
+            <div className="panel p-4 text-sm">Gateway: {result.gatewayIp ?? "n/a"}</div>
+            <div className="panel p-4 text-sm">Hop gateway: {result.hops.gatewayMs ?? "fail"} ms</div>
+            <div className="panel p-4 text-sm">Hop 1.1.1.1: {result.hops.internetMs ?? "fail"} ms</div>
+            <div className="panel p-4 text-sm">DNS lookup: {result.hops.dnsMs ?? "fail"} ms</div>
+          </div>
+        </div>
+      ) : error ? null : (
+        <div className="panel p-6 text-[var(--muted)]">Run Network Check to measure Remote Desktop readiness.</div>
+      )}
+    </div>
+  );
+}

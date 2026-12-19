@@ -15,6 +15,11 @@ import { ArchiveStore } from "./logs/archive.js";
 import { LiveLog } from "./logs/live.js";
 import { PathTraversalError } from "./paths.js";
 import { startScreenshotCapture } from "./screenshots/capture.js";
+import { registerRemoteRoutes, type RemoteServices } from "./remote/routes.js";
+import { SizeScanStore } from "./remote/scan.js";
+import { TunnelManager } from "./remote/tunnels.js";
+import { inspectVncTools, VncSessionManager } from "./remote/vnc.js";
+import { RemotePathError } from "./remote/winpath.js";
 import { SshGateway } from "./ssh/client.js";
 import type { EnvConfig, SshRouteMode } from "./types.js";
 
@@ -28,6 +33,7 @@ export interface AppContext {
   auth: AuthService;
   dashboard: DashboardStore;
   ssh: SshGateway;
+  remote: RemoteServices;
 }
 
 export async function createContext(env: EnvConfig): Promise<AppContext> {
@@ -43,13 +49,24 @@ export async function createContext(env: EnvConfig): Promise<AppContext> {
   const jobs = new JobStore();
   const auth = new AuthService(env.dashboardPin, env.sessionSecret);
   const ssh = new SshGateway(dashboard, env.probeTimeoutMs);
-  return { env, hosts, probes, archives, liveLog, jobs, auth, dashboard, ssh };
+  const remote: RemoteServices = {
+    vnc: new VncSessionManager(ssh, env.vncToolsDir),
+    tunnels: new TunnelManager(ssh, env.bindHost, env.tunnelPortStart, env.tunnelPortEnd, env.tunnelIdleMs),
+    scans: new SizeScanStore(),
+  };
+  return { env, hosts, probes, archives, liveLog, jobs, auth, dashboard, ssh, remote };
 }
 
 export function createApp(ctx: AppContext): express.Express {
   const app = express();
   app.disable("x-powered-by");
-  app.use(express.json({ limit: "1mb" }));
+  app.use((req, res, next) => {
+    if (req.method === "PUT" && req.path.includes("/files/upload")) {
+      next();
+      return;
+    }
+    express.json({ limit: "1mb" })(req, res, next);
+  });
   app.use(cookieParser());
 
   app.get("/api/health", (_req, res) => {
@@ -96,17 +113,26 @@ export function createApp(ctx: AppContext): express.Express {
     ctx.auth.middleware(req, res, next);
   });
 
-  app.get("/api/settings", (_req, res) => {
-    res.json({
-      bindHost: ctx.env.bindHost,
-      port: ctx.env.port,
-      logRoot: ctx.env.logRoot,
-      configPath: ctx.env.configPath,
-      authEnabled: ctx.auth.enabled,
-      probeIntervalMs: ctx.env.probeIntervalMs,
-      probeTimeoutMs: ctx.env.probeTimeoutMs,
-      sshRoute: ctx.dashboard.getRoute(),
-    });
+  app.get("/api/settings", async (_req, res, next) => {
+    try {
+      const tools = await inspectVncTools(ctx.env.vncToolsDir);
+      res.json({
+        bindHost: ctx.env.bindHost,
+        port: ctx.env.port,
+        logRoot: ctx.env.logRoot,
+        configPath: ctx.env.configPath,
+        authEnabled: ctx.auth.enabled,
+        probeIntervalMs: ctx.env.probeIntervalMs,
+        probeTimeoutMs: ctx.env.probeTimeoutMs,
+        sshRoute: ctx.dashboard.getRoute(),
+        vncToolsDir: ctx.env.vncToolsDir,
+        vncToolsReady: tools.ready,
+        tunnelPortStart: ctx.env.tunnelPortStart,
+        tunnelPortEnd: ctx.env.tunnelPortEnd,
+      });
+    } catch (err) {
+      next(err);
+    }
   });
 
   app.put("/api/settings/ssh-route", async (req, res, next) => {
@@ -359,6 +385,8 @@ export function createApp(ctx: AppContext): express.Express {
     }
   });
 
+  registerRemoteRoutes(app, ctx, ctx.remote);
+
   if (fs.existsSync(ctx.env.clientDist)) {
     app.use(express.static(ctx.env.clientDist));
     app.use((req, res, next) => {
@@ -375,7 +403,7 @@ export function createApp(ctx: AppContext): express.Express {
       res.status(400).json({ error: "Validation failed", details: err.flatten() });
       return;
     }
-    if (err instanceof PathTraversalError) {
+    if (err instanceof PathTraversalError || err instanceof RemotePathError) {
       res.status(400).json({ error: err.message });
       return;
     }

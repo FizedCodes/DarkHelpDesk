@@ -26,6 +26,9 @@ export function SettingsPage({
     ["PIN auth", settings.authEnabled ? "Enabled" : "Disabled"],
     ["Probe interval", `${settings.probeIntervalMs} ms`],
     ["Probe timeout", `${settings.probeTimeoutMs} ms`],
+    ["VNC tools directory", settings.vncToolsDir],
+    ["Portable VNC binary", settings.vncToolsReady ? "Ready" : "Missing — see tools/vnc/README.md"],
+    ["LAN tunnel ports", `${settings.tunnelPortStart}–${settings.tunnelPortEnd}`],
   ];
 
   return (

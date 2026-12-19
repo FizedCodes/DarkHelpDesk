@@ -9,3 +9,6 @@ data/
 Thumbs.db
 coverage/
 .vite/
+tools/vnc/*
+!tools/vnc/README.md
+

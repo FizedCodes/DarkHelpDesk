@@ -189,6 +189,18 @@ export function FleetPage() {
                 <Link className="btn" to={`/console?host=${host.id}`}>
                   Console
                 </Link>
+                <Link className="btn" to={`/desktop?host=${host.id}`}>
+                  Remote Desktop
+                </Link>
+                <Link className="btn" to={`/files?host=${host.id}`}>
+                  Files
+                </Link>
+                <Link className="btn" to={`/network?host=${host.id}&run=1`}>
+                  Network Check (~5s)
+                </Link>
+                <Link className="btn" to={`/tunnel?host=${host.id}`}>
+                  LAN Tunnel
+                </Link>
                 <button className="btn" onClick={() => void startScan(host)}>
                   Silent Scan
                 </button>

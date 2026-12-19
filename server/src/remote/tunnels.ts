@@ -1,0 +1,204 @@
+import crypto from "node:crypto";
+import net from "node:net";
+import type { Client } from "ssh2";
+import type { FriendHost } from "../types.js";
+import { SshGateway, SshError } from "../ssh/client.js";
+
+export interface TunnelRecord {
+  id: string;
+  hostId: string;
+  hostName: string;
+  targetIp: string;
+  targetPort: number;
+  localHost: string;
+  localPort: number;
+  url: string;
+  createdAt: string;
+  lastActivityAt: string;
+  status: "active" | "closed";
+}
+
+interface LiveTunnel extends TunnelRecord {
+  server: net.Server;
+  conn: Client;
+  idleTimer: NodeJS.Timeout;
+}
+
+export function isPrivateOrLocalIp(ip: string): boolean {
+  if (ip === "localhost") return true;
+  const parts = ip.split(".").map((part) => Number(part));
+  if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) {
+    return false;
+  }
+  const [a, b] = parts;
+  return a === 10 || a === 127 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31) || (a === 169 && b === 254);
+}
+
+export function validateTunnelTarget(targetIp: string, targetPort: number): { targetIp: string; targetPort: number } {
+  const ip = targetIp.trim();
+  if (!isPrivateOrLocalIp(ip)) {
+    throw Object.assign(new Error("targetIp must be a private or local IPv4 address"), { status: 400 });
+  }
+  if (!Number.isInteger(targetPort) || targetPort < 1 || targetPort > 65535) {
+    throw Object.assign(new Error("targetPort must be between 1 and 65535"), { status: 400 });
+  }
+  return { targetIp: ip === "localhost" ? "127.0.0.1" : ip, targetPort };
+}
+
+export class TunnelManager {
+  private readonly tunnels = new Map<string, LiveTunnel>();
+
+  constructor(
+    private readonly ssh: SshGateway,
+    private readonly bindHost: string,
+    private readonly portStart: number,
+    private readonly portEnd: number,
+    private readonly idleMs: number,
+  ) {}
+
+  list(): TunnelRecord[] {
+    return [...this.tunnels.values()].map(publicTunnel);
+  }
+
+  get(id: string): TunnelRecord | undefined {
+    const tunnel = this.tunnels.get(id);
+    return tunnel ? publicTunnel(tunnel) : undefined;
+  }
+
+  async open(host: FriendHost, targetIp: string, targetPort: number): Promise<TunnelRecord> {
+    const target = validateTunnelTarget(targetIp, targetPort);
+    const resolved = await this.ssh.connect(host);
+    const id = crypto.randomUUID();
+    const server = net.createServer((socket) => {
+      const live = this.tunnels.get(id);
+      if (!live) {
+        socket.destroy();
+        return;
+      }
+      this.touch(live);
+      resolved.conn.forwardOut("127.0.0.1", 0, target.targetIp, target.targetPort, (err, stream) => {
+        if (err || !stream) {
+          socket.destroy();
+          return;
+        }
+        socket.pipe(stream);
+        stream.pipe(socket);
+        const closeStream = () => {
+          if (typeof stream.close === "function") stream.close();
+          else stream.destroy();
+        };
+        const close = () => {
+          socket.destroy();
+          closeStream();
+        };
+        socket.on("error", close);
+        stream.on("error", close);
+        socket.on("close", closeStream);
+        stream.on("close", () => socket.destroy());
+      });
+    });
+
+    let localPort: number;
+    try {
+      localPort = await this.listenOnFreePort(server);
+    } catch (err) {
+      resolved.conn.end();
+      throw err;
+    }
+
+    const now = new Date().toISOString();
+    const displayHost = this.bindHost === "0.0.0.0" ? "127.0.0.1" : this.bindHost;
+    const scheme = target.targetPort === 443 ? "https" : "http";
+    const live: LiveTunnel = {
+      id,
+      hostId: host.id,
+      hostName: host.name,
+      targetIp: target.targetIp,
+      targetPort: target.targetPort,
+      localHost: displayHost,
+      localPort,
+      url: `${scheme}://${displayHost}:${localPort}`,
+      createdAt: now,
+      lastActivityAt: now,
+      status: "active",
+      server,
+      conn: resolved.conn,
+      idleTimer: setTimeout(() => void this.close(id), this.idleMs),
+    };
+    live.idleTimer.unref?.();
+    this.tunnels.set(id, live);
+    return publicTunnel(live);
+  }
+
+  async close(id: string): Promise<void> {
+    const tunnel = this.tunnels.get(id);
+    if (!tunnel) return;
+    this.tunnels.delete(id);
+    clearTimeout(tunnel.idleTimer);
+    await new Promise<void>((resolve) => tunnel.server.close(() => resolve()));
+    tunnel.conn.end();
+    tunnel.status = "closed";
+  }
+
+  async closeAll(): Promise<void> {
+    for (const id of [...this.tunnels.keys()]) {
+      await this.close(id);
+    }
+  }
+
+  private touch(tunnel: LiveTunnel): void {
+    tunnel.lastActivityAt = new Date().toISOString();
+    clearTimeout(tunnel.idleTimer);
+    tunnel.idleTimer = setTimeout(() => void this.close(tunnel.id), this.idleMs);
+    tunnel.idleTimer.unref?.();
+  }
+
+  private listenHost(): string {
+    return this.bindHost === "0.0.0.0" ? "0.0.0.0" : this.bindHost;
+  }
+
+  private async listenOnFreePort(server: net.Server): Promise<number> {
+    const used = new Set([...this.tunnels.values()].map((tunnel) => tunnel.localPort));
+    for (let port = this.portStart; port <= this.portEnd; port += 1) {
+      if (used.has(port)) continue;
+      const bound = await listenOnce(server, port, this.listenHost());
+      if (bound) return port;
+    }
+    throw new SshError(`No free tunnel port in ${this.portStart}-${this.portEnd}`);
+  }
+}
+
+function publicTunnel(tunnel: LiveTunnel | TunnelRecord): TunnelRecord {
+  return {
+    id: tunnel.id,
+    hostId: tunnel.hostId,
+    hostName: tunnel.hostName,
+    targetIp: tunnel.targetIp,
+    targetPort: tunnel.targetPort,
+    localHost: tunnel.localHost,
+    localPort: tunnel.localPort,
+    url: tunnel.url,
+    createdAt: tunnel.createdAt,
+    lastActivityAt: tunnel.lastActivityAt,
+    status: tunnel.status,
+  };
+}
+
+function listenOnce(server: net.Server, port: number, host: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const onError = () => {
+      server.off("error", onError);
+      resolve(false);
+    };
+    server.once("error", onError);
+    server.listen(port, host, () => {
+      server.off("error", onError);
+      resolve(true);
+    });
+  });
+}
+
+export const GATEWAY_SCRIPT = `
+$route = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Sort-Object RouteMetric, InterfaceMetric | Select-Object -First 1
+if ($route) { Write-Output $route.NextHop } else { Write-Output '' }
+`.trim();

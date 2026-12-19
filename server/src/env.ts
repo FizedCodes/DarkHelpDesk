@@ -16,6 +16,10 @@ const envSchema = z.object({
   SESSION_SECRET: z.string().default(""),
   PROBE_INTERVAL_MS: z.coerce.number().int().min(2000).max(300000).default(15000),
   PROBE_TIMEOUT_MS: z.coerce.number().int().min(200).max(30000).default(2000),
+  VNC_TOOLS_DIR: z.string().min(1).default("./tools/vnc"),
+  TUNNEL_PORT_START: z.coerce.number().int().min(1024).max(65535).default(18080),
+  TUNNEL_PORT_END: z.coerce.number().int().min(1024).max(65535).default(18180),
+  TUNNEL_IDLE_MS: z.coerce.number().int().min(15000).max(3_600_000).default(600000),
 });
 
 export function projectRoot(): string {
@@ -47,6 +51,10 @@ export function loadEnv(overrides: Partial<EnvConfig> = {}, envFile?: string): E
     SESSION_SECRET: process.env.SESSION_SECRET,
     PROBE_INTERVAL_MS: process.env.PROBE_INTERVAL_MS,
     PROBE_TIMEOUT_MS: process.env.PROBE_TIMEOUT_MS,
+    VNC_TOOLS_DIR: process.env.VNC_TOOLS_DIR,
+    TUNNEL_PORT_START: process.env.TUNNEL_PORT_START,
+    TUNNEL_PORT_END: process.env.TUNNEL_PORT_END,
+    TUNNEL_IDLE_MS: process.env.TUNNEL_IDLE_MS,
   });
 
   const dashboardPin = overrides.dashboardPin ?? parsed.DASHBOARD_PIN;
@@ -61,6 +69,7 @@ export function loadEnv(overrides: Partial<EnvConfig> = {}, envFile?: string): E
     overrides.dashboardPath ?? parsed.DASHBOARD_PATH ?? path.join(path.dirname(configPath), "dashboard.json"),
   );
   const clientDist = overrides.clientDist ?? path.join(root, "dist/client");
+  const vncToolsDir = path.resolve(root, overrides.vncToolsDir ?? parsed.VNC_TOOLS_DIR);
 
   return {
     bindHost: overrides.bindHost ?? parsed.BIND_HOST,
@@ -72,6 +81,10 @@ export function loadEnv(overrides: Partial<EnvConfig> = {}, envFile?: string): E
     sessionSecret,
     probeIntervalMs: overrides.probeIntervalMs ?? parsed.PROBE_INTERVAL_MS,
     probeTimeoutMs: overrides.probeTimeoutMs ?? parsed.PROBE_TIMEOUT_MS,
+    vncToolsDir,
+    tunnelPortStart: overrides.tunnelPortStart ?? parsed.TUNNEL_PORT_START,
+    tunnelPortEnd: overrides.tunnelPortEnd ?? parsed.TUNNEL_PORT_END,
+    tunnelIdleMs: overrides.tunnelIdleMs ?? parsed.TUNNEL_IDLE_MS,
     clientDist,
   };
 }

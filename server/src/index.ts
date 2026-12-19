@@ -2,25 +2,41 @@ import http from "node:http";
 import { createApp, createContext } from "./app.js";
 import { attachConsoleServer, createConsoleWss, upgradeConsole } from "./console.js";
 import { loadEnv } from "./env.js";
+import { attachVncBridge, createVncWss, upgradeVnc } from "./remote/bridge.js";
 
 async function main(): Promise<void> {
   const env = loadEnv();
   const ctx = await createContext(env);
   const app = createApp(ctx);
   const server = http.createServer(app);
-  const wss = createConsoleWss();
-  attachConsoleServer(wss, ctx.hosts, ctx.auth, ctx.liveLog, ctx.ssh);
+  const consoleWss = createConsoleWss();
+  const vncWss = createVncWss();
+  attachConsoleServer(consoleWss, ctx.hosts, ctx.auth, ctx.liveLog, ctx.ssh);
+  attachVncBridge(vncWss, ctx.auth, ctx.remote.vnc);
 
   server.on("upgrade", (req, socket, head) => {
     const url = req.url ?? "";
     if (url.startsWith("/ws/console")) {
-      upgradeConsole(wss, req, socket, head);
+      upgradeConsole(consoleWss, req, socket, head);
+      return;
+    }
+    if (url.startsWith("/ws/vnc")) {
+      upgradeVnc(vncWss, req, socket, head);
       return;
     }
     socket.destroy();
   });
 
   ctx.probes.start();
+
+  const shutdown = async () => {
+    ctx.probes.stop();
+    await ctx.remote.vnc.stopAll();
+    await ctx.remote.tunnels.closeAll();
+    server.close();
+  };
+  process.on("SIGINT", () => void shutdown());
+  process.on("SIGTERM", () => void shutdown());
 
   server.listen(env.port, env.bindHost, () => {
     console.log(`DarkHelpDesk listening on http://${env.bindHost}:${env.port}`);

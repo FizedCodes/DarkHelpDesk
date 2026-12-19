@@ -14,6 +14,10 @@ This is a local code-only application. Do not publish it to a public web host.
 - Live tail of `live-session.log` and a file browser for per-friend session archives
 - Optional dashboard PIN, localhost bind by default, and Windows helper scripts
 - SSH Host / Route selector for Auto failover, Grok Bot reverse-forward ports, or direct Lab ZeroTier/jump endpoints
+- On-demand Remote Desktop over SSH-tunneled VNC/`noVNC`, with a temporary SYSTEM service and automatic cleanup
+- SFTP file browser plus a one-level TreeSize Lite scanner and Quick Bloat Check
+- One-click Network Check for SSH latency, throughput, Wi-Fi/adapter details, and Remote Desktop readiness
+- Temporary LAN/router passthrough tunnels that follow the selected SSH Host route
 
 ## Requirements
 
@@ -43,6 +47,10 @@ Important `.env` values:
 | `DASHBOARD_PIN` | empty | Optional PIN. Set this if the dashboard is reachable beyond localhost. |
 | `PROBE_INTERVAL_MS` | `15000` | Background TCP probe interval. |
 | `PROBE_TIMEOUT_MS` | `2000` | TCP probe timeout. |
+| `VNC_TOOLS_DIR` | `./tools/vnc` | Lab folder for the portable VNC server binary. |
+| `TUNNEL_PORT_START` | `18080` | First local port used by LAN tunnels. |
+| `TUNNEL_PORT_END` | `18180` | Last local port used by LAN tunnels. |
+| `TUNNEL_IDLE_MS` | `600000` | Close an idle LAN tunnel after this many milliseconds. |
 
 `config/hosts.json` is gitignored. Each host stores a friendly name, hostname, ZeroTier IP, SSH username, SSH port, path to the private key **on Lab**, and notes.
 
@@ -108,6 +116,40 @@ On each friend PC:
 
 Screenshots and visible actions create a one-shot interactive scheduled task so the work runs on the logged-on desktop. The SSH account needs permission to register and delete those tasks. After screenshots, DarkHelpDesk deletes the task and `C:\Windows\Temp\dt-cap`. After a visible action, it deletes the task and `C:\Windows\Temp\dt-act`.
 
+## Portable VNC tools for Remote Desktop
+
+Remote Desktop never installs VNC permanently on a friend PC. Drop a portable server binary on Lab:
+
+```text
+tools/vnc/tvnserver.exe
+```
+
+or
+
+```text
+tools/vnc/winvnc.exe
+```
+
+See `tools/vnc/README.md`. On Connect, DarkHelpDesk uploads the binary over SFTP to `C:\Windows\Temp\dt-vnc\`, starts a temporary Windows `SYSTEM` service bound to `127.0.0.1:5900` with a one-time password, and bridges the browser `noVNC` client through the existing SSH session. Disconnect or server shutdown stops the service and deletes the temp folder. The SSH account must be an administrator so the temporary service can start and UAC prompts stay visible.
+
+If the binary is missing, the Remote Desktop page shows a setup hint instead of starting a session.
+
+Toolbar controls: View-Only, clipboard sync, Ctrl+Alt+Del, quality, and a monitor switcher built from `Screen.AllScreens`.
+
+## Files and TreeSize Lite
+
+The Files tab uses the SSH SFTP subsystem. Browse with the directory tree, breadcrumbs, and pins for `C:\`, Desktop, Downloads, `AppData\Local`, Temp, and `C:\ProgramData`. Drag files onto the listing to upload helper scripts, or download logs and crash dumps back to Lab. Rename and delete ask for confirmation.
+
+**Scan this folder** measures only the currently open directory, one child at a time, at BelowNormal priority. It does not crawl the whole drive unless you open that drive and start the scan yourself. **Cancel scan** stops the remote PowerShell immediately. **Quick Bloat Check** measures Downloads, Temp, AppData, `Windows\SoftwareDistribution`, CrashDumps, Recycle Bin, and common game folders.
+
+## Network Check
+
+**Network Check (~5s)** measures SSH round-trip latency and jitter, a short SFTP throughput probe, and a Cloudflare download from the friend PC. It also runs read-only adapter/Wi-Fi inspection and a 3-hop test: default gateway, `1.1.1.1`, then DNS. The result includes a **Remote Desktop Ready** badge (`Smooth`, `Low-Quality Only`, or `CLI Only`) and a plain-English verdict such as weak Wi-Fi, local link with no internet, DNS failure, or healthy Remote Desktop readiness.
+
+## LAN / router tunnel
+
+The LAN Tunnel panel detects the friend PC default gateway and can open router admin on ports 80 or 443. You can also enter a custom private LAN target such as `192.168.100.1:80`. DarkHelpDesk binds a temporary listener on Lab using `BIND_HOST` and a free port from `TUNNEL_PORT_START`–`TUNNEL_PORT_END`, then forwards that port over the selected SSH route (`Grok Bot`, `Lab`, or `Auto`). **Close Tunnel** tears it down immediately, and idle tunnels expire automatically.
+
 ## Silent diagnostics
 
 Silent Scan runs a read-only PowerShell suite over SSH: OS/hardware, uptime, CPU/RAM/disk, GPU/driver, top processes, recent Critical/Error System and Application events, network/ZeroTier adapters, and audio/device errors. Output streams to the UI as:
@@ -143,6 +185,8 @@ You can also run custom PowerShell. The remote window prints each step and close
 - Archive browsing rejects path traversal outside `LOG_ROOT`.
 - The firewall helper keeps the ZeroTier path one-way: Lab → friend PCs.
 - Silent Scan is read-only. Visible actions are explicit and appear on the friend's screen.
+- Remote Desktop, file transfer, Network Check, and LAN tunnels all ride the existing SSH/SFTP session. Friend PCs do not need a permanent VNC install.
+- LAN tunnels accept private/local IPv4 targets only and bind on Lab using `BIND_HOST`.
 
 ## Tests
 
@@ -150,4 +194,4 @@ You can also run custom PowerShell. The remote window prints each step and close
 npm test
 ```
 
-The suite covers host config CRUD/validation, live-log formatting and archiving, archive path-traversal protection, SSH route planning/failover, and the main API endpoints.
+The suite covers host config CRUD/validation, live-log formatting and archiving, archive path-traversal protection, SSH route planning/failover, the main API endpoints, SFTP path validation, monitor-bounds parsing, network verdicts, tunnel lifecycle/cleanup, and the new Remote Desktop / Files / Network / LAN Tunnel routes.

@@ -5,6 +5,10 @@ import { RouteSelector } from "./RouteSelector";
 const links = [
   { to: "/", label: "Fleet" },
   { to: "/console", label: "Console" },
+  { to: "/desktop", label: "Remote Desktop" },
+  { to: "/files", label: "Files" },
+  { to: "/network", label: "Network" },
+  { to: "/tunnel", label: "LAN Tunnel" },
   { to: "/logs", label: "Live Logs" },
   { to: "/archives", label: "Archives" },
   { to: "/settings", label: "Settings" },

@@ -91,6 +91,10 @@ export interface AppSettings {
   probeIntervalMs: number;
   probeTimeoutMs: number;
   sshRoute: SshRouteMode;
+  vncToolsDir: string;
+  vncToolsReady: boolean;
+  tunnelPortStart: number;
+  tunnelPortEnd: number;
 }
 
 export function hostToInput(host: FriendHost): HostInput {

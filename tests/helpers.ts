@@ -21,6 +21,10 @@ export async function makeTempEnv(overrides: Partial<EnvConfig> = {}): Promise<{
     probeIntervalMs: 60000,
     probeTimeoutMs: 200,
     dashboardPath: path.join(dir, "dashboard.json"),
+    vncToolsDir: path.join(dir, "vnc"),
+    tunnelPortStart: 18080,
+    tunnelPortEnd: 18180,
+    tunnelIdleMs: 600000,
     clientDist: path.join(dir, "missing-client"),
     ...overrides,
   };

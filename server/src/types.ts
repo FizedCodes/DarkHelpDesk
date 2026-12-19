@@ -84,6 +84,10 @@ export interface AppSettings {
   probeIntervalMs: number;
   probeTimeoutMs: number;
   sshRoute: SshRouteMode;
+  vncToolsDir: string;
+  vncToolsReady: boolean;
+  tunnelPortStart: number;
+  tunnelPortEnd: number;
 }
 
 export interface EnvConfig {
@@ -96,5 +100,9 @@ export interface EnvConfig {
   probeIntervalMs: number;
   probeTimeoutMs: number;
   dashboardPath: string;
+  vncToolsDir: string;
+  tunnelPortStart: number;
+  tunnelPortEnd: number;
+  tunnelIdleMs: number;
   clientDist: string;
 }
