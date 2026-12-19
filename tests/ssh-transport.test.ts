@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { Server, utils, type Connection } from "ssh2";
 import { visibleCleanup, visibleOrchestrator } from "../server/src/actions/runner.js";
 import { DIAGNOSTIC_SCRIPT } from "../server/src/diagnostics/script.js";
-import { killProcessScript, PROCESS_QUERY_SCRIPT } from "../server/src/processes/script.js";
+import { killProcessScript, LOAD_QUERY_SCRIPT, PROCESS_QUERY_SCRIPT } from "../server/src/processes/script.js";
 import { interactiveMonitorScript, MONITOR_QUERY_SCRIPT, monitorCleanupScript } from "../server/src/remote/monitors.js";
 import { INSPECT_SCRIPT } from "../server/src/remote/network.js";
 import { bloatCheckScript, folderScanScript, scanCommand } from "../server/src/remote/scan.js";
@@ -28,6 +28,7 @@ import { createFakeConn } from "./fake-ssh.js";
 
 const REMOTE_SCRIPTS: Record<string, string> = {
   screenshotCapture: captureOrchestratorScript("DHDCap1"),
+  screenshotCaptureJpeg: captureOrchestratorScript("DHDCap1", { jpeg: true, pollMs: 250 }),
   screenshotCleanup: captureCleanupScript("DHDCap1"),
   monitorProbe: interactiveMonitorScript("DHDMon1"),
   monitorCleanup: monitorCleanupScript("DHDMon1"),
@@ -41,6 +42,7 @@ const REMOTE_SCRIPTS: Record<string, string> = {
   networkInspect: INSPECT_SCRIPT,
   lanGateway: GATEWAY_SCRIPT,
   processQuery: PROCESS_QUERY_SCRIPT,
+  processLoad: LOAD_QUERY_SCRIPT,
   processKill: killProcessScript({ pid: 1234, tree: true, expectedName: "chrome.exe" }),
   silentScan: DIAGNOSTIC_SCRIPT,
   treeSize: folderScanScript("C:\\Users"),

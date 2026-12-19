@@ -1,6 +1,7 @@
 export type SshRouteId = "grokbot" | "lab";
 export type SshRouteMode = "auto" | SshRouteId;
 export type HostRouteOverride = "inherit" | SshRouteMode;
+export type RelayModePref = "auto" | "on" | "off";
 
 export interface RouteEndpoint {
   host: string;
@@ -100,6 +101,20 @@ export interface AppSettings {
   socks5Port: number;
   zerotierNetworkId: string;
   zerotierConfigured: boolean;
+  relayMode: RelayModePref;
+  relayEnabled: boolean;
+}
+
+export interface SystemLoad {
+  cpuPercent: number | null;
+  ramUsedGb: number | null;
+  ramTotalGb: number | null;
+  ramPercent: number | null;
+  gpuPercent: number | null;
+  gpuTempC: number | null;
+  vramUsedMb: number | null;
+  vramTotalMb: number | null;
+  sampledAt: string;
 }
 
 export function hostToInput(host: FriendHost): HostInput {

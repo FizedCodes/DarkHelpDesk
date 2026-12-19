@@ -140,6 +140,48 @@ select {
   background: #163834;
 }
 
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  border-radius: 999px;
+  padding: 0.28rem 0.7rem;
+  font-size: 0.78rem;
+  font-weight: 650;
+  border: 1px solid var(--line);
+}
+
+.status-pill-live,
+.status-pill-view {
+  color: #c8f5b4;
+  background: #1a2d18;
+  border-color: #2f5a28;
+}
+
+.status-pill-connecting {
+  color: #f3dea6;
+  background: #2f2817;
+  border-color: #6b5a2c;
+}
+
+.status-pill-disconnected,
+.status-pill-control {
+  color: #ffc9cd;
+  background: #3a1c22;
+  border-color: #6d3038;
+}
+
+.status-pill-idle {
+  color: var(--muted);
+  background: #171d27;
+}
+
+.load-bar {
+  position: sticky;
+  top: 0;
+  z-index: 15;
+}
+
 .progress-indeterminate {
   animation: dhd-progress 1.2s ease-in-out infinite;
 }

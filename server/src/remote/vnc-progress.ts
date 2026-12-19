@@ -54,12 +54,12 @@ export class VncProgressStore {
     return this.jobs.get(id);
   }
 
-  stage(id: string, stage: VncStageId): void {
+  stage(id: string, stage: VncStageId, label?: string): void {
     const job = this.jobs.get(id);
     if (!job || job.status !== "running") return;
     const meta = VNC_STAGES.find((item) => item.id === stage) ?? VNC_STAGES[0];
     job.stage = meta.id;
-    job.label = meta.label;
+    job.label = label ?? meta.label;
     job.percent = meta.percent;
     this.emit(job);
   }

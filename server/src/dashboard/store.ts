@@ -1,7 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
-import type { DashboardPrefs, Socks5Prefs, SshRouteMode } from "../types.js";
+import type { DashboardPrefs, RelayModePref, Socks5Prefs, SshRouteMode } from "../types.js";
+import { resolveRelayMode } from "../types.js";
 
 const prefsSchema = z.object({
   sshRoute: z.enum(["auto", "grokbot", "lab"]).default("auto"),
@@ -10,6 +11,7 @@ const prefsSchema = z.object({
   socks5Port: z.coerce.number().int().min(1).max(65535).default(1080),
   zerotierNetworkId: z.string().trim().max(32).default(""),
   zerotierApiToken: z.string().max(200).default(""),
+  relayMode: z.enum(["auto", "on", "off"]).default("auto"),
 });
 
 export const DEFAULT_PREFS: DashboardPrefs = {
@@ -19,6 +21,7 @@ export const DEFAULT_PREFS: DashboardPrefs = {
   socks5Port: 1080,
   zerotierNetworkId: "",
   zerotierApiToken: "",
+  relayMode: "auto",
 };
 
 export class DashboardStore {
@@ -46,6 +49,14 @@ export class DashboardStore {
     return this.prefs.sshRoute;
   }
 
+  getRelayMode(): RelayModePref {
+    return this.prefs.relayMode;
+  }
+
+  isRelayMode(): boolean {
+    return resolveRelayMode(this.prefs);
+  }
+
   getSocks5(): Socks5Prefs {
     return {
       enabled: this.prefs.socks5Enabled,
@@ -63,6 +74,10 @@ export class DashboardStore {
 
   async setRoute(sshRoute: SshRouteMode): Promise<DashboardPrefs> {
     return this.patch({ sshRoute });
+  }
+
+  async setRelayMode(relayMode: RelayModePref): Promise<DashboardPrefs> {
+    return this.patch({ relayMode });
   }
 
   async setSocks5(input: Partial<Socks5Prefs>): Promise<DashboardPrefs> {

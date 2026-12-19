@@ -5,7 +5,7 @@ import { execCommand, powershellCommand } from "../ssh/client.js";
 import { routeLabel } from "../ssh/routes.js";
 import { isProtectedProcess } from "./guard.js";
 import { parseKillOutput, parseProcessOutput, ProcessParseError } from "./parse.js";
-import { killProcessScript, PROCESS_QUERY_SCRIPT } from "./script.js";
+import { killProcessScript, LOAD_QUERY_SCRIPT, parseLoadOutput, PROCESS_QUERY_SCRIPT } from "./script.js";
 
 const QUERY_TIMEOUT_MS = 45_000;
 const KILL_TIMEOUT_MS = 30_000;
@@ -17,6 +17,19 @@ const killSchema = z.object({
 });
 
 export function registerProcessRoutes(app: Express, ctx: AppContext): void {
+  app.get("/api/hosts/:id/load", async (req, res, next) => {
+    try {
+      const host = await requireHost(ctx, String(req.params.id));
+      const load = await ctx.ssh.withSsh(host, async (conn) => {
+        const output = await execCommand(conn, powershellCommand(LOAD_QUERY_SCRIPT), { timeoutMs: 20_000 });
+        return parseLoadOutput(output.stdout);
+      });
+      res.json({ load });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   app.get("/api/hosts/:id/processes", async (req, res, next) => {
     try {
       const host = await requireHost(ctx, String(req.params.id));

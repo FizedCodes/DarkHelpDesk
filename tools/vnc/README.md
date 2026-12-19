@@ -13,6 +13,6 @@ Example Lab path:
 D:\Lab\DarkHelpDesk\tools\vnc\tvnserver.exe
 ```
 
-On Remote Desktop start, DarkHelpDesk uploads the binary over SFTP to `C:\Windows\Temp\dt-vnc\`. It pre-seeds the config (TightVNC registry or `ultravnc.ini`: loopback-only, `AllowLoopback=1`, no tray icon, one-time password) and adds a temporary firewall block rule. It then starts a temporary SYSTEM service (`<exe> -service`) bound to `127.0.0.1:5900`. When the session ends, it deletes the service, the firewall rule, and the temp folder, and restores any pre-existing TightVNC registry settings.
+On Remote Desktop start, DarkHelpDesk reuses matching binaries in `%TEMP%\DarkHelpDesk-VNC\` when sizes and SHA-256 hashes match, otherwise it uploads them over SFTP. It pre-seeds the config (TightVNC registry or `ultravnc.ini`: loopback-only, `AllowLoopback=1`, no tray icon, one-time password) and adds a temporary firewall block rule. It then starts a temporary SYSTEM service (`<exe> -service`) bound to `127.0.0.1:5900`. When the session ends, it deletes the service and firewall rule, restores any pre-existing TightVNC registry settings, and leaves the dormant binaries in `%TEMP%\DarkHelpDesk-VNC\` for faster reconnects. **Clear VNC Cache** deletes that folder on demand.
 
 Do not install VNC permanently on friends' PCs.

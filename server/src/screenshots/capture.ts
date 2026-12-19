@@ -13,7 +13,7 @@ import {
 } from "../ssh/client.js";
 import { routeLabel } from "../ssh/routes.js";
 import type { FriendHost, JobRecord } from "../types.js";
-import { CAPTURE_DIR, captureCleanupScript, captureOrchestratorScript } from "./script.js";
+import { CAPTURE_DIR, captureCleanupScript, captureOrchestratorScript, screenshotNamePattern, type CaptureOptions } from "./script.js";
 
 export function startScreenshotCapture(
   host: FriendHost,
@@ -21,9 +21,10 @@ export function startScreenshotCapture(
   archives: ArchiveStore,
   liveLog: LiveLog,
   ssh: SshGateway,
+  options: CaptureOptions = {},
 ): { job: JobRecord; done: Promise<JobRecord> } {
   const job = jobs.create("screenshot", host);
-  const done = runScreenshotCapture(job, host, jobs, archives, liveLog, ssh);
+  const done = runScreenshotCapture(job, host, jobs, archives, liveLog, ssh, options);
   return { job, done };
 }
 
@@ -34,6 +35,7 @@ async function runScreenshotCapture(
   archives: ArchiveStore,
   liveLog: LiveLog,
   ssh: SshGateway,
+  options: CaptureOptions,
 ): Promise<JobRecord> {
   const session = await archives.createSession(host);
   jobs.patch(job.id, { archiveRelPath: session.rel });
@@ -46,24 +48,26 @@ async function runScreenshotCapture(
   };
 
   await liveLog.append(formatBanner("START", "SCREENSHOT", host));
-  await emit("Starting silent multi-monitor capture");
+  const jpeg = options.jpeg === true;
+  const namePattern = screenshotNamePattern(jpeg);
+  await emit(jpeg ? "Starting silent multi-monitor JPEG capture" : "Starting silent multi-monitor capture");
 
   let remoteCleaned = false;
   try {
     const files = await ssh.withSsh(host, async (conn, route) => {
       await emit(`Connected via ${routeLabel(route)}`);
       try {
-        const start = await execCommand(conn, powershellCommand(captureOrchestratorScript(taskName)), { timeoutMs: 60_000 });
+        const start = await execCommand(conn, powershellCommand(captureOrchestratorScript(taskName, options)), { timeoutMs: 60_000 });
         if (start.code && start.code !== 0) {
           throw new Error(start.stderr.trim() || start.stdout.trim() || "Screenshot orchestrator failed");
         }
         const listed = start.stdout
           .split(/\r?\n/)
           .map((line) => line.trim())
-          .filter((line) => /^mon-\d+\.png$/i.test(line));
+          .filter((line) => namePattern.test(line));
 
         const sftp = await openSftp(conn);
-        const remoteNames = listed.length > 0 ? listed : (await sftpReaddir(sftp, CAPTURE_DIR)).filter((name) => /^mon-\d+\.png$/i.test(name));
+        const remoteNames = listed.length > 0 ? listed : (await sftpReaddir(sftp, CAPTURE_DIR)).filter((name) => namePattern.test(name));
         remoteNames.sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
         if (remoteNames.length === 0) {
           throw new Error("No monitor screenshots were produced");

@@ -4,6 +4,7 @@ import { api } from "../api";
 import { useConfirm } from "../components/ConfirmDialog";
 import { useHostPicker } from "../components/HostPicker";
 import { ProgressBanner } from "../components/ProgressBanner";
+import { useRelay } from "../components/RelayContext";
 import { withHostParam } from "../hostQuery";
 import { isProtectedProcess } from "../processGuard";
 import {
@@ -17,7 +18,7 @@ import {
   type ProcessSortKey,
   type SortDirection,
 } from "../processView";
-import type { ProcessImpact, ProcessInfo, ProcessSnapshot } from "../types";
+import type { ProcessImpact, ProcessInfo, ProcessSnapshot, SystemLoad } from "../types";
 
 const AUTO_REFRESH_OPTIONS = [
   { value: 0, label: "Auto-refresh: Off" },
@@ -34,8 +35,10 @@ const impactClass: Record<ProcessImpact, string> = {
 export function ProcessesPage() {
   const { selected } = useHostPicker();
   const { confirm } = useConfirm();
+  const { relayEnabled } = useRelay();
   const navigate = useNavigate();
   const [snapshot, setSnapshot] = useState<ProcessSnapshot | null>(null);
+  const [load, setLoad] = useState<SystemLoad | null>(null);
   const [loading, setLoading] = useState(false);
   const [startedAt, setStartedAt] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -50,6 +53,16 @@ export function ProcessesPage() {
   const requestSeq = useRef(0);
   const hostId = selected?.id;
 
+  const refreshLoad = useCallback(async () => {
+    if (!hostId) return;
+    try {
+      const data = await api<{ load: SystemLoad }>(`/api/hosts/${hostId}/load`);
+      setLoad(data.load);
+    } catch {
+      // Keep the last load sample if a poll fails.
+    }
+  }, [hostId]);
+
   const refresh = useCallback(
     async (fromTimer = false) => {
       if (!hostId || (fromTimer && inFlight.current)) return;
@@ -63,6 +76,7 @@ export function ProcessesPage() {
           setSnapshot(data);
           setError(null);
         }
+        void refreshLoad();
       } catch (err) {
         if (seq === requestSeq.current) setError(err instanceof Error ? err.message : String(err));
       } finally {
@@ -72,16 +86,27 @@ export function ProcessesPage() {
         }
       }
     },
-    [hostId],
+    [hostId, refreshLoad],
   );
 
   useEffect(() => {
     setSnapshot(null);
+    setLoad(null);
     setNotice(null);
     setError(null);
     setAutoMs(0);
     void refresh();
-  }, [refresh]);
+    void refreshLoad();
+  }, [refresh, refreshLoad]);
+
+  useEffect(() => {
+    if (!hostId) return;
+    const interval = relayEnabled ? 10_000 : 5_000;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") void refreshLoad();
+    }, interval);
+    return () => window.clearInterval(timer);
+  }, [hostId, relayEnabled, refreshLoad]);
 
   useEffect(() => {
     if (!autoMs) return;
@@ -129,7 +154,7 @@ export function ProcessesPage() {
   );
 
   return (
-    <div className="min-w-0">
+    <div className="flex min-h-[calc(100vh-8rem)] min-w-0 flex-col">
       <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold">Processes</h1>
@@ -146,6 +171,28 @@ export function ProcessesPage() {
           <button className="btn btn-accent" onClick={() => void refresh()} disabled={!selected || loading}>
             {loading ? "Refreshing..." : "Refresh"}
           </button>
+        </div>
+      </div>
+
+      <div className="load-bar panel mb-3 grid gap-2 p-3 text-sm md:grid-cols-3">
+        <div>
+          CPU <span className="mono font-semibold">{load?.cpuPercent ?? "—"}%</span>
+        </div>
+        <div>
+          RAM{" "}
+          <span className="mono font-semibold">
+            {load?.ramUsedGb ?? "—"} / {load?.ramTotalGb ?? "—"} GB
+            {load?.ramPercent != null ? ` (${load.ramPercent}%)` : ""}
+          </span>
+        </div>
+        <div>
+          GPU <span className="mono font-semibold">{load?.gpuPercent ?? "—"}%</span>
+          {load?.gpuTempC != null ? <span className="ml-2 text-[var(--muted)]">{load.gpuTempC}°C</span> : null}
+          {load?.vramUsedMb != null && load?.vramTotalMb != null ? (
+            <span className="ml-2 text-[var(--muted)]">
+              {Math.round(load.vramUsedMb)} / {Math.round(load.vramTotalMb)} MB VRAM
+            </span>
+          ) : null}
         </div>
       </div>
 
@@ -186,7 +233,7 @@ export function ProcessesPage() {
       {error ? <p className="mb-3 text-sm text-[var(--danger)]">{error}</p> : null}
       {notice ? <p className="mb-3 text-sm text-[var(--ok)]">{notice}</p> : null}
 
-      <div className="panel min-w-0 overflow-x-auto">
+      <div className="panel min-h-0 min-w-0 flex-1 overflow-auto">
         <table className="w-full table-fixed text-sm">
           <colgroup>
             <col className="w-[18%]" />
@@ -198,7 +245,7 @@ export function ProcessesPage() {
             <col className="w-[24%]" />
             <col className="w-[15%]" />
           </colgroup>
-          <thead className="border-b border-[var(--line)] text-xs uppercase tracking-[0.08em] text-[var(--muted)]">
+          <thead className="sticky top-0 z-10 border-b border-[var(--line)] bg-[#141820] text-xs uppercase tracking-[0.08em] text-[var(--muted)]">
             <tr>
               {header("name", "Program / Process")}
               {header("pid", "PID", "text-right")}
@@ -274,6 +321,7 @@ export function ProcessesPage() {
             setKillTarget(null);
             setNotice(message);
             void refresh();
+            void refreshLoad();
           }}
         />
       ) : null}

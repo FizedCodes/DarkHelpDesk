@@ -4,6 +4,13 @@ import { api } from "../api";
 import { useHostPicker } from "../components/HostPicker";
 import { ProgressBanner } from "../components/ProgressBanner";
 
+function formatLinkSpeed(mbps: number | null): string {
+  if (mbps === null) return "n/a";
+  if (mbps >= 1000) return `${Number((mbps / 1000).toFixed(2))} Gbps`;
+  if (mbps < 1) return `${Number((mbps * 1000).toFixed(0))} Kbps`;
+  return `${mbps} Mbps`;
+}
+
 interface NetworkResult {
   latencyMs: number | null;
   jitterMs: number | null;
@@ -85,11 +92,17 @@ export function NetworkPage() {
             <div className="panel p-4 text-sm">Jitter: {result.jitterMs ?? "n/a"} ms</div>
             <div className="panel p-4 text-sm">SFTP throughput: {result.sshMbps ?? "n/a"} Mbps</div>
             <div className="panel p-4 text-sm">Internet download: {result.internetMbps ?? "n/a"} Mbps</div>
-            <div className="panel p-4 text-sm">Adapter: {result.adapterType}</div>
-            <div className="panel p-4 text-sm">Link speed: {result.linkRxMbps ?? "n/a"} Mbps</div>
-            <div className="panel p-4 text-sm">Wi-Fi SSID: {result.wifi.ssid ?? "n/a"}</div>
-            <div className="panel p-4 text-sm">Signal: {result.wifi.signalPercent ?? "n/a"}%</div>
-            <div className="panel p-4 text-sm">Band: {result.wifi.band ?? "n/a"}</div>
+            <div className="panel p-4 text-sm">Adapter: {result.adapterType === "Ethernet" ? "Ethernet" : result.adapterType}</div>
+            <div className="panel p-4 text-sm">Link speed: {formatLinkSpeed(result.linkRxMbps)}</div>
+            {result.adapterType === "Wi-Fi" ? (
+              <>
+                <div className="panel p-4 text-sm">Wi-Fi SSID: {result.wifi.ssid ?? "n/a"}</div>
+                <div className="panel p-4 text-sm">Signal: {result.wifi.signalPercent ?? "n/a"}%</div>
+                <div className="panel p-4 text-sm">Band: {result.wifi.band ?? "n/a"}</div>
+              </>
+            ) : (
+              <div className="panel p-4 text-sm">Uplink: {result.adapterType === "Ethernet" ? "Ethernet" : "Not Wi-Fi"}</div>
+            )}
             <div className="panel p-4 text-sm">Gateway: {result.gatewayIp ?? "n/a"}</div>
             <div className="panel p-4 text-sm">Hop gateway: {result.hops.gatewayMs ?? "fail"} ms</div>
             <div className="panel p-4 text-sm">Hop 1.1.1.1: {result.hops.internetMs ?? "fail"} ms</div>

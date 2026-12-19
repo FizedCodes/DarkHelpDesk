@@ -6,6 +6,7 @@ import { ZodError } from "zod";
 import { ACTION_PRESETS, getPreset } from "./actions/presets.js";
 import { startVisibleAction } from "./actions/runner.js";
 import { AuthService } from "./auth.js";
+import type { IncomingMessage } from "node:http";
 import { DashboardStore } from "./dashboard/store.js";
 import { startSilentScan } from "./diagnostics/runner.js";
 import { ProbeService } from "./hosts/probe.js";
@@ -55,7 +56,9 @@ export async function createContext(env: EnvConfig): Promise<AppContext> {
   const ssh = new SshGateway(dashboard, env.probeTimeoutMs);
   const remote: RemoteServices = {
     vnc: new VncSessionManager(ssh, env.vncToolsDir),
-    tunnels: new TunnelManager(ssh, env.bindHost, env.tunnelPortStart, env.tunnelPortEnd, env.tunnelIdleMs),
+    tunnels: new TunnelManager(ssh, env.bindHost, env.tunnelPortStart, env.tunnelPortEnd, env.tunnelIdleMs, (req) =>
+      ctxAuthValid(auth, req),
+    ),
     scans: new SizeScanStore(),
     vncProgress: new VncProgressStore(),
   };
@@ -150,7 +153,23 @@ export function createApp(ctx: AppContext): express.Express {
         socks5Port: ctx.dashboard.get().socks5Port,
         zerotierNetworkId: ctx.dashboard.get().zerotierNetworkId,
         zerotierConfigured: Boolean(ctx.dashboard.get().zerotierApiToken),
+        relayMode: ctx.dashboard.getRelayMode(),
+        relayEnabled: ctx.dashboard.isRelayMode(),
       });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.put("/api/settings/relay-mode", async (req, res, next) => {
+    try {
+      const relayMode = req.body?.relayMode as "auto" | "on" | "off";
+      if (relayMode !== "auto" && relayMode !== "on" && relayMode !== "off") {
+        res.status(400).json({ error: "relayMode must be auto, on, or off" });
+        return;
+      }
+      const prefs = await ctx.dashboard.setRelayMode(relayMode);
+      res.json({ relayMode: prefs.relayMode, relayEnabled: ctx.dashboard.isRelayMode() });
     } catch (err) {
       next(err);
     }
@@ -165,7 +184,7 @@ export function createApp(ctx: AppContext): express.Express {
       }
       const prefs = await ctx.dashboard.setRoute(sshRoute);
       void ctx.probes.probeAll();
-      res.json({ sshRoute: prefs.sshRoute });
+      res.json({ sshRoute: prefs.sshRoute, relayMode: prefs.relayMode, relayEnabled: ctx.dashboard.isRelayMode() });
     } catch (err) {
       next(err);
     }
@@ -313,7 +332,11 @@ export function createApp(ctx: AppContext): express.Express {
   app.post("/api/hosts/:id/screenshot", async (req, res, next) => {
     try {
       const host = await requireHost(ctx, req.params.id);
-      const { job, done } = startScreenshotCapture(host, ctx.jobs, ctx.archives, ctx.liveLog, ctx.ssh);
+      const relay = req.body?.relay === true || req.body?.jpeg === true || (req.body?.relay !== false && ctx.dashboard.isRelayMode());
+      const { job, done } = startScreenshotCapture(host, ctx.jobs, ctx.archives, ctx.liveLog, ctx.ssh, {
+        jpeg: relay,
+        pollMs: relay ? 250 : 400,
+      });
       void done;
       res.status(202).json({ job });
     } catch (err) {
@@ -517,4 +540,18 @@ function openSse(res: Response): void {
 
 function writeSse(res: Response, payload: unknown): void {
   res.write(`data: ${JSON.stringify(payload)}\n\n`);
+}
+
+function ctxAuthValid(auth: AuthService, req: IncomingMessage): boolean {
+  if (!auth.enabled) return true;
+  const header = req.headers.authorization;
+  if (typeof header === "string" && header.toLowerCase().startsWith("bearer ")) {
+    return auth.isValid(header.slice(7).trim());
+  }
+  const cookie = req.headers.cookie ?? "";
+  const match = cookie
+    .split(";")
+    .map((part) => part.trim())
+    .find((part) => part.startsWith("dhd_session="));
+  return auth.isValid(match ? decodeURIComponent(match.slice("dhd_session=".length)) : undefined);
 }

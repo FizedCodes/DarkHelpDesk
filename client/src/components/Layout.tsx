@@ -2,6 +2,7 @@ import { NavLink, Outlet } from "react-router-dom";
 import type { SshRouteMode } from "../types";
 import { useHosts } from "./HostContext";
 import { HostPicker } from "./HostPicker";
+import { useRelay } from "./RelayContext";
 import { RouteSelector } from "./RouteSelector";
 
 const links = [
@@ -29,6 +30,7 @@ export function Layout({
   onRouteChange: (value: SshRouteMode) => void;
 }) {
   const { hosts, selected, setHost } = useHosts();
+  const { relayEnabled, toggleRelay } = useRelay();
 
   return (
     <div className="flex h-screen overflow-hidden">
@@ -70,7 +72,16 @@ export function Layout({
             {selected?.status?.online ? <span className="badge badge-online">Online</span> : selected ? <span className="badge badge-offline">Offline</span> : null}
             {selected?.status?.activeRouteLabel ? <span className="badge">via {selected.status.activeRouteLabel}</span> : null}
           </div>
-          <RouteSelector value={sshRoute} onChange={onRouteChange} />
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              className={`badge ${relayEnabled ? "badge-online" : ""}`}
+              onClick={() => void toggleRelay()}
+              title="Relay / Low-Data Mode"
+            >
+              {relayEnabled ? "Relay / Low-Data ON" : "Relay / Low-Data OFF"}
+            </button>
+            <RouteSelector value={sshRoute} onChange={onRouteChange} />
+          </div>
         </header>
         <main className="min-h-0 min-w-0 flex-1 overflow-auto p-4 md:p-6">
           <Outlet />

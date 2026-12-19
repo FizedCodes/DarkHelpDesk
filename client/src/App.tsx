@@ -4,6 +4,7 @@ import { api } from "./api";
 import { ConfirmProvider } from "./components/ConfirmDialog";
 import { HostProvider } from "./components/HostContext";
 import { Layout } from "./components/Layout";
+import { RelayProvider } from "./components/RelayContext";
 import { ArchivesPage } from "./pages/ArchivesPage";
 import { ConsolePage } from "./pages/ConsolePage";
 import { DesktopPage } from "./pages/DesktopPage";
@@ -59,6 +60,7 @@ export default function App() {
   return (
     <ConfirmProvider>
       <HostProvider>
+        <RelayProvider sshRoute={sshRoute}>
         {popout ? (
           <div className="h-screen overflow-hidden bg-[var(--bg)] p-3">
             <DesktopPage popout />
@@ -91,6 +93,7 @@ export default function App() {
             </Route>
           </Routes>
         )}
+        </RelayProvider>
       </HostProvider>
     </ConfirmProvider>
   );

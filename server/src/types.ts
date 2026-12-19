@@ -31,6 +31,8 @@ export interface FriendHost {
   autoFailover: boolean;
 }
 
+export type RelayModePref = "auto" | "on" | "off";
+
 export interface DashboardPrefs {
   sshRoute: SshRouteMode;
   socks5Enabled: boolean;
@@ -38,6 +40,13 @@ export interface DashboardPrefs {
   socks5Port: number;
   zerotierNetworkId: string;
   zerotierApiToken: string;
+  relayMode: RelayModePref;
+}
+
+export function resolveRelayMode(prefs: Pick<DashboardPrefs, "relayMode" | "sshRoute">): boolean {
+  if (prefs.relayMode === "on") return true;
+  if (prefs.relayMode === "off") return false;
+  return prefs.sshRoute === "grokbot";
 }
 
 export interface HostsFile {
@@ -104,6 +113,8 @@ export interface AppSettings {
   socks5Port: number;
   zerotierNetworkId: string;
   zerotierConfigured: boolean;
+  relayMode: RelayModePref;
+  relayEnabled: boolean;
 }
 
 export interface EnvConfig {

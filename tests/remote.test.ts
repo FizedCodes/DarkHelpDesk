@@ -57,6 +57,8 @@ describe("network verdict logic", () => {
     expect(classifyReadiness({ sshLatencyMs: 40, sshJitterMs: 8, sshMbps: 20 })).toBe("Smooth");
     expect(classifyReadiness({ sshLatencyMs: 120, sshJitterMs: 20, sshMbps: 3 })).toBe("Low-Quality Only");
     expect(classifyReadiness({ sshLatencyMs: 400, sshJitterMs: 80, sshMbps: 0.4 })).toBe("CLI Only");
+    expect(classifyReadiness({ sshLatencyMs: 300, sshJitterMs: 40, sshMbps: 1.8 })).toBe("Relay / Low-Data OK");
+    expect(classifyReadiness({ sshLatencyMs: 700, sshJitterMs: 20, sshMbps: 4 })).toBe("CLI Only");
 
     expect(
       buildNetworkVerdict({
@@ -236,10 +238,27 @@ describe("LAN tunnel manager", () => {
     const tunnel = await manager.open(host, "192.168.1.1", 80);
 
     const dropped = () =>
-      new Promise<void>((resolve) => {
-        const client = net.connect(tunnel.localPort, "127.0.0.1");
-        client.on("error", () => resolve());
-        client.on("close", () => resolve());
+      new Promise<void>((resolve, reject) => {
+        const client = net.connect(tunnel.localPort, "127.0.0.1", () => {
+          client.write("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+        });
+        const timer = setTimeout(() => {
+          client.destroy();
+          reject(new Error("tunnel HTTP proxy did not respond"));
+        }, 3000);
+        client.on("data", () => {
+          clearTimeout(timer);
+          client.end();
+          resolve();
+        });
+        client.on("error", () => {
+          clearTimeout(timer);
+          resolve();
+        });
+        client.on("close", () => {
+          clearTimeout(timer);
+          resolve();
+        });
       });
     await dropped();
     await dropped();

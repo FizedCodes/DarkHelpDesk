@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
 import { RouteSelector } from "../components/RouteSelector";
-import type { AppSettings, SshRouteMode } from "../types";
+import { useRelay } from "../components/RelayContext";
+import type { AppSettings, RelayModePref, SshRouteMode } from "../types";
 
 export function SettingsPage({
   sshRoute,
@@ -10,6 +11,7 @@ export function SettingsPage({
   sshRoute: SshRouteMode;
   onRouteChange: (value: SshRouteMode) => void;
 }) {
+  const { relayMode, relayEnabled, setRelayMode } = useRelay();
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [socksEnabled, setSocksEnabled] = useState(false);
   const [socksHost, setSocksHost] = useState("127.0.0.1");
@@ -88,6 +90,20 @@ export function SettingsPage({
           Auto tries the host primary route first, then fails over. Grok Bot uses SOCKS5 when enabled, then the reverse-forwarded local port. Lab uses the direct ZeroTier or jump endpoint.
         </p>
         <RouteSelector value={sshRoute} onChange={onRouteChange} />
+      </div>
+      <div className="panel mb-4 p-4">
+        <div className="mb-2 text-sm font-medium">Relay / Low-Data Mode</div>
+        <p className="mb-3 text-sm text-[var(--muted)]">
+          Defaults ON when SSH Host is Grok Bot. When ON, screenshots use quality-85 JPEG, Remote Desktop starts at Quality 4, VNC binaries stay cached in %TEMP%, and the Processes load bar polls every 10s.
+        </p>
+        <div className="flex flex-wrap items-center gap-2">
+          {(["auto", "on", "off"] as RelayModePref[]).map((mode) => (
+            <button key={mode} className={`btn ${relayMode === mode ? "btn-accent" : ""}`} onClick={() => void setRelayMode(mode)}>
+              {mode === "auto" ? "Auto" : mode === "on" ? "On" : "Off"}
+            </button>
+          ))}
+          <span className={`badge ${relayEnabled ? "badge-online" : ""}`}>{relayEnabled ? "Currently ON" : "Currently OFF"}</span>
+        </div>
       </div>
       <div className="panel mb-4 p-4">
         <div className="mb-2 text-sm font-medium">Grok Bot SOCKS5 bridge</div>

@@ -2,6 +2,93 @@ import { normalizeProcessName, PROTECTED_PROCESS_NAMES } from "./guard.js";
 
 export const PROCESS_JSON_MARKER = "DHD_PROCESSES=";
 export const KILL_MARKER = "DHD_KILL=";
+export const LOAD_JSON_MARKER = "DHD_LOAD=";
+
+/** Lightweight CPU / RAM / GPU sample for the sticky Processes load bar. */
+export const LOAD_QUERY_SCRIPT = `
+$ErrorActionPreference = 'SilentlyContinue'
+$ProgressPreference = 'SilentlyContinue'
+$cpu = $null
+try {
+  $cpu = [math]::Round((Get-CimInstance -ClassName Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average, 1)
+} catch {}
+$os = Get-CimInstance -ClassName Win32_OperatingSystem
+$totalKb = [double]$os.TotalVisibleMemorySize
+$freeKb = [double]$os.FreePhysicalMemory
+$ramTotalGb = [math]::Round($totalKb / 1MB, 2)
+$ramUsedGb = [math]::Round(($totalKb - $freeKb) / 1MB, 2)
+$ramPercent = if ($totalKb -gt 0) { [math]::Round((($totalKb - $freeKb) / $totalKb) * 100, 1) } else { $null }
+$gpu = $null
+$gpuTemp = $null
+$vramUsedMb = $null
+$vramTotalMb = $null
+try {
+  $samples = (Get-Counter -Counter '\\GPU Engine(*)\\Utilization Percentage' -SampleInterval 1 -MaxSamples 1 -ErrorAction Stop).CounterSamples
+  if ($samples) {
+    $gpu = [math]::Round((($samples | Measure-Object -Property CookedValue -Maximum).Maximum), 1)
+  }
+} catch {}
+try {
+  $nvsmi = & nvidia-smi --query-gpu=utilization.gpu,temperature.gpu,memory.used,memory.total --format=csv,noheader,nounits 2>$null
+  if ($nvsmi) {
+    $parts = ($nvsmi | Select-Object -First 1).ToString().Split(',') | ForEach-Object { $_.Trim() }
+    if ($parts.Count -ge 4) {
+      if ($null -eq $gpu) { $gpu = [double]$parts[0] }
+      $gpuTemp = [double]$parts[1]
+      $vramUsedMb = [double]$parts[2]
+      $vramTotalMb = [double]$parts[3]
+    }
+  }
+} catch {}
+$payload = [pscustomobject]@{
+  cpuPercent = $cpu
+  ramUsedGb = $ramUsedGb
+  ramTotalGb = $ramTotalGb
+  ramPercent = $ramPercent
+  gpuPercent = $gpu
+  gpuTempC = $gpuTemp
+  vramUsedMb = $vramUsedMb
+  vramTotalMb = $vramTotalMb
+  sampledAt = (Get-Date).ToString('o')
+}
+Write-Output ('${LOAD_JSON_MARKER}' + ($payload | ConvertTo-Json -Compress))
+`.trim();
+
+export interface SystemLoad {
+  cpuPercent: number | null;
+  ramUsedGb: number | null;
+  ramTotalGb: number | null;
+  ramPercent: number | null;
+  gpuPercent: number | null;
+  gpuTempC: number | null;
+  vramUsedMb: number | null;
+  vramTotalMb: number | null;
+  sampledAt: string;
+}
+
+export function parseLoadOutput(stdout: string): SystemLoad {
+  const line = stdout
+    .split(/\r?\n/)
+    .map((item) => item.trim())
+    .find((item) => item.startsWith(LOAD_JSON_MARKER));
+  if (!line) throw new Error("System load query returned no data");
+  const parsed = JSON.parse(line.slice(LOAD_JSON_MARKER.length)) as Partial<SystemLoad>;
+  return {
+    cpuPercent: numberOrNull(parsed.cpuPercent),
+    ramUsedGb: numberOrNull(parsed.ramUsedGb),
+    ramTotalGb: numberOrNull(parsed.ramTotalGb),
+    ramPercent: numberOrNull(parsed.ramPercent),
+    gpuPercent: numberOrNull(parsed.gpuPercent),
+    gpuTempC: numberOrNull(parsed.gpuTempC),
+    vramUsedMb: numberOrNull(parsed.vramUsedMb),
+    vramTotalMb: numberOrNull(parsed.vramTotalMb),
+    sampledAt: typeof parsed.sampledAt === "string" ? parsed.sampledAt : new Date().toISOString(),
+  };
+}
+
+function numberOrNull(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
 
 /**
  * Read-only snapshot run directly in the SSH session (never on the friend's

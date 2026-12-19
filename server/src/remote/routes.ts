@@ -48,7 +48,7 @@ export function registerRemoteRoutes(app: Express, ctx: AppContext, remote: Remo
       const progress = remote.vncProgress.create(host.id);
       res.status(202).json({ progress });
       void remote.vnc
-        .start(host, (stage) => remote.vncProgress.stage(progress.id, stage))
+        .start(host, (stage, extra) => remote.vncProgress.stage(progress.id, stage, extra?.label))
         .then((session) => {
           remote.vncProgress.stage(progress.id, "tunnel");
           remote.vncProgress.succeed(progress.id, {
@@ -97,6 +97,16 @@ export function registerRemoteRoutes(app: Express, ctx: AppContext, remote: Remo
       }
     });
     req.on("close", unsubscribe);
+  });
+
+  app.post("/api/hosts/:id/vnc/cache/clear", async (req, res, next) => {
+    try {
+      const host = await requireHost(ctx, String(req.params.id));
+      await remote.vnc.clearCache(host);
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
   });
 
   app.post("/api/hosts/:id/vnc/stop", async (req, res, next) => {

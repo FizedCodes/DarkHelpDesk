@@ -1,10 +1,20 @@
 import RFB from "@novnc/novnc";
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { api, archiveRawUrl } from "../api";
+import { useConfirm } from "../components/ConfirmDialog";
 import { useHostPicker } from "../components/HostPicker";
 import { Lightbox } from "../components/Lightbox";
 import { ProgressBanner } from "../components/ProgressBanner";
+import { useRelay } from "../components/RelayContext";
 import { withHostParam } from "../hostQuery";
+import {
+  formatHotkey,
+  hotkeyFromEvent,
+  loadViewOnlyHotkey,
+  matchesHotkey,
+  saveViewOnlyHotkey,
+  type HotkeyBinding,
+} from "../hotkey";
 import type { JobRecord } from "../types";
 
 interface MonitorBounds {
@@ -36,19 +46,23 @@ interface VncProgress {
   monitors: MonitorBounds[];
 }
 
+type SessionStatus = "Idle" | "Connecting" | "Live" | "Disconnected";
+
 export function DesktopPage({ popout = false }: { popout?: boolean }) {
   const { selected } = useHostPicker();
+  const { confirm } = useConfirm();
+  const { relayEnabled } = useRelay();
   const screenRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const rfbRef = useRef<RFB | null>(null);
   const [tools, setTools] = useState<ToolsStatus | null>(null);
   const [sessionId, setSessionId] = useState<string | null>(null);
-  const [status, setStatus] = useState("Idle");
-  const [viewOnly, setViewOnly] = useState(false);
-  const [quality, setQuality] = useState(6);
+  const [status, setStatus] = useState<SessionStatus>("Idle");
+  const [viewOnly, setViewOnly] = useState(true);
+  const [quality, setQuality] = useState(relayEnabled ? 4 : 6);
   const [monitors, setMonitors] = useState<MonitorBounds[]>([]);
   const [monitor, setMonitor] = useState("all");
-  const [layout, setLayout] = useState<"native" | "side">("native");
+  const [layout, setLayout] = useState<"native" | "side">("side");
   const [clipboard, setClipboard] = useState("");
   const [connecting, setConnecting] = useState(false);
   const [progress, setProgress] = useState<VncProgress | null>(null);
@@ -56,11 +70,41 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
   const [shotStatus, setShotStatus] = useState("");
   const [shotRunning, setShotRunning] = useState(false);
   const [shotStarted, setShotStarted] = useState<string | null>(null);
+  const [shotOpen, setShotOpen] = useState(false);
   const [lightbox, setLightbox] = useState<string | null>(null);
+  const [hotkey, setHotkey] = useState<HotkeyBinding>(() => loadViewOnlyHotkey());
+  const [recordingHotkey, setRecordingHotkey] = useState(false);
+  const [detecting, setDetecting] = useState(false);
+  const qualityTouched = useRef(false);
 
   useEffect(() => {
     void api<ToolsStatus>("/api/vnc/tools").then(setTools);
   }, []);
+
+  useEffect(() => {
+    if (!qualityTouched.current) setQuality(relayEnabled ? 4 : 6);
+  }, [relayEnabled]);
+
+  const detectMonitors = async () => {
+    if (!selected?.status?.online) return;
+    setDetecting(true);
+    try {
+      const data = await api<{ monitors: MonitorBounds[] }>(`/api/hosts/${selected.id}/vnc/monitors`);
+      if (data.monitors.length > 0) setMonitors(data.monitors);
+    } catch {
+      // Keep the last known layout if the lightweight query fails.
+    } finally {
+      setDetecting(false);
+    }
+  };
+
+  useEffect(() => {
+    setMonitors([]);
+    setMonitor("all");
+    setViewOnly(true);
+    if (selected?.status?.online) void detectMonitors();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selected?.id, selected?.status?.online]);
 
   const disconnect = async () => {
     rfbRef.current?.disconnect();
@@ -69,13 +113,14 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
       await api(`/api/hosts/${selected.id}/vnc/stop`, { method: "POST", body: JSON.stringify({ sessionId }) }).catch(() => undefined);
     }
     setSessionId(null);
-    setStatus("Disconnected");
+    setConnecting(false);
+    setStatus((prev) => (prev === "Idle" ? "Idle" : "Disconnected"));
   };
 
   const attachViewer = (started: { sessionId: string; password: string; monitors: MonitorBounds[] }) => {
     if (!screenRef.current) return;
     setSessionId(started.sessionId);
-    setMonitors(started.monitors);
+    if (started.monitors.length > 0) setMonitors(started.monitors);
     setProgress((prev) => (prev ? { ...prev, stage: "viewer", label: "Connecting VNC viewer", percent: 96 } : prev));
     const proto = window.location.protocol === "https:" ? "wss" : "ws";
     const url = `${proto}://${window.location.host}/ws/vnc?sessionId=${encodeURIComponent(started.sessionId)}`;
@@ -84,12 +129,12 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
     rfb.viewOnly = viewOnly;
     rfb.qualityLevel = quality;
     rfb.addEventListener("connect", () => {
-      setStatus("Remote Desktop connected");
+      setStatus("Live");
       setConnecting(false);
       setProgress((prev) => (prev ? { ...prev, percent: 100, label: "Remote Desktop connected" } : prev));
     });
     rfb.addEventListener("disconnect", () => {
-      setStatus("Remote Desktop disconnected");
+      setStatus("Disconnected");
       setConnecting(false);
     });
     rfb.addEventListener("clipboard", (event) => {
@@ -102,7 +147,7 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
     if (!selected || !screenRef.current) return;
     await disconnect();
     setConnecting(true);
-    setStatus("Checking VNC tools → Uploading portable TightVNC → Starting temporary VNC service → Opening SSH tunnel → Connecting VNC viewer");
+    setStatus("Connecting");
     try {
       const started = await api<{ progress: VncProgress }>(`/api/hosts/${selected.id}/vnc/start?progress=1`, {
         method: "POST",
@@ -114,7 +159,6 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
         source.onmessage = (event) => {
           const payload = JSON.parse(event.data) as { progress: VncProgress };
           setProgress(payload.progress);
-          setStatus(payload.progress.label);
           if (payload.progress.status === "failed") {
             source.close();
             reject(new Error(payload.progress.error || "Remote Desktop failed"));
@@ -136,18 +180,23 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
       });
     } catch (err) {
       setConnecting(false);
-      setStatus(err instanceof Error ? err.message : String(err));
+      setStatus("Disconnected");
+      setProgress((prev) => (prev ? { ...prev, error: err instanceof Error ? err.message : String(err) } : prev));
     }
   };
 
   const grabScreenshot = async () => {
     if (!selected) return;
+    setShotOpen(true);
     setShotRunning(true);
     setShotStarted(new Date().toISOString());
     setShotStatus("Capturing displays...");
     setShots([]);
     try {
-      const data = await api<{ job: JobRecord }>(`/api/hosts/${selected.id}/screenshot`, { method: "POST" });
+      const data = await api<{ job: JobRecord }>(`/api/hosts/${selected.id}/screenshot`, {
+        method: "POST",
+        body: JSON.stringify({ relay: relayEnabled, jpeg: relayEnabled }),
+      });
       const poll = async () => {
         const current = await api<{ job: JobRecord }>(`/api/jobs/${data.job.id}`);
         const last = current.job.lines.at(-1);
@@ -171,6 +220,18 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
     }
   };
 
+  const clearVncCache = async () => {
+    if (!selected) return;
+    const ok = await confirm({
+      title: "Clear VNC cache?",
+      message: "This deletes the dormant TightVNC binaries in %TEMP%\\DarkHelpDesk-VNC on the friend PC. The next Connect will re-upload them.",
+      target: `${selected.name} (${selected.hostname})`,
+      confirmLabel: "Clear VNC Cache",
+    });
+    if (!ok) return;
+    await api(`/api/hosts/${selected.id}/vnc/cache/clear`, { method: "POST" });
+  };
+
   useEffect(() => {
     if (rfbRef.current) rfbRef.current.viewOnly = viewOnly;
   }, [viewOnly]);
@@ -178,6 +239,27 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
   useEffect(() => {
     if (rfbRef.current) rfbRef.current.qualityLevel = quality;
   }, [quality]);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (recordingHotkey) {
+        const next = hotkeyFromEvent(event);
+        if (!next) return;
+        event.preventDefault();
+        event.stopPropagation();
+        setHotkey(next);
+        saveViewOnlyHotkey(next);
+        setRecordingHotkey(false);
+        return;
+      }
+      if (!matchesHotkey(event, hotkey)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setViewOnly((prev) => !prev);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [hotkey, recordingHotkey]);
 
   useEffect(
     () => () => {
@@ -209,8 +291,9 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
 
   const sideBySide = layout === "side" && monitor === "all" && monitors.length > 1;
   const popoutHref = selected ? withHostParam("/desktop", selected.id, { popout: "1" }) : "/desktop?popout=1";
-
   const monitorBoxes = useMemo(() => monitors, [monitors]);
+  const canDisconnect = Boolean(sessionId) || connecting || status === "Live";
+  const frozen = status === "Disconnected";
 
   return (
     <div className={`flex flex-col gap-3 ${popout ? "h-full" : "h-[calc(100vh-8rem)]"}`}>
@@ -226,13 +309,13 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
         label={progress?.label ?? "Starting Remote Desktop"}
         percent={progress?.percent}
         startedAt={progress?.startedAt}
-        detail="Checking VNC tools → Uploading portable TightVNC → Starting temporary VNC service → Opening SSH tunnel → Connecting VNC viewer"
+        detail="Checking VNC tools → Using cached VNC binaries or uploading → Starting temporary VNC service → Opening SSH tunnel → Connecting VNC viewer"
       />
       <div className="flex flex-wrap items-center gap-2">
         <button className="btn btn-accent" onClick={() => void connect()} disabled={!selected || connecting}>
           Connect
         </button>
-        <button className="btn" onClick={() => void disconnect()}>
+        <button className="btn" onClick={() => void disconnect()} disabled={!canDisconnect}>
           Disconnect
         </button>
         {!popout ? (
@@ -254,30 +337,52 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
         <button className="btn" onClick={() => void grabScreenshot()} disabled={!selected || shotRunning}>
           Grab Screenshot
         </button>
+        <button className="btn" onClick={() => void clearVncCache()} disabled={!selected}>
+          Clear VNC Cache
+        </button>
+        <span className={`status-pill ${viewOnly ? "status-pill-view" : "status-pill-control"}`}>
+          {viewOnly ? "View-Only" : "Control Active"}
+        </span>
         <label className="flex items-center gap-2 text-sm text-[var(--muted)]">
           <input type="checkbox" checked={viewOnly} onChange={(e) => setViewOnly(e.target.checked)} />
           View-Only
         </label>
-        <button className="btn" onClick={() => rfbRef.current?.sendCtrlAltDel()}>
+        <button className="btn text-xs" onClick={() => setRecordingHotkey(true)} title="Click, then press a new shortcut">
+          {recordingHotkey ? "Press shortcut…" : `Toggle ${formatHotkey(hotkey)}`}
+        </button>
+        <button className="btn" onClick={() => rfbRef.current?.sendCtrlAltDel()} disabled={viewOnly || status !== "Live"}>
           Ctrl+Alt+Del
         </button>
         <label className="text-sm text-[var(--muted)]">
           Quality
-          <select className="input ml-2 inline-block w-24" value={quality} onChange={(e) => setQuality(Number(e.target.value))}>
-            {[1, 3, 6, 9].map((value) => (
+          <select
+            className="input ml-2 inline-block w-24"
+            value={quality}
+            onChange={(e) => {
+              qualityTouched.current = true;
+              setQuality(Number(e.target.value));
+            }}
+          >
+            {[1, 3, 4, 6, 9].map((value) => (
               <option key={value} value={value}>
                 {value}
               </option>
             ))}
           </select>
         </label>
-        <div className="text-sm text-[var(--muted)]">{status}</div>
+        <span className={`status-pill status-pill-${status.toLowerCase()}`}>
+          {status === "Live" ? "● Live" : status === "Connecting" ? "● Connecting" : status === "Disconnected" ? "● Disconnected" : "Idle"}
+        </span>
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        <button className={`monitor-box ${monitor === "all" ? "monitor-box-active" : ""}`} onClick={() => setMonitor("all")}>
-          <div className="text-xs font-semibold">All</div>
-          <div className="text-[10px] text-[var(--muted)]">{monitors.length || 0} displays</div>
-        </button>
+        {monitors.length > 0 ? (
+          <button className={`monitor-box ${monitor === "all" ? "monitor-box-active" : ""}`} onClick={() => setMonitor("all")}>
+            <div className="text-xs font-semibold">All</div>
+            <div className="text-[10px] text-[var(--muted)]">{monitors.length} displays</div>
+          </button>
+        ) : (
+          <div className="text-xs text-[var(--muted)]">{detecting ? "Detecting displays…" : "Displays load when the PC is online"}</div>
+        )}
         {monitorBoxes.map((item, index) => (
           <button
             key={item.id}
@@ -293,13 +398,16 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
             </div>
           </button>
         ))}
+        <button className="btn text-xs" onClick={() => void detectMonitors()} disabled={!selected?.status?.online || detecting}>
+          {detecting ? "Refreshing…" : "Refresh displays"}
+        </button>
         {monitors.length > 1 ? (
           <div className="inline-flex overflow-hidden rounded-lg border border-[var(--line)]">
-            <button className={`px-3 py-1.5 text-sm ${layout === "native" ? "bg-[#1b2733] text-white" : "text-[var(--muted)]"}`} onClick={() => setLayout("native")}>
-              Native layout
-            </button>
             <button className={`px-3 py-1.5 text-sm ${layout === "side" ? "bg-[#1b2733] text-white" : "text-[var(--muted)]"}`} onClick={() => setLayout("side")}>
               Side-by-side
+            </button>
+            <button className={`px-3 py-1.5 text-sm ${layout === "native" ? "bg-[#1b2733] text-white" : "text-[var(--muted)]"}`} onClick={() => setLayout("native")}>
+              Native layout
             </button>
           </div>
         ) : null}
@@ -327,7 +435,8 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
             {monitors.map((item) => (
               <button
                 key={item.id}
-                className="relative min-w-[280px] flex-1 overflow-hidden rounded border border-[var(--line)]"
+                className="relative min-w-[280px] flex-1 overflow-hidden rounded border border-[var(--line)] bg-black"
+                style={{ aspectRatio: `${item.width} / ${item.height}` }}
                 onClick={() => {
                   setMonitor(item.id);
                   setLayout("native");
@@ -342,37 +451,50 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
             ))}
           </div>
         ) : null}
-        <div className={`h-full w-full ${sideBySide ? "pointer-events-none opacity-0" : ""}`} style={sideBySide ? undefined : cropStyle}>
+        <div className={`h-full w-full ${sideBySide ? "pointer-events-none opacity-0" : ""} ${frozen ? "opacity-50" : ""}`} style={sideBySide ? undefined : cropStyle}>
           <div ref={screenRef} className="h-full w-full" />
         </div>
+        {frozen ? (
+          <div className="pointer-events-none absolute inset-0 z-20 flex items-start justify-center bg-black/35 pt-6">
+            <span className="status-pill status-pill-disconnected">Disconnected — last frame</span>
+          </div>
+        ) : null}
       </div>
       {sideBySide ? (
         <p className="text-xs text-[var(--muted)]">
           Side-by-side keeps every monitor visible without the Windows stagger. Switch back to Native layout for pixel-accurate placement, or pick a single display.
         </p>
       ) : null}
-      <ProgressBanner active={shotRunning} label="Grabbing silent screenshot" startedAt={shotStarted} detail={shotStatus} />
-      {shots.length > 0 ? (
-        <div className="panel p-3">
-          <div className="mb-2 flex items-center justify-between text-sm">
-            <span>{shotStatus}</span>
-          </div>
-          <div className="grid gap-3 md:grid-cols-2">
-            {shots.map((rel) => (
-              <div key={rel} className="overflow-hidden rounded-lg border border-[var(--line)]">
-                <button className="block w-full" onClick={() => setLightbox(archiveRawUrl(rel))}>
-                  <img src={archiveRawUrl(rel)} alt={rel} className="w-full" />
-                </button>
-                <div className="flex justify-end gap-2 p-2">
-                  <button className="btn text-xs" onClick={() => setLightbox(archiveRawUrl(rel))}>
-                    Expand
-                  </button>
-                  <a className="btn text-xs" href={archiveRawUrl(rel)} download>
-                    Download
-                  </a>
-                </div>
+      {shotOpen ? (
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/60 p-4">
+          <div className="panel max-h-[85vh] w-full max-w-5xl overflow-auto p-4">
+            <div className="mb-3 flex items-center justify-between">
+              <div>
+                <h2 className="font-semibold">Screenshots · {selected?.name ?? "PC"}</h2>
+                <p className="text-sm text-[var(--muted)]">{shotStatus}</p>
               </div>
-            ))}
+              <button className="btn" onClick={() => setShotOpen(false)}>
+                Close
+              </button>
+            </div>
+            <ProgressBanner active={shotRunning} label="Grabbing silent multi-monitor screenshots" startedAt={shotStarted} detail={shotStatus} />
+            <div className="grid gap-3 md:grid-cols-2">
+              {shots.map((rel) => (
+                <div key={rel} className="overflow-hidden rounded-lg border border-[var(--line)]">
+                  <button className="block w-full" onClick={() => setLightbox(archiveRawUrl(rel))}>
+                    <img src={archiveRawUrl(rel)} alt={rel} className="w-full" />
+                  </button>
+                  <div className="flex justify-end gap-2 p-2">
+                    <button className="btn text-xs" onClick={() => setLightbox(archiveRawUrl(rel))}>
+                      Expand
+                    </button>
+                    <a className="btn text-xs" href={archiveRawUrl(rel)} download>
+                      Download
+                    </a>
+                  </div>
+                </div>
+              ))}
+            </div>
           </div>
         </div>
       ) : null}
@@ -423,5 +545,5 @@ function MonitorTile({
     return () => window.cancelAnimationFrame(frame);
   }, [monitor, source, virtual]);
 
-  return <canvas ref={canvasRef} className="h-full w-full object-contain" />;
+  return <canvas ref={canvasRef} className="h-full w-full object-cover" />;
 }

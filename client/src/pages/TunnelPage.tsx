@@ -11,10 +11,15 @@ interface TunnelRecord {
   targetPort: number;
   url: string;
   proxyPath: string;
+  previewUrl?: string;
   httpPreview: boolean;
   localHost: string;
   localPort: number;
   status: string;
+}
+
+function tunnelRootUrl(tunnel: TunnelRecord): string {
+  return `http://${window.location.hostname}:${tunnel.localPort}/`;
 }
 
 export function TunnelPage() {
@@ -84,7 +89,7 @@ export function TunnelPage() {
 
   const preview = tunnels.find((tunnel) => tunnel.id === previewId) ?? tunnels[0];
   const reachableHost = window.location.hostname;
-  const proxyUrl = preview ? `${window.location.origin}${preview.proxyPath}` : "";
+  const proxyUrl = preview ? (preview.httpPreview ? tunnelRootUrl(preview) : `${window.location.origin}${preview.proxyPath}`) : "";
   const tcpAddress = preview ? `${reachableHost}:${preview.localPort}` : "";
 
   const previewable = useMemo(() => Boolean(preview), [preview]);
@@ -127,18 +132,27 @@ export function TunnelPage() {
                 {tunnel.hostName} → {tunnel.targetIp}:{tunnel.targetPort}
               </div>
               <div className="text-sm text-[var(--muted)]">
-                Dashboard proxy: <span className="mono text-[var(--accent)]">{tunnel.proxyPath}</span>
+                {tunnel.httpPreview ? (
+                  <>
+                    Root preview: <span className="mono text-[var(--accent)]">{tunnelRootUrl(tunnel)}</span>
+                  </>
+                ) : (
+                  <>
+                    Dashboard proxy: <span className="mono text-[var(--accent)]">{tunnel.proxyPath}</span>
+                  </>
+                )}
               </div>
               <div className="text-xs text-[var(--muted)]">
-                Raw TCP on this dashboard host: {reachableHost}:{tunnel.localPort}
-                {tunnel.localHost === "127.0.0.1" ? " · bound to localhost unless BIND_HOST is a Tailscale IP" : ""}
+                {tunnel.httpPreview
+                  ? `HTTP reverse proxy on ${reachableHost}:${tunnel.localPort} · bound on 0.0.0.0 while the tunnel is open`
+                  : `Raw TCP on this dashboard host: ${reachableHost}:${tunnel.localPort}${tunnel.localHost === "127.0.0.1" ? " · bound to localhost unless BIND_HOST is a Tailscale IP" : ""}`}
               </div>
             </div>
             <div className="flex flex-wrap gap-2">
               <button className="btn" onClick={() => setPreviewId(tunnel.id)}>
                 Preview
               </button>
-              <a className="btn" href={tunnel.proxyPath} target="_blank" rel="noreferrer">
+              <a className="btn" href={tunnel.httpPreview ? tunnelRootUrl(tunnel) : tunnel.proxyPath} target="_blank" rel="noreferrer">
                 Open in new tab
               </a>
               <button className="btn btn-danger" onClick={() => void closeTunnel(tunnel)}>
@@ -172,7 +186,7 @@ export function TunnelPage() {
             </div>
           </div>
           {preview.httpPreview || preview.targetPort === 80 || preview.targetPort === 443 ? (
-            <iframe title="LAN tunnel preview" src={preview.proxyPath} className="w-full rounded-lg border border-[var(--line)] bg-white" style={{ height: previewHeight }} />
+            <iframe title="LAN tunnel preview" src={tunnelRootUrl(preview)} className="w-full rounded-lg border border-[var(--line)] bg-white" style={{ height: previewHeight }} />
           ) : (
             <div className="rounded-lg border border-[var(--line)] p-4 text-sm text-[var(--muted)]">
               This port is treated as raw TCP. From a device that can reach DarkHelpDesk, connect to{" "}

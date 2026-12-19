@@ -8,6 +8,7 @@ import { useHosts } from "../components/HostContext";
 import { Lightbox } from "../components/Lightbox";
 import { LogView } from "../components/LogView";
 import { ProgressBanner } from "../components/ProgressBanner";
+import { useRelay } from "../components/RelayContext";
 import { withHostParam } from "../hostQuery";
 import { hostToInput, type FriendHost, type HostInput, type HostRouteOverride, type JobRecord, type ZeroTierMember } from "../types";
 
@@ -19,6 +20,7 @@ function formatSeen(value: string | null | undefined): string {
 export function FleetPage() {
   const { hosts, selected, setHost, reloadHosts } = useHosts();
   const { confirm } = useConfirm();
+  const { relayEnabled } = useRelay();
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState<FriendHost | "new" | null>(null);
   const [actionHost, setActionHost] = useState<FriendHost | null>(null);
@@ -113,7 +115,10 @@ export function FleetPage() {
     setShotStarted(new Date().toISOString());
     setShotStatus("Capturing displays...");
     try {
-      const data = await api<{ job: JobRecord }>(`/api/hosts/${host.id}/screenshot`, { method: "POST" });
+      const data = await api<{ job: JobRecord }>(`/api/hosts/${host.id}/screenshot`, {
+        method: "POST",
+        body: JSON.stringify({ relay: relayEnabled, jpeg: relayEnabled }),
+      });
       const poll = async () => {
         const current = await api<{ job: JobRecord }>(`/api/jobs/${data.job.id}`);
         const last = current.job.lines.at(-1);

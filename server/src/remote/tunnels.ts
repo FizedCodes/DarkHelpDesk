@@ -1,8 +1,10 @@
 import crypto from "node:crypto";
 import net from "node:net";
+import type { IncomingMessage } from "node:http";
 import type { Client } from "ssh2";
 import type { FriendHost } from "../types.js";
 import { openForward, SshGateway, SshError } from "../ssh/client.js";
+import { createTunnelHttpServer, isHttpTunnelPort } from "./proxy.js";
 
 export interface TunnelRecord {
   id: string;
@@ -14,6 +16,7 @@ export interface TunnelRecord {
   localPort: number;
   url: string;
   proxyPath: string;
+  previewUrl: string;
   httpPreview: boolean;
   createdAt: string;
   lastActivityAt: string;
@@ -56,6 +59,7 @@ export class TunnelManager {
     private readonly portStart: number,
     private readonly portEnd: number,
     private readonly idleMs: number,
+    private readonly authorize?: (req: IncomingMessage) => boolean,
   ) {}
 
   list(): TunnelRecord[] {
@@ -80,45 +84,48 @@ export class TunnelManager {
     const target = validateTunnelTarget(targetIp, targetPort);
     const resolved = await this.ssh.connect(host);
     const id = crypto.randomUUID();
-    const server = net.createServer((socket) => {
-      const live = this.tunnels.get(id);
-      if (!live) {
-        socket.destroy();
-        return;
-      }
-      this.touch(live);
-      socket.on("error", () => socket.destroy());
-      openForward(resolved.conn, target.targetIp, target.targetPort).then(
-        (stream) => {
-          if (socket.destroyed) {
-            stream.close();
+    const httpPreview = isHttpTunnelPort(target.targetPort);
+    const server = httpPreview
+      ? createTunnelHttpServer(this, id, this.authorize)
+      : net.createServer((socket) => {
+          const live = this.tunnels.get(id);
+          if (!live) {
+            socket.destroy();
             return;
           }
-          socket.pipe(stream);
-          stream.pipe(socket);
-          const closeStream = () => {
-            if (typeof stream.close === "function") stream.close();
-            else stream.destroy();
-          };
-          const close = () => {
-            socket.destroy();
-            closeStream();
-          };
-          socket.on("error", close);
-          stream.on("error", close);
-          socket.on("close", closeStream);
-          stream.on("close", () => socket.destroy());
-        },
-        (err: unknown) => {
-          console.warn(`[tunnel] ${target.targetIp}:${target.targetPort} via ${host.name}: ${err instanceof Error ? err.message : String(err)}`);
-          socket.destroy();
-        },
-      );
-    });
+          this.touch(live);
+          socket.on("error", () => socket.destroy());
+          openForward(resolved.conn, target.targetIp, target.targetPort).then(
+            (stream) => {
+              if (socket.destroyed) {
+                stream.close();
+                return;
+              }
+              socket.pipe(stream);
+              stream.pipe(socket);
+              const closeStream = () => {
+                if (typeof stream.close === "function") stream.close();
+                else stream.destroy();
+              };
+              const close = () => {
+                socket.destroy();
+                closeStream();
+              };
+              socket.on("error", close);
+              stream.on("error", close);
+              socket.on("close", closeStream);
+              stream.on("close", () => socket.destroy());
+            },
+            (err: unknown) => {
+              console.warn(`[tunnel] ${target.targetIp}:${target.targetPort} via ${host.name}: ${err instanceof Error ? err.message : String(err)}`);
+              socket.destroy();
+            },
+          );
+        });
 
     let localPort: number;
     try {
-      localPort = await this.listenOnFreePort(server);
+      localPort = await this.listenOnFreePort(server, httpPreview);
     } catch (err) {
       resolved.conn.end();
       throw err;
@@ -127,8 +134,8 @@ export class TunnelManager {
     resolved.conn.on("close", () => void this.close(id));
 
     const now = new Date().toISOString();
-    const displayHost = this.bindHost === "0.0.0.0" ? "127.0.0.1" : this.bindHost;
-    const scheme = target.targetPort === 443 ? "https" : "http";
+    const displayHost = httpPreview ? "0.0.0.0" : this.bindHost === "0.0.0.0" ? "127.0.0.1" : this.bindHost;
+    const scheme = "http";
     const live: LiveTunnel = {
       id,
       hostId: host.id,
@@ -137,9 +144,10 @@ export class TunnelManager {
       targetPort: target.targetPort,
       localHost: displayHost,
       localPort,
-      url: `${scheme}://${displayHost}:${localPort}`,
+      url: `${scheme}://${displayHost === "0.0.0.0" ? "127.0.0.1" : displayHost}:${localPort}/`,
       proxyPath: `/api/tunnels/${id}/proxy/`,
-      httpPreview: target.targetPort === 80 || target.targetPort === 443 || target.targetPort === 8080 || target.targetPort === 8443,
+      previewUrl: `${scheme}://127.0.0.1:${localPort}/`,
+      httpPreview,
       createdAt: now,
       lastActivityAt: now,
       status: "active",
@@ -160,7 +168,11 @@ export class TunnelManager {
     // End SSH first: open channels close, which destroys their sockets and
     // lets server.close() finish instead of waiting on live connections.
     tunnel.conn.end();
-    await new Promise<void>((resolve) => tunnel.server.close(() => resolve()));
+    await new Promise<void>((resolve) => {
+      tunnel.server.close(() => resolve());
+      const closer = tunnel.server as net.Server & { closeAllConnections?: () => void };
+      closer.closeAllConnections?.();
+    });
     tunnel.status = "closed";
   }
 
@@ -177,15 +189,16 @@ export class TunnelManager {
     tunnel.idleTimer.unref?.();
   }
 
-  private listenHost(): string {
+  private listenHost(httpPreview = false): string {
+    if (httpPreview) return "0.0.0.0";
     return this.bindHost === "0.0.0.0" ? "0.0.0.0" : this.bindHost;
   }
 
-  private async listenOnFreePort(server: net.Server): Promise<number> {
+  private async listenOnFreePort(server: net.Server, httpPreview = false): Promise<number> {
     const used = new Set([...this.tunnels.values()].map((tunnel) => tunnel.localPort));
     for (let port = this.portStart; port <= this.portEnd; port += 1) {
       if (used.has(port)) continue;
-      const bound = await listenOnce(server, port, this.listenHost());
+      const bound = await listenOnce(server, port, this.listenHost(httpPreview));
       if (bound) return port;
     }
     throw new SshError(`No free tunnel port in ${this.portStart}-${this.portEnd}`);
@@ -203,6 +216,7 @@ function publicTunnel(tunnel: LiveTunnel | TunnelRecord): TunnelRecord {
     localPort: tunnel.localPort,
     url: tunnel.url,
     proxyPath: tunnel.proxyPath,
+    previewUrl: tunnel.previewUrl,
     httpPreview: tunnel.httpPreview,
     createdAt: tunnel.createdAt,
     lastActivityAt: tunnel.lastActivityAt,

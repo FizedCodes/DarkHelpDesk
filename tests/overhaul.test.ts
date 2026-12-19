@@ -173,9 +173,9 @@ describe("progress stores and proxy rewrites", () => {
 
   it("rewrites tunnel proxy locations, cookies, and HTML base paths", () => {
     expect(stripProxyPrefix("/api/tunnels/abc/proxy/cgi-bin/luci", "abc")).toBe("/cgi-bin/luci");
-    expect(rewriteLocation("/login", { id: "abc", targetIp: "192.168.1.1", targetPort: 80 })).toBe("/api/tunnels/abc/proxy/login");
-    expect(rewriteSetCookie("sid=1; Path=/", "abc")).toContain("Path=/api/tunnels/abc/proxy/");
-    expect(injectBaseHref("<html><head></head></html>", "abc")).toContain('<base href="/api/tunnels/abc/proxy/">');
+    expect(rewriteLocation("/login", { id: "abc", targetIp: "192.168.1.1", targetPort: 80 })).toBe("/login");
+    expect(rewriteSetCookie("sid=1; Path=/", "abc")).toBe("sid=1; Path=/");
+    expect(injectBaseHref("<html><head></head></html>", "abc")).toBe("<html><head></head></html>");
   });
 
   it("returns 404 for a missing tunnel proxy and persists SOCKS5 settings", async () => {
@@ -231,7 +231,7 @@ describe("progress stores and proxy rewrites", () => {
     }) as typeof req.pipe;
 
     const chunks: Buffer[] = [];
-    const res = {
+    const res = Object.assign(new EventEmitter(), {
       statusCode: 200,
       headersSent: false,
       setHeader() {
@@ -241,14 +241,18 @@ describe("progress stores and proxy rewrites", () => {
         this.statusCode = status;
         this.headersSent = true;
       },
+      write(chunk: Buffer | string) {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+        return true;
+      },
       end(body?: string) {
         if (body) chunks.push(Buffer.from(body));
+        this.emit("finish");
       },
-    } as unknown as http.ServerResponse;
+    }) as unknown as http.ServerResponse;
 
     await proxyTunnelHttp(manager, tunnel.id, req, res);
     expect(Buffer.concat(chunks).toString("utf8")).toContain("router-ok");
-    expect(Buffer.concat(chunks).toString("utf8")).toContain(`/api/tunnels/${tunnel.id}/proxy/`);
 
     await manager.closeAll();
     await new Promise<void>((resolve) => site.close(() => resolve()));

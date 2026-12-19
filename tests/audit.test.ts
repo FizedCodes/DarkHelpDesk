@@ -137,12 +137,13 @@ describe("VNC launcher pre-seeding and loopback binding", () => {
       "Remove-NetFirewallRule",
       "reg.exe import $backup",
       "tightvnc-created-",
-      "Remove-Item -Recurse -Force $remoteDir",
+      "DarkHelpDesk-VNC",
       "VNC_CLEANUP_OK",
     ]) {
       expect(script, needle).toContain(needle);
     }
     expect(vncCleanupScript(null)).toContain("Name LIKE 'DHDVNC%'");
+    expect(script).not.toContain("Remove-Item -Recurse -Force $remoteDir");
   });
 });
 
@@ -160,6 +161,8 @@ async function vncHarness(options: { attachTimeoutMs?: number; startResult?: Fak
   const primary = createFakeConn((script) => {
     if (script.includes("New-Service")) return options.startResult ?? { stdout: "VNC_READY\r\n" };
     if (script.includes("dt-mon") && script.includes("Register-ScheduledTask")) return { stdout: "\\\\.\\DISPLAY1|0|0|1920|1080|1\r\n" };
+    if (script.includes("GetTempPath") && script.includes("Write-Output")) return { stdout: "C:\\Users\\alex\\AppData\\Local\\Temp\\DarkHelpDesk-VNC\r\n" };
+    if (script.includes("CACHE_HIT") || script.includes("Get-FileHash")) return { stdout: "CACHE_MISS\r\n" };
     return { stdout: "" };
   });
   const freshScripts: string[] = [];

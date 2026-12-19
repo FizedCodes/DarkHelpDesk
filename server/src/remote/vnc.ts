@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { createHash } from "node:crypto";
 import type { Client } from "ssh2";
 import type { FriendHost } from "../types.js";
 import { execCommand, powershellCommand, SshGateway } from "../ssh/client.js";
@@ -14,7 +15,8 @@ import {
 import { withSftp, sftpWriteFile } from "./sftp.js";
 import { encodeUltraVncIniPassword, encodeVncPassword, randomVncPassword } from "./vnc-password.js";
 
-const REMOTE_DIR = "C:\\Windows\\Temp\\dt-vnc";
+const REMOTE_DIR_NAME = "DarkHelpDesk-VNC";
+const REMOTE_DIR_PS = `(Join-Path ([IO.Path]::GetTempPath()) '${REMOTE_DIR_NAME}')`;
 const VNC_PORT = 5900;
 const SERVICE_PREFIX = "DHDVNC";
 const FIREWALL_PREFIX = "DarkHelpDesk-VNC";
@@ -109,7 +111,10 @@ export async function queryRemoteMonitors(conn: Client): Promise<MonitorBounds[]
   return parseMonitorBounds(fallback.stdout);
 }
 
-export type VncStageReporter = (stage: "tools" | "connect" | "cleanup" | "upload" | "service" | "monitors" | "tunnel" | "viewer") => void;
+export type VncStageReporter = (
+  stage: "tools" | "connect" | "cleanup" | "upload" | "service" | "monitors" | "tunnel" | "viewer",
+  extra?: { label?: string },
+) => void;
 
 export class VncSessionManager {
   private readonly sessions = new Map<string, LiveVncSession>();
@@ -156,19 +161,26 @@ export class VncSessionManager {
       // Remove anything a crashed or disconnected earlier session left behind before reusing the folder.
       onStage?.("cleanup");
       await execCommand(resolved.conn, powershellCommand(vncCleanupScript(null)), { timeoutMs: CLEANUP_TIMEOUT_MS });
-      await execCommand(resolved.conn, powershellCommand(`New-Item -ItemType Directory -Force -Path '${REMOTE_DIR}' | Out-Null`), {
+      const remoteDir = await resolveRemoteVncDir(resolved.conn);
+      await execCommand(resolved.conn, powershellCommand(`New-Item -ItemType Directory -Force -Path ${REMOTE_DIR_PS} | Out-Null`), {
         timeoutMs: 20_000,
       });
       onStage?.("upload");
       const files = await listVncToolFiles(this.toolsDir);
-      await withSftp(resolved.conn, async (sftp) => {
-        for (const file of files) {
-          const data = await fs.readFile(file);
-          await sftpWriteFile(sftp, `${REMOTE_DIR}\\${path.basename(file)}`, data);
-        }
-      });
+      const cached = await remoteCacheMatches(resolved.conn, files);
+      if (cached) {
+        onStage?.("upload", { label: "Using cached VNC binaries" });
+      } else {
+        onStage?.("upload");
+        await withSftp(resolved.conn, async (sftp) => {
+          for (const file of files) {
+            const data = await fs.readFile(file);
+            await sftpWriteFile(sftp, `${remoteDir}\\${path.basename(file)}`, data);
+          }
+        });
+      }
       onStage?.("service");
-      const remoteExe = `${REMOTE_DIR}\\${path.basename(tools.binary)}`;
+      const remoteExe = `${remoteDir}\\${path.basename(tools.binary)}`;
       const start = await execCommand(resolved.conn, powershellCommand(startVncScript(tools.kind, remoteExe, serviceName, password)), {
         timeoutMs: START_TIMEOUT_MS,
       });
@@ -222,6 +234,11 @@ export class VncSessionManager {
     for (const session of [...this.sessions.values()]) {
       await this.stop(session.id);
     }
+  }
+
+  async clearCache(host: FriendHost): Promise<void> {
+    await this.stopHost(host.id);
+    await this.ssh.withSsh(host, (conn) => execCommand(conn, powershellCommand(vncClearCacheScript()), { timeoutMs: CLEANUP_TIMEOUT_MS }));
   }
 
   /**
@@ -337,7 +354,7 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $exe = '${psQuote(exe)}'
 $svc = '${psQuote(serviceName)}'
-$remoteDir = '${REMOTE_DIR}'
+$remoteDir = ${REMOTE_DIR_PS}
 function Convert-HexToBytes([string]$Value) {
   $bytes = New-Object byte[] ($Value.Length / 2)
   for ($i = 0; $i -lt $bytes.Length; $i++) { $bytes[$i] = [Convert]::ToByte($Value.Substring($i * 2, 2), 16) }
@@ -416,15 +433,15 @@ Write-Output 'VNC_READY'
 /**
  * Stops and deletes the temporary service/task, kills anything still running
  * from the temp folder, removes the firewall rule, restores or removes the
- * TightVNC registry keys, and deletes C:\Windows\Temp\dt-vnc. With a null
- * service name it sweeps every DarkHelpDesk VNC leftover on the PC.
+ * TightVNC registry keys, and leaves the cached binaries in %TEMP%\DarkHelpDesk-VNC.
+ * With a null service name it sweeps every DarkHelpDesk VNC leftover on the PC.
  */
 export function vncCleanupScript(serviceName: string | null): string {
   const svcFilter = serviceName ? `Name='${psQuote(serviceName)}'` : `Name LIKE '${SERVICE_PREFIX}%'`;
   return `
 $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
-$remoteDir = '${REMOTE_DIR}'
+$remoteDir = ${REMOTE_DIR_PS}
 $names = @(Get-CimInstance Win32_Service -Filter "${svcFilter}" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name)
 ${serviceName ? `if ($names -notcontains '${psQuote(serviceName)}') { $names += '${psQuote(serviceName)}' }` : ""}
 foreach ($n in $names) { sc.exe stop $n 2>$null | Out-Null }
@@ -458,15 +475,70 @@ foreach ($t in $targets) {
     Remove-Item -Path $t.RootPs -Recurse -Force -ErrorAction SilentlyContinue
   }
 }
-for ($i = 0; $i -lt 8 -and (Test-Path $remoteDir); $i++) {
-  Remove-Item -Recurse -Force $remoteDir -ErrorAction SilentlyContinue
-  if (Test-Path $remoteDir) { Start-Sleep -Milliseconds 400 }
-}
+Get-ChildItem -Path $remoteDir -Force -ErrorAction SilentlyContinue |
+  Where-Object { $_.Name -like 'tightvnc-backup-*' -or $_.Name -like 'tightvnc-created-*' -or $_.Name -eq 'ultravnc.ini' } |
+  Remove-Item -Force -ErrorAction SilentlyContinue
 $left = @()
-if (Test-Path $remoteDir) { $left += $remoteDir }
 if (Get-CimInstance Win32_Service -Filter "${svcFilter}" -ErrorAction SilentlyContinue | Where-Object { $_.State -ne 'Stopped' }) { $left += 'service' }
 if ($left.Count -gt 0) { Write-Output ('VNC_CLEANUP_LEFTOVER=' + ($left -join ',')) } else { Write-Output 'VNC_CLEANUP_OK' }
 `.trim();
 }
 
-export { VNC_PORT, REMOTE_DIR, SERVICE_PREFIX, FIREWALL_PREFIX };
+export function vncClearCacheScript(): string {
+  return `
+$ErrorActionPreference = 'Continue'
+$remoteDir = ${REMOTE_DIR_PS}
+if (Test-Path $remoteDir) { Remove-Item -Recurse -Force $remoteDir -ErrorAction SilentlyContinue }
+if (Test-Path $remoteDir) { Write-Output 'VNC_CACHE_LEFTOVER' } else { Write-Output 'VNC_CACHE_CLEARED' }
+`.trim();
+}
+
+export async function resolveRemoteVncDir(conn: Client): Promise<string> {
+  const result = await execCommand(conn, powershellCommand(`Write-Output ${REMOTE_DIR_PS}`), { timeoutMs: 15_000 });
+  const dir = result.stdout.trim().split(/\r?\n/).filter(Boolean).at(-1);
+  if (!dir) throw new Error("Unable to resolve %TEMP%\\DarkHelpDesk-VNC on the friend PC");
+  return dir.replace(/\//g, "\\");
+}
+
+export async function localVncManifest(files: string[]): Promise<Array<{ name: string; size: number; sha256: string }>> {
+  const rows = [];
+  for (const file of files) {
+    const data = await fs.readFile(file);
+    rows.push({
+      name: path.basename(file),
+      size: data.length,
+      sha256: createHash("sha256").update(data).digest("hex"),
+    });
+  }
+  return rows;
+}
+
+export function vncCacheCheckScript(manifest: Array<{ name: string; size: number; sha256: string }>): string {
+  const checks = manifest
+    .map(
+      (item) => `
+$p = Join-Path $remoteDir '${item.name.replace(/'/g, "''")}'
+if (-not (Test-Path -LiteralPath $p)) { Write-Output 'CACHE_MISS'; exit 0 }
+$item = Get-Item -LiteralPath $p
+if ([int64]$item.Length -ne ${item.size}) { Write-Output 'CACHE_MISS'; exit 0 }
+$hash = (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant()
+if ($hash -ne '${item.sha256}') { Write-Output 'CACHE_MISS'; exit 0 }
+`,
+    )
+    .join("\n");
+  return `
+$ErrorActionPreference = 'Continue'
+$remoteDir = ${REMOTE_DIR_PS}
+${checks}
+Write-Output 'CACHE_HIT'
+`.trim();
+}
+
+async function remoteCacheMatches(conn: Client, files: string[]): Promise<boolean> {
+  if (files.length === 0) return false;
+  const manifest = await localVncManifest(files);
+  const result = await execCommand(conn, powershellCommand(vncCacheCheckScript(manifest)), { timeoutMs: 30_000 });
+  return result.stdout.includes("CACHE_HIT") && !result.stdout.includes("CACHE_MISS");
+}
+
+export { VNC_PORT, REMOTE_DIR_NAME, SERVICE_PREFIX, FIREWALL_PREFIX };
