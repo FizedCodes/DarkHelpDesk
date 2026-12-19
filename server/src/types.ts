@@ -1,0 +1,100 @@
+export type SshRouteId = "grokbot" | "lab";
+export type SshRouteMode = "auto" | SshRouteId;
+export type HostRouteOverride = "inherit" | SshRouteMode;
+
+export interface RouteEndpoint {
+  host: string;
+  port: number;
+}
+
+export interface FriendHost {
+  id: string;
+  name: string;
+  hostname: string;
+  zerotierIp: string;
+  sshUsername: string;
+  sshPort: number;
+  sshKeyPath: string;
+  notes: string;
+  routes: {
+    lab: RouteEndpoint;
+    grokbot: RouteEndpoint | null;
+  };
+  routeOverride: HostRouteOverride;
+  primaryRoute: SshRouteId;
+  autoFailover: boolean;
+}
+
+export interface DashboardPrefs {
+  sshRoute: SshRouteMode;
+}
+
+export interface HostsFile {
+  hosts: FriendHost[];
+}
+
+export interface HostStatus {
+  hostId: string;
+  online: boolean;
+  lastSeen: string | null;
+  lastChecked: string | null;
+  latencyMs: number | null;
+  error: string | null;
+  activeRoute: SshRouteId | null;
+  activeRouteLabel: string | null;
+  routeMode: SshRouteMode;
+}
+
+export type JobKind = "scan" | "screenshot" | "action";
+
+export type JobState = "running" | "succeeded" | "failed";
+
+export interface JobRecord {
+  id: string;
+  kind: JobKind;
+  hostId: string;
+  hostName: string;
+  hostname: string;
+  state: JobState;
+  startedAt: string;
+  finishedAt: string | null;
+  lines: string[];
+  error: string | null;
+  archiveRelPath: string | null;
+  screenshots: string[];
+  result: Record<string, unknown> | null;
+}
+
+export interface ArchiveSession {
+  id: string;
+  files: string[];
+}
+
+export interface ArchiveFriend {
+  folder: string;
+  sessions: ArchiveSession[];
+}
+
+export interface AppSettings {
+  bindHost: string;
+  port: number;
+  logRoot: string;
+  configPath: string;
+  authEnabled: boolean;
+  probeIntervalMs: number;
+  probeTimeoutMs: number;
+  sshRoute: SshRouteMode;
+}
+
+export interface EnvConfig {
+  bindHost: string;
+  port: number;
+  logRoot: string;
+  configPath: string;
+  dashboardPin: string;
+  sessionSecret: string;
+  probeIntervalMs: number;
+  probeTimeoutMs: number;
+  dashboardPath: string;
+  clientDist: string;
+}

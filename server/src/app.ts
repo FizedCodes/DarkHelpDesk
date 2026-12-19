@@ -1,0 +1,411 @@
+import fs from "node:fs";
+import path from "node:path";
+import cookieParser from "cookie-parser";
+import express, { type NextFunction, type Request, type Response } from "express";
+import { ZodError } from "zod";
+import { ACTION_PRESETS, getPreset } from "./actions/presets.js";
+import { startVisibleAction } from "./actions/runner.js";
+import { AuthService } from "./auth.js";
+import { DashboardStore } from "./dashboard/store.js";
+import { startSilentScan } from "./diagnostics/runner.js";
+import { ProbeService } from "./hosts/probe.js";
+import { HostStore } from "./hosts/store.js";
+import { JobStore } from "./jobs.js";
+import { ArchiveStore } from "./logs/archive.js";
+import { LiveLog } from "./logs/live.js";
+import { PathTraversalError } from "./paths.js";
+import { startScreenshotCapture } from "./screenshots/capture.js";
+import { SshGateway } from "./ssh/client.js";
+import type { EnvConfig, SshRouteMode } from "./types.js";
+
+export interface AppContext {
+  env: EnvConfig;
+  hosts: HostStore;
+  probes: ProbeService;
+  archives: ArchiveStore;
+  liveLog: LiveLog;
+  jobs: JobStore;
+  auth: AuthService;
+  dashboard: DashboardStore;
+  ssh: SshGateway;
+}
+
+export async function createContext(env: EnvConfig): Promise<AppContext> {
+  const hosts = new HostStore(env.configPath);
+  await hosts.ensureFile();
+  const dashboard = new DashboardStore(env.dashboardPath);
+  await dashboard.load();
+  const archives = new ArchiveStore(env.logRoot);
+  await archives.ensureRoot();
+  const liveLog = new LiveLog(env.logRoot);
+  await liveLog.ensure();
+  const probes = new ProbeService(env.probeTimeoutMs, env.probeIntervalMs, () => hosts.list(), dashboard);
+  const jobs = new JobStore();
+  const auth = new AuthService(env.dashboardPin, env.sessionSecret);
+  const ssh = new SshGateway(dashboard, env.probeTimeoutMs);
+  return { env, hosts, probes, archives, liveLog, jobs, auth, dashboard, ssh };
+}
+
+export function createApp(ctx: AppContext): express.Express {
+  const app = express();
+  app.disable("x-powered-by");
+  app.use(express.json({ limit: "1mb" }));
+  app.use(cookieParser());
+
+  app.get("/api/health", (_req, res) => {
+    res.json({ ok: true, name: "DarkHelpDesk", authEnabled: ctx.auth.enabled });
+  });
+
+  app.get("/api/auth/status", (req, res) => {
+    res.json({
+      enabled: ctx.auth.enabled,
+      authenticated: ctx.auth.isValid(ctx.auth.readToken(req)),
+    });
+  });
+
+  app.post("/api/auth/login", (req, res) => {
+    if (!ctx.auth.enabled) {
+      res.json({ ok: true, authenticated: true });
+      return;
+    }
+    const pin = typeof req.body?.pin === "string" ? req.body.pin : "";
+    if (!ctx.auth.verifyPin(pin)) {
+      res.status(401).json({ error: "Invalid PIN" });
+      return;
+    }
+    const token = ctx.auth.issueSession();
+    res.cookie(ctx.auth.cookieName(), token, {
+      httpOnly: true,
+      sameSite: "lax",
+      path: "/",
+    });
+    res.json({ ok: true, authenticated: true, token });
+  });
+
+  app.post("/api/auth/logout", (req, res) => {
+    ctx.auth.revoke(ctx.auth.readToken(req));
+    res.clearCookie(ctx.auth.cookieName(), { path: "/" });
+    res.json({ ok: true });
+  });
+
+  app.use("/api", (req, res, next) => {
+    if (req.path === "/health" || req.path.startsWith("/auth/")) {
+      next();
+      return;
+    }
+    ctx.auth.middleware(req, res, next);
+  });
+
+  app.get("/api/settings", (_req, res) => {
+    res.json({
+      bindHost: ctx.env.bindHost,
+      port: ctx.env.port,
+      logRoot: ctx.env.logRoot,
+      configPath: ctx.env.configPath,
+      authEnabled: ctx.auth.enabled,
+      probeIntervalMs: ctx.env.probeIntervalMs,
+      probeTimeoutMs: ctx.env.probeTimeoutMs,
+      sshRoute: ctx.dashboard.getRoute(),
+    });
+  });
+
+  app.put("/api/settings/ssh-route", async (req, res, next) => {
+    try {
+      const sshRoute = req.body?.sshRoute as SshRouteMode;
+      if (sshRoute !== "auto" && sshRoute !== "grokbot" && sshRoute !== "lab") {
+        res.status(400).json({ error: "sshRoute must be auto, grokbot, or lab" });
+        return;
+      }
+      const prefs = await ctx.dashboard.setRoute(sshRoute);
+      void ctx.probes.probeAll();
+      res.json({ sshRoute: prefs.sshRoute });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get("/api/hosts", async (_req, res, next) => {
+    try {
+      const hosts = await ctx.hosts.list();
+      res.json({
+        hosts: hosts.map((host) => ({
+          ...host,
+          status: ctx.probes.getStatus(host.id),
+        })),
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post("/api/hosts", async (req, res, next) => {
+    try {
+      const host = await ctx.hosts.create(req.body);
+      void ctx.probes.probeHost(host);
+      res.status(201).json({ host });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.put("/api/hosts/:id", async (req, res, next) => {
+    try {
+      const host = await ctx.hosts.update(req.params.id, req.body);
+      void ctx.probes.probeHost(host);
+      res.json({ host });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.delete("/api/hosts/:id", async (req, res, next) => {
+    try {
+      await ctx.hosts.remove(req.params.id);
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post("/api/hosts/probe-all", async (_req, res, next) => {
+    try {
+      const statuses = await ctx.probes.probeAll();
+      res.json({ statuses });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post("/api/hosts/:id/probe", async (req, res, next) => {
+    try {
+      const host = await requireHost(ctx, req.params.id);
+      const status = await ctx.probes.probeHost(host);
+      res.json({ status });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get("/api/status", async (_req, res, next) => {
+    try {
+      const hosts = await ctx.hosts.list();
+      res.json({
+        statuses: hosts.map((host) => ctx.probes.getStatus(host.id)),
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post("/api/hosts/:id/scan", async (req, res, next) => {
+    try {
+      const host = await requireHost(ctx, req.params.id);
+      const { job, done } = startSilentScan(host, ctx.jobs, ctx.archives, ctx.liveLog, ctx.ssh);
+      void done;
+      res.status(202).json({ job });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post("/api/hosts/:id/screenshot", async (req, res, next) => {
+    try {
+      const host = await requireHost(ctx, req.params.id);
+      const { job, done } = startScreenshotCapture(host, ctx.jobs, ctx.archives, ctx.liveLog, ctx.ssh);
+      void done;
+      res.status(202).json({ job });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get("/api/actions/presets", (_req, res) => {
+    res.json({
+      presets: ACTION_PRESETS.map(({ id, name, description }) => ({ id, name, description })),
+    });
+  });
+
+  app.post("/api/hosts/:id/action", async (req, res, next) => {
+    try {
+      const host = await requireHost(ctx, req.params.id);
+      const presetId = typeof req.body?.presetId === "string" ? req.body.presetId : "";
+      const custom = typeof req.body?.script === "string" ? req.body.script.trim() : "";
+      const preset = presetId ? getPreset(presetId) : undefined;
+      if (presetId && !preset) {
+        res.status(400).json({ error: "Unknown action preset" });
+        return;
+      }
+      const script = preset?.script ?? custom;
+      const title = preset?.name ?? "Custom PowerShell";
+      if (!script) {
+        res.status(400).json({ error: "Provide a presetId or custom script" });
+        return;
+      }
+      const { job, done } = startVisibleAction(host, title, script, ctx.jobs, ctx.liveLog, ctx.ssh);
+      void done;
+      res.status(202).json({ job });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get("/api/jobs/:id", (req, res) => {
+    const job = ctx.jobs.get(req.params.id);
+    if (!job) {
+      res.status(404).json({ error: "Job not found" });
+      return;
+    }
+    res.json({ job });
+  });
+
+  app.get("/api/jobs/:id/stream", (req, res) => {
+    const job = ctx.jobs.get(req.params.id);
+    if (!job) {
+      res.status(404).json({ error: "Job not found" });
+      return;
+    }
+    openSse(res);
+    for (const line of job.lines) {
+      writeSse(res, { type: "line", line });
+    }
+    writeSse(res, { type: "job", job });
+    if (job.state !== "running") {
+      res.end();
+      return;
+    }
+    const unsubscribe = ctx.jobs.subscribe(job.id, (next, line) => {
+      if (line) writeSse(res, { type: "line", line });
+      writeSse(res, { type: "job", job: next });
+      if (next.state !== "running") {
+        unsubscribe();
+        res.end();
+      }
+    });
+    req.on("close", unsubscribe);
+  });
+
+  app.get("/api/logs/live", async (req, res, next) => {
+    try {
+      const filter = typeof req.query.q === "string" ? req.query.q.toLowerCase() : "";
+      const text = await ctx.liveLog.readTail();
+      const lines = text.split(/\r?\n/).filter((line) => line.length > 0);
+      const filtered = filter ? lines.filter((line) => line.toLowerCase().includes(filter)) : lines;
+      res.json({ lines: filtered, path: ctx.liveLog.filePath() });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get("/api/logs/live/stream", async (req, res, next) => {
+    try {
+      openSse(res);
+      const filter = typeof req.query.q === "string" ? req.query.q.toLowerCase() : "";
+      const tail = await ctx.liveLog.readTail();
+      for (const line of tail.split(/\r?\n/)) {
+        if (!line) continue;
+        if (filter && !line.toLowerCase().includes(filter)) continue;
+        writeSse(res, { type: "line", line });
+      }
+      const unsubscribe = ctx.liveLog.subscribe((chunk) => {
+        for (const line of chunk.split(/\r?\n/)) {
+          if (!line) continue;
+          if (filter && !line.toLowerCase().includes(filter)) continue;
+          writeSse(res, { type: "line", line });
+        }
+      });
+      const heartbeat = setInterval(() => {
+        res.write(": ping\n\n");
+      }, 15000);
+      req.on("close", () => {
+        unsubscribe();
+        clearInterval(heartbeat);
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get("/api/archives", async (_req, res, next) => {
+    try {
+      res.json({ friends: await ctx.archives.list(), logRoot: ctx.env.logRoot });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get("/api/archives/file", async (req, res, next) => {
+    try {
+      const rel = typeof req.query.path === "string" ? req.query.path : "";
+      const kind = ctx.archives.fileKind(rel);
+      if (kind === "image") {
+        const abs = ctx.archives.resolve(rel);
+        res.sendFile(abs);
+        return;
+      }
+      const text = await ctx.archives.readText(rel);
+      res.json({ path: rel, text });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get("/api/archives/raw", (req, res, next) => {
+    try {
+      const rel = typeof req.query.path === "string" ? req.query.path : "";
+      const abs = ctx.archives.resolve(rel);
+      res.sendFile(abs);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  if (fs.existsSync(ctx.env.clientDist)) {
+    app.use(express.static(ctx.env.clientDist));
+    app.use((req, res, next) => {
+      if (req.method !== "GET" || req.path.startsWith("/api") || req.path.startsWith("/ws")) {
+        next();
+        return;
+      }
+      res.sendFile(path.join(ctx.env.clientDist, "index.html"));
+    });
+  }
+
+  app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    if (err instanceof ZodError) {
+      res.status(400).json({ error: "Validation failed", details: err.flatten() });
+      return;
+    }
+    if (err instanceof PathTraversalError) {
+      res.status(400).json({ error: err.message });
+      return;
+    }
+    const status = typeof err === "object" && err && "status" in err ? Number((err as { status: number }).status) : 500;
+    const message = err instanceof Error ? err.message : "Internal server error";
+    if (status >= 500) {
+      console.error(err);
+    }
+    res.status(Number.isFinite(status) && status >= 400 ? status : 500).json({ error: message });
+  });
+
+  return app;
+}
+
+async function requireHost(ctx: AppContext, id: string) {
+  const host = await ctx.hosts.get(id);
+  if (!host) {
+    throw Object.assign(new Error("Host not found"), { status: 404 });
+  }
+  return host;
+}
+
+function openSse(res: Response): void {
+  res.status(200);
+  res.setHeader("Content-Type", "text/event-stream");
+  res.setHeader("Cache-Control", "no-cache");
+  res.setHeader("Connection", "keep-alive");
+  res.flushHeaders?.();
+}
+
+function writeSse(res: Response, payload: unknown): void {
+  res.write(`data: ${JSON.stringify(payload)}\n\n`);
+}

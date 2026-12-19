@@ -1,3 +1,153 @@
-# New repo
+# DarkHelpDesk
 
-This repo was created by a Cursor cloud agent.
+Private, self-hosted, Pterodactyl-inspired dark dashboard for managing and diagnosing friends' Windows PCs from a Lab machine. Lab reaches each PC over an isolated ZeroTier SSH network (`10.241.0.0/16`). The dashboard itself is meant to stay on Lab, typically reached from your devices over Tailscale.
+
+This is a local code-only application. Do not publish it to a public web host.
+
+## What it does
+
+- Fleet overview with add/edit/remove for friend PCs, live SSH-port reachability, last-seen times, and quick actions
+- Interactive browser SSH console (`xterm.js` → WebSocket → `ssh2` PTY)
+- One-click silent, read-only PowerShell diagnostics with live labeled logs and timestamped archives
+- Silent multi-monitor screenshots via a hidden one-shot interactive scheduled task, SFTP download, and remote cleanup
+- Visible repair runner that opens a PowerShell/CMD window on the friend's desktop, then removes the one-shot task
+- Live tail of `live-session.log` and a file browser for per-friend session archives
+- Optional dashboard PIN, localhost bind by default, and Windows helper scripts
+- SSH Host / Route selector for Auto failover, Grok Bot reverse-forward ports, or direct Lab ZeroTier/jump endpoints
+
+## Requirements
+
+- Node.js 20+
+- OpenSSH client libraries via the `ssh2` Node package (no system `ssh` binary required)
+- On each friend PC: OpenSSH Server, a dedicated SSH key, and an interactive desktop session for screenshots and visible actions
+- ZeroTier connectivity from Lab to each friend PC on `10.241.0.0/16`
+
+## Configuration
+
+Copy the examples and edit them locally. Never commit real keys, IPs, or PINs.
+
+```powershell
+copy .env.example .env
+copy config\hosts.example.json config\hosts.json
+copy config\dashboard.example.json config\dashboard.json
+```
+
+Important `.env` values:
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `BIND_HOST` | `127.0.0.1` | Listen address. Keep localhost unless you intentionally bind a Tailscale IP. |
+| `PORT` | `3844` | Dashboard port. `8443` is also fine for local HTTP. |
+| `LOG_ROOT` | `./data/logs` | Scan, screenshot, and live-session archives. On Lab use `D:\Lab\PC Help logs`. |
+| `CONFIG_PATH` | `./config/hosts.json` | Friend PC inventory. |
+| `DASHBOARD_PIN` | empty | Optional PIN. Set this if the dashboard is reachable beyond localhost. |
+| `PROBE_INTERVAL_MS` | `15000` | Background TCP probe interval. |
+| `PROBE_TIMEOUT_MS` | `2000` | TCP probe timeout. |
+
+`config/hosts.json` is gitignored. Each host stores a friendly name, hostname, ZeroTier IP, SSH username, SSH port, path to the private key **on Lab**, and notes.
+
+Each host can also define SSH routes:
+
+- `routes.lab`: direct Lab path, usually the ZeroTier IP and port `22`, or a custom jump host/port
+- `routes.grokbot`: reverse-forwarded local endpoint such as `127.0.0.1:2201`
+- `routeOverride`: `inherit`, `auto`, `grokbot`, or `lab`
+- `primaryRoute`: which route Auto tries first
+- `autoFailover`: whether Auto should try the secondary route when the primary is unreachable
+
+The global SSH Host selector lives in the top bar and Settings. It is saved to `config/dashboard.json`. A per-host override on the card or edit modal wins over the global selection. Status checks, the browser console, silent scans, screenshots, and visible actions all use the resolved route. When Auto succeeds, the card and console show `via Lab` or `via Grok Bot`.
+
+## Local development
+
+Example checkout: `D:\MAyi\DarkHelpDesk`
+
+```powershell
+cd D:\MAyi\DarkHelpDesk
+copy .env.example .env
+copy config\hosts.example.json config\hosts.json
+npm install
+npm run dev
+```
+
+- API and WebSocket server: `http://127.0.0.1:3844`
+- Vite UI: `http://127.0.0.1:5173` (proxies `/api` and `/ws` to the backend)
+
+Useful commands:
+
+```powershell
+npm test
+npm run build
+npm start
+```
+
+`npm run build` typechecks the React client, builds the Vite UI into `dist/client`, and compiles the Express server into `dist/server`.
+
+## Production self-hosting on Lab
+
+Example install: `D:\Lab\DarkHelpDesk`
+
+1. Copy the repo to `D:\Lab\DarkHelpDesk`.
+2. Create `.env` and set:
+   - `LOG_ROOT=D:\Lab\PC Help logs`
+   - `BIND_HOST=127.0.0.1` if you only open the UI on Lab
+   - `BIND_HOST=<Lab Tailscale IP>` and a strong `DASHBOARD_PIN` if you open the UI from another Tailscale device
+3. Create `config\hosts.json` with the real friend PCs and Lab-local SSH key paths.
+4. Run `scripts\Setup-Lab-Firewall.ps1` in an elevated PowerShell window. This blocks **inbound** traffic from `10.241.0.0/16` so friend PCs cannot initiate connections back into Lab.
+5. Start with `scripts\start-darkhelpdesk.cmd`.
+
+The start script creates missing `.env` / `hosts.json` files from the examples, installs dependencies if needed, builds if `dist` is missing, and launches `node dist\server\index.js`.
+
+## Friend PC SSH setup
+
+On each friend PC:
+
+1. Install OpenSSH Server and confirm `sshd` is listening.
+2. Create a dedicated local user or use the friend's existing admin account.
+3. Install Lab's public key in that user's `authorized_keys`.
+4. Confirm Lab can reach `10.241.x.x:22` over ZeroTier.
+5. Keep the matching private key on Lab only. Put its path in the host card.
+
+Screenshots and visible actions create a one-shot interactive scheduled task so the work runs on the logged-on desktop. The SSH account needs permission to register and delete those tasks. After screenshots, DarkHelpDesk deletes the task and `C:\Windows\Temp\dt-cap`. After a visible action, it deletes the task and `C:\Windows\Temp\dt-act`.
+
+## Silent diagnostics
+
+Silent Scan runs a read-only PowerShell suite over SSH: OS/hardware, uptime, CPU/RAM/disk, GPU/driver, top processes, recent Critical/Error System and Application events, network/ZeroTier adapters, and audio/device errors. Output streams to the UI as:
+
+```text
+[Alex | ALEX-PC | 15:04:05] ...
+```
+
+The same lines append to `<LOG_ROOT>\live-session.log` with start/end banners. A timestamped copy is saved at:
+
+```text
+<LOG_ROOT>\<FriendName> (<Hostname>)\<YYYY-MM-DD_HH-mm-ss>\verbose-scan.log
+```
+
+A short `diagnosis.md` is written beside it.
+
+## Visible actions
+
+Built-in presets:
+
+- Flush DNS & Winsock Reset
+- Restart Windows Audio
+- Check System Files (`sfc /verifyonly`)
+- Clear User Temp
+
+You can also run custom PowerShell. The remote window prints each step and closes 10 seconds after finishing (`timeout /t 10`).
+
+## Security notes
+
+- Default bind is localhost.
+- Enable `DASHBOARD_PIN` before exposing the UI on Tailscale.
+- SSH private keys stay on Lab and are never stored in git.
+- Archive browsing rejects path traversal outside `LOG_ROOT`.
+- The firewall helper keeps the ZeroTier path one-way: Lab → friend PCs.
+- Silent Scan is read-only. Visible actions are explicit and appear on the friend's screen.
+
+## Tests
+
+```powershell
+npm test
+```
+
+The suite covers host config CRUD/validation, live-log formatting and archiving, archive path-traversal protection, SSH route planning/failover, and the main API endpoints.

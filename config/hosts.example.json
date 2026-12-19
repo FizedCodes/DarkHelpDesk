@@ -1,0 +1,21 @@
+{
+  "hosts": [
+    {
+      "id": "example-alex-pc",
+      "name": "Alex",
+      "hostname": "ALEX-PC",
+      "zerotierIp": "10.241.0.10",
+      "sshUsername": "alex",
+      "sshPort": 22,
+      "sshKeyPath": "C:\\Lab\\keys\\alex_ed25519",
+      "notes": "Example only. Replace with a real friend PC. Never commit real IPs or key paths that reveal secrets.",
+      "routes": {
+        "lab": { "host": "10.241.0.10", "port": 22 },
+        "grokbot": { "host": "127.0.0.1", "port": 2201 }
+      },
+      "routeOverride": "inherit",
+      "primaryRoute": "lab",
+      "autoFailover": true
+    }
+  ]
+}

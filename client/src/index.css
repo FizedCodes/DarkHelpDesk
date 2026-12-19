@@ -1,0 +1,127 @@
+@import "tailwindcss";
+@import "@xterm/xterm/css/xterm.css";
+
+:root {
+  color-scheme: dark;
+  --bg: #0c0e12;
+  --panel: #141820;
+  --panel-2: #1b212c;
+  --line: #2a3342;
+  --text: #e8edf5;
+  --muted: #93a0b5;
+  --accent: #3dd6c6;
+  --accent-2: #4f8cff;
+  --danger: #f07178;
+  --ok: #7fd962;
+  --warn: #e6c07b;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+}
+
+body {
+  margin: 0;
+  background:
+    radial-gradient(1200px 500px at 10% -10%, rgba(61, 214, 198, 0.08), transparent 50%),
+    radial-gradient(900px 400px at 100% 0%, rgba(79, 140, 255, 0.08), transparent 45%),
+    var(--bg);
+  color: var(--text);
+  font-family: "Segoe UI", system-ui, sans-serif;
+}
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
+}
+
+.mono {
+  font-family: Consolas, "Cascadia Mono", ui-monospace, monospace;
+}
+
+.panel {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.02), transparent 40%), var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+
+.btn {
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--text);
+  border-radius: 8px;
+  padding: 0.4rem 0.7rem;
+  cursor: pointer;
+}
+
+.btn:hover {
+  border-color: #3d4b61;
+}
+
+.btn-accent {
+  background: #163834;
+  border-color: #2a6d66;
+  color: #b8fff6;
+}
+
+.btn-danger {
+  background: #3a1c22;
+  border-color: #6d3038;
+  color: #ffc9cd;
+}
+
+.input {
+  width: 100%;
+  background: #0f131a;
+  border: 1px solid var(--line);
+  color: var(--text);
+  border-radius: 8px;
+  padding: 0.5rem 0.65rem;
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  border-radius: 999px;
+  padding: 0.15rem 0.55rem;
+  font-size: 0.75rem;
+  border: 1px solid var(--line);
+}
+
+.badge-online {
+  color: #c8f5b4;
+  background: #1a2d18;
+  border-color: #2f5a28;
+}
+
+.badge-offline {
+  color: #ffc9cd;
+  background: #2d181c;
+  border-color: #5a2830;
+}
+
+.log-view {
+  background: #090b0f;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  color: #d5deea;
+  font-family: Consolas, "Cascadia Mono", ui-monospace, monospace;
+  font-size: 12.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow: auto;
+}
+
+.xterm {
+  height: 100%;
+  padding: 8px;
+}

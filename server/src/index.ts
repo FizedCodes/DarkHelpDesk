@@ -1,0 +1,38 @@
+import http from "node:http";
+import { createApp, createContext } from "./app.js";
+import { attachConsoleServer, createConsoleWss, upgradeConsole } from "./console.js";
+import { loadEnv } from "./env.js";
+
+async function main(): Promise<void> {
+  const env = loadEnv();
+  const ctx = await createContext(env);
+  const app = createApp(ctx);
+  const server = http.createServer(app);
+  const wss = createConsoleWss();
+  attachConsoleServer(wss, ctx.hosts, ctx.auth, ctx.liveLog, ctx.ssh);
+
+  server.on("upgrade", (req, socket, head) => {
+    const url = req.url ?? "";
+    if (url.startsWith("/ws/console")) {
+      upgradeConsole(wss, req, socket, head);
+      return;
+    }
+    socket.destroy();
+  });
+
+  ctx.probes.start();
+
+  server.listen(env.port, env.bindHost, () => {
+    console.log(`DarkHelpDesk listening on http://${env.bindHost}:${env.port}`);
+    console.log(`LOG_ROOT=${env.logRoot}`);
+    console.log(`CONFIG_PATH=${env.configPath}`);
+    if (ctx.auth.enabled) {
+      console.log("Dashboard PIN auth is enabled");
+    }
+  });
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
