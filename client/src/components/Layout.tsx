@@ -1,9 +1,7 @@
 import { NavLink, Outlet } from "react-router-dom";
-import type { SshRouteMode } from "../types";
 import { useHosts } from "./HostContext";
 import { HostPicker } from "./HostPicker";
 import { useRelay } from "./RelayContext";
-import { RouteSelector } from "./RouteSelector";
 
 const links = [
   { to: "/", label: "Fleet" },
@@ -21,16 +19,15 @@ const links = [
 export function Layout({
   onLogout,
   authEnabled,
-  sshRoute,
-  onRouteChange,
+  socks5Enabled,
 }: {
   onLogout: () => void;
   authEnabled: boolean;
-  sshRoute: SshRouteMode;
-  onRouteChange: (value: SshRouteMode) => void;
+  socks5Enabled: boolean;
 }) {
   const { hosts, selected, setHost } = useHosts();
   const { relayEnabled, toggleRelay } = useRelay();
+  const pathLabel = socks5Enabled ? "SOCKS5" : "Direct";
 
   return (
     <div className="flex h-screen overflow-hidden">
@@ -70,17 +67,16 @@ export function Layout({
               <HostPicker hosts={hosts} selected={selected} onChange={setHost} />
             </div>
             {selected?.status?.online ? <span className="badge badge-online">Online</span> : selected ? <span className="badge badge-offline">Offline</span> : null}
-            {selected?.status?.activeRouteLabel ? <span className="badge">via {selected.status.activeRouteLabel}</span> : null}
+            <span className="badge">via {selected?.status?.activeRouteLabel ?? pathLabel}</span>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <button
               className={`badge ${relayEnabled ? "badge-online" : ""}`}
               onClick={() => void toggleRelay()}
-              title="Relay / Low-Data Mode"
+              title="Low-Data Mode"
             >
-              {relayEnabled ? "Relay / Low-Data ON" : "Relay / Low-Data OFF"}
+              {relayEnabled ? "Low-Data ON" : "Low-Data OFF"}
             </button>
-            <RouteSelector value={sshRoute} onChange={onRouteChange} />
           </div>
         </header>
         <main className="min-h-0 min-w-0 flex-1 overflow-auto p-4 md:p-6">

@@ -3,8 +3,8 @@ import type { Socket } from "node:net";
 import { Client, type ClientChannel, type ConnectConfig, type SFTPWrapper } from "ssh2";
 import type { FriendHost, Socks5Prefs, SshRouteId } from "../types.js";
 import { DashboardStore } from "../dashboard/store.js";
-import { tcpProbe } from "../hosts/probe.js";
-import { planRoutes, routeLabel, type RouteAttempt } from "./routes.js";
+import { sshBannerProbe } from "../hosts/probe.js";
+import { pathLabel, planRoutes, type RouteAttempt } from "./routes.js";
 import { socks5Connect } from "./socks.js";
 
 export interface SshTarget {
@@ -120,6 +120,10 @@ export class SshGateway {
 
   plan(host: FriendHost) {
     return planRoutes(host, this.dashboard.getRoute(), this.dashboard.getSocks5());
+  }
+
+  pathLabel(): string {
+    return pathLabel(this.dashboard.getSocks5().enabled);
   }
 
   async resolveReachable(host: FriendHost): Promise<RouteAttempt> {
@@ -414,19 +418,16 @@ export function decodePowerShellStdin(stdin: string): string {
 
 export function describeAttempt(attempt: RouteAttempt): string {
   if (attempt.socks5?.enabled) {
-    return `${routeLabel(attempt.id)} via SOCKS5 ${attempt.socks5.host}:${attempt.socks5.port} → ${attempt.endpoint.host}:${attempt.endpoint.port}`;
+    return `SOCKS5 ${attempt.socks5.host}:${attempt.socks5.port} → ${attempt.endpoint.host}:${attempt.endpoint.port}`;
   }
-  return `${routeLabel(attempt.id)} ${attempt.endpoint.host}:${attempt.endpoint.port}`;
+  return `Direct ${attempt.endpoint.host}:${attempt.endpoint.port}`;
 }
 
 export async function probeAttempt(
   attempt: RouteAttempt,
   timeoutMs: number,
 ): Promise<{ online: boolean; latencyMs: number | null; error: string | null }> {
-  if (attempt.socks5?.enabled) {
-    return tcpProbe(attempt.socks5.host, attempt.socks5.port, timeoutMs);
-  }
-  return tcpProbe(attempt.endpoint.host, attempt.endpoint.port, timeoutMs);
+  return sshBannerProbe(attempt.endpoint.host, attempt.endpoint.port, timeoutMs, attempt.socks5);
 }
 
 export async function connectAttempt(

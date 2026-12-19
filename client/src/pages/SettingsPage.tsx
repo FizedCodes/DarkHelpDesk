@@ -1,19 +1,12 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
-import { RouteSelector } from "../components/RouteSelector";
 import { useRelay } from "../components/RelayContext";
-import type { AppSettings, RelayModePref, SshRouteMode } from "../types";
+import type { AppSettings } from "../types";
 
-export function SettingsPage({
-  sshRoute,
-  onRouteChange,
-}: {
-  sshRoute: SshRouteMode;
-  onRouteChange: (value: SshRouteMode) => void;
-}) {
-  const { relayMode, relayEnabled, setRelayMode } = useRelay();
+export function SettingsPage({ onSettingsSaved }: { onSettingsSaved?: () => void }) {
+  const { relayEnabled, setRelayMode } = useRelay();
   const [settings, setSettings] = useState<AppSettings | null>(null);
-  const [socksEnabled, setSocksEnabled] = useState(false);
+  const [socksEnabled, setSocksEnabled] = useState(true);
   const [socksHost, setSocksHost] = useState("127.0.0.1");
   const [socksPort, setSocksPort] = useState(1080);
   const [networkId, setNetworkId] = useState("");
@@ -32,7 +25,7 @@ export function SettingsPage({
 
   useEffect(() => {
     void load();
-  }, [sshRoute]);
+  }, []);
 
   if (!settings) return <div className="text-[var(--muted)]">Loading settings...</div>;
 
@@ -58,6 +51,7 @@ export function SettingsPage({
       });
       setNotice("SOCKS5 settings saved.");
       await load();
+      onSettingsSaved?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -85,34 +79,28 @@ export function SettingsPage({
       {notice ? <p className="mb-3 text-sm text-[var(--ok)]">{notice}</p> : null}
       {error ? <p className="mb-3 text-sm text-[var(--danger)]">{error}</p> : null}
       <div className="panel mb-4 p-4">
-        <div className="mb-2 text-sm font-medium">SSH Host / Route</div>
+        <div className="mb-2 text-sm font-medium">Low-Data Mode</div>
         <p className="mb-3 text-sm text-[var(--muted)]">
-          Auto tries the host primary route first, then fails over. Grok Bot uses SOCKS5 when enabled, then the reverse-forwarded local port. Lab uses the direct ZeroTier or jump endpoint.
-        </p>
-        <RouteSelector value={sshRoute} onChange={onRouteChange} />
-      </div>
-      <div className="panel mb-4 p-4">
-        <div className="mb-2 text-sm font-medium">Relay / Low-Data Mode</div>
-        <p className="mb-3 text-sm text-[var(--muted)]">
-          Defaults ON when SSH Host is Grok Bot. When ON, screenshots use quality-85 JPEG, Remote Desktop starts at Quality 4, VNC binaries stay cached in %TEMP%, and the Processes load bar polls every 10s.
+          Default is OFF. When ON, screenshots use quality-85 JPEG, Remote Desktop starts at Quality 4, VNC binaries stay cached in %TEMP%\DarkHelpDesk-VNC\, and the Processes load bar polls every 10s. Use this for friends on weak Wi-Fi/NAT or when managing over LTE.
         </p>
         <div className="flex flex-wrap items-center gap-2">
-          {(["auto", "on", "off"] as RelayModePref[]).map((mode) => (
-            <button key={mode} className={`btn ${relayMode === mode ? "btn-accent" : ""}`} onClick={() => void setRelayMode(mode)}>
-              {mode === "auto" ? "Auto" : mode === "on" ? "On" : "Off"}
-            </button>
-          ))}
+          <button className={`btn ${!relayEnabled ? "btn-accent" : ""}`} onClick={() => void setRelayMode("off")}>
+            OFF
+          </button>
+          <button className={`btn ${relayEnabled ? "btn-accent" : ""}`} onClick={() => void setRelayMode("on")}>
+            ON
+          </button>
           <span className={`badge ${relayEnabled ? "badge-online" : ""}`}>{relayEnabled ? "Currently ON" : "Currently OFF"}</span>
         </div>
       </div>
       <div className="panel mb-4 p-4">
-        <div className="mb-2 text-sm font-medium">Grok Bot SOCKS5 bridge</div>
+        <div className="mb-2 text-sm font-medium">Lab Docker SOCKS5 Bridge</div>
         <p className="mb-3 text-sm text-[var(--muted)]">
-          When enabled, the Grok Bot route connects to each friend&apos;s 10.241.x.x:22 through this local SOCKS5 proxy. Existing per-host reverse-forward ports stay available as fallback.
+          DarkHelpDesk connects to friends&apos; 10.241.x.x:22 endpoints through Lab&apos;s isolated local ZeroTier container (127.0.0.1:1080). Turn this off only when Lab can reach those ZeroTier addresses directly.
         </p>
         <label className="mb-3 flex items-center gap-2 text-sm">
           <input type="checkbox" checked={socksEnabled} onChange={(e) => setSocksEnabled(e.target.checked)} />
-          Use SOCKS5 for the Grok Bot route
+          Enable Lab Docker SOCKS5
         </label>
         <div className="grid gap-3 md:grid-cols-2">
           <label className="text-sm">

@@ -163,12 +163,13 @@ export function createApp(ctx: AppContext): express.Express {
 
   app.put("/api/settings/relay-mode", async (req, res, next) => {
     try {
-      const relayMode = req.body?.relayMode as "auto" | "on" | "off";
-      if (relayMode !== "auto" && relayMode !== "on" && relayMode !== "off") {
-        res.status(400).json({ error: "relayMode must be auto, on, or off" });
+      const relayMode = req.body?.relayMode as "auto" | "on" | "off" | boolean;
+      if (relayMode !== "auto" && relayMode !== "on" && relayMode !== "off" && relayMode !== true && relayMode !== false) {
+        res.status(400).json({ error: "relayMode must be on or off" });
         return;
       }
-      const prefs = await ctx.dashboard.setRelayMode(relayMode);
+      const normalized = relayMode === true || relayMode === "on" ? "on" : "off";
+      const prefs = await ctx.dashboard.setRelayMode(normalized);
       res.json({ relayMode: prefs.relayMode, relayEnabled: ctx.dashboard.isRelayMode() });
     } catch (err) {
       next(err);

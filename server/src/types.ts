@@ -31,7 +31,7 @@ export interface FriendHost {
   autoFailover: boolean;
 }
 
-export type RelayModePref = "auto" | "on" | "off";
+export type RelayModePref = "on" | "off";
 
 export interface DashboardPrefs {
   sshRoute: SshRouteMode;
@@ -43,10 +43,8 @@ export interface DashboardPrefs {
   relayMode: RelayModePref;
 }
 
-export function resolveRelayMode(prefs: Pick<DashboardPrefs, "relayMode" | "sshRoute">): boolean {
-  if (prefs.relayMode === "on") return true;
-  if (prefs.relayMode === "off") return false;
-  return prefs.sshRoute === "grokbot";
+export function resolveRelayMode(prefs: Pick<DashboardPrefs, "relayMode"> | { relayMode?: string | null }): boolean {
+  return prefs.relayMode === "on";
 }
 
 export interface HostsFile {

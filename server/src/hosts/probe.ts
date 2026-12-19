@@ -1,7 +1,8 @@
 import net from "node:net";
 import type { DashboardStore } from "../dashboard/store.js";
-import { effectiveRouteMode, planRoutes, routeLabel } from "../ssh/routes.js";
-import type { FriendHost, HostStatus, SshRouteMode } from "../types.js";
+import { socks5Connect } from "../ssh/socks.js";
+import { attemptLabel, planRoutes } from "../ssh/routes.js";
+import type { FriendHost, HostStatus, Socks5Prefs } from "../types.js";
 
 export function tcpProbe(host: string, port: number, timeoutMs: number): Promise<{ online: boolean; latencyMs: number | null; error: string | null }> {
   return new Promise((resolve) => {
@@ -24,6 +25,82 @@ export function tcpProbe(host: string, port: number, timeoutMs: number): Promise
     socket.once("connect", () => finish(true, null));
     socket.once("timeout", () => finish(false, "TCP probe timed out"));
     socket.on("error", (err) => finish(false, err.message));
+  });
+}
+
+export async function sshBannerProbe(
+  host: string,
+  port: number,
+  timeoutMs: number,
+  socks5?: Socks5Prefs | null,
+): Promise<{ online: boolean; latencyMs: number | null; error: string | null }> {
+  const started = Date.now();
+  let socket: net.Socket | undefined;
+  try {
+    socket = socks5?.enabled
+      ? await socks5Connect({ host: socks5.host, port: socks5.port }, { host, port }, timeoutMs)
+      : await connectTcp(host, port, timeoutMs);
+    const banner = await readSshBanner(socket, timeoutMs);
+    if (!banner.startsWith("SSH-2.0-")) {
+      return { online: false, latencyMs: null, error: "No SSH-2.0 banner" };
+    }
+    return { online: true, latencyMs: Date.now() - started, error: null };
+  } catch (err) {
+    return { online: false, latencyMs: null, error: err instanceof Error ? err.message : String(err) };
+  } finally {
+    socket?.destroy();
+  }
+}
+
+function connectTcp(host: string, port: number, timeoutMs: number): Promise<net.Socket> {
+  return new Promise((resolve, reject) => {
+    const socket = net.connect({ host, port });
+    const timer = setTimeout(() => {
+      socket.destroy();
+      reject(new Error("TCP probe timed out"));
+    }, timeoutMs);
+    socket.once("connect", () => {
+      clearTimeout(timer);
+      resolve(socket);
+    });
+    socket.once("error", (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+  });
+}
+
+function readSshBanner(socket: net.Socket, timeoutMs: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let buffer = "";
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(new Error("SSH banner timed out"));
+    }, timeoutMs);
+    const onData = (chunk: Buffer) => {
+      buffer += chunk.toString("utf8");
+      if (buffer.includes("\n") || buffer.length >= 8) {
+        cleanup();
+        resolve(buffer.trim());
+      }
+    };
+    const onError = (err: Error) => {
+      cleanup();
+      reject(err);
+    };
+    const onClose = () => {
+      cleanup();
+      reject(new Error("Connection closed before SSH banner"));
+    };
+    const cleanup = () => {
+      clearTimeout(timer);
+      socket.off("data", onData);
+      socket.off("error", onError);
+      socket.off("close", onClose);
+    };
+    socket.on("data", onData);
+    socket.once("error", onError);
+    socket.once("close", onClose);
   });
 }
 
@@ -50,7 +127,7 @@ export class ProbeService {
         error: null,
         activeRoute: null,
         activeRouteLabel: null,
-        routeMode: this.dashboard.getRoute(),
+        routeMode: "lab",
       }
     );
   }
@@ -60,13 +137,11 @@ export class ProbeService {
   }
 
   async probeHost(host: FriendHost): Promise<HostStatus> {
-    const globalRoute = this.dashboard.getRoute();
-    const mode: SshRouteMode = effectiveRouteMode(host, globalRoute);
     const previous = this.getStatus(host.id);
     const now = new Date().toISOString();
     let plan;
     try {
-      plan = planRoutes(host, globalRoute, this.dashboard.getSocks5());
+      plan = planRoutes(host, "lab", this.dashboard.getSocks5());
     } catch (err) {
       const status: HostStatus = {
         hostId: host.id,
@@ -77,7 +152,7 @@ export class ProbeService {
         error: err instanceof Error ? err.message : String(err),
         activeRoute: null,
         activeRouteLabel: null,
-        routeMode: mode,
+        routeMode: "lab",
       };
       this.statuses.set(host.id, status);
       return status;
@@ -85,9 +160,7 @@ export class ProbeService {
 
     const errors: string[] = [];
     for (const attempt of plan.attempts) {
-      const probeHost = attempt.socks5?.enabled ? attempt.socks5.host : attempt.endpoint.host;
-      const probePort = attempt.socks5?.enabled ? attempt.socks5.port : attempt.endpoint.port;
-      const result = await tcpProbe(probeHost, probePort, this.timeoutMs);
+      const result = await sshBannerProbe(attempt.endpoint.host, attempt.endpoint.port, this.timeoutMs, attempt.socks5);
       if (result.online) {
         const status: HostStatus = {
           hostId: host.id,
@@ -97,16 +170,16 @@ export class ProbeService {
           latencyMs: result.latencyMs,
           error: null,
           activeRoute: attempt.id,
-          activeRouteLabel: attempt.socks5?.enabled ? `${routeLabel(attempt.id)} SOCKS5` : routeLabel(attempt.id),
-          routeMode: mode,
+          activeRouteLabel: attemptLabel(attempt),
+          routeMode: "lab",
         };
         this.statuses.set(host.id, status);
         return status;
       }
       errors.push(
         attempt.socks5?.enabled
-          ? `${routeLabel(attempt.id)} SOCKS5 ${probeHost}:${probePort}: ${result.error ?? "unreachable"}`
-          : `${routeLabel(attempt.id)} ${attempt.endpoint.host}:${attempt.endpoint.port}: ${result.error ?? "unreachable"}`,
+          ? `SOCKS5 ${attempt.socks5.host}:${attempt.socks5.port} → ${attempt.endpoint.host}:${attempt.endpoint.port}: ${result.error ?? "unreachable"}`
+          : `Direct ${attempt.endpoint.host}:${attempt.endpoint.port}: ${result.error ?? "unreachable"}`,
       );
     }
 
@@ -119,7 +192,7 @@ export class ProbeService {
       error: errors.join("; ") || "No SSH route reachable",
       activeRoute: null,
       activeRouteLabel: null,
-      routeMode: mode,
+      routeMode: "lab",
     };
     this.statuses.set(host.id, status);
     return status;

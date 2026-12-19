@@ -1,3 +1,6 @@
 {
-  "sshRoute": "auto"
+  "socks5Enabled": true,
+  "socks5Host": "127.0.0.1",
+  "socks5Port": 1080,
+  "relayMode": "off"
 }

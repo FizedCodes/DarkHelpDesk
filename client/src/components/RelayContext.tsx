@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { api } from "../api";
-import type { AppSettings, RelayModePref, SshRouteMode } from "../types";
+import type { AppSettings, RelayModePref } from "../types";
 
 interface RelayContextValue {
   relayMode: RelayModePref;
@@ -14,23 +14,19 @@ const STORAGE_KEY = "dhd.relayMode";
 
 function readStoredMode(): RelayModePref | null {
   const raw = localStorage.getItem(STORAGE_KEY);
-  return raw === "auto" || raw === "on" || raw === "off" ? raw : null;
+  if (raw === "on") return "on";
+  if (raw === "off" || raw === "auto") return "off";
+  return null;
 }
 
-export function resolveRelayEnabled(mode: RelayModePref, sshRoute: SshRouteMode): boolean {
-  if (mode === "on") return true;
-  if (mode === "off") return false;
-  return sshRoute === "grokbot";
-}
-
-export function RelayProvider({ sshRoute, children }: { sshRoute: SshRouteMode; children: ReactNode }) {
-  const [relayMode, setRelayModeState] = useState<RelayModePref>(() => readStoredMode() ?? "auto");
+export function RelayProvider({ children }: { children: ReactNode }) {
+  const [relayMode, setRelayModeState] = useState<RelayModePref>(() => readStoredMode() ?? "off");
 
   useEffect(() => {
     void api<AppSettings>("/api/settings")
       .then((settings) => {
         const stored = readStoredMode();
-        const next = stored ?? settings.relayMode ?? "auto";
+        const next = stored ?? (settings.relayMode === "on" ? "on" : "off");
         setRelayModeState(next);
         if (stored && stored !== settings.relayMode) {
           void api("/api/settings/relay-mode", { method: "PUT", body: JSON.stringify({ relayMode: stored }) });
@@ -40,12 +36,13 @@ export function RelayProvider({ sshRoute, children }: { sshRoute: SshRouteMode; 
   }, []);
 
   const setRelayMode = useCallback(async (mode: RelayModePref) => {
-    setRelayModeState(mode);
-    localStorage.setItem(STORAGE_KEY, mode);
-    await api("/api/settings/relay-mode", { method: "PUT", body: JSON.stringify({ relayMode: mode }) });
+    const next = mode === "on" ? "on" : "off";
+    setRelayModeState(next);
+    localStorage.setItem(STORAGE_KEY, next);
+    await api("/api/settings/relay-mode", { method: "PUT", body: JSON.stringify({ relayMode: next }) });
   }, []);
 
-  const relayEnabled = resolveRelayEnabled(relayMode, sshRoute);
+  const relayEnabled = relayMode === "on";
 
   const toggleRelay = useCallback(async () => {
     await setRelayMode(relayEnabled ? "off" : "on");

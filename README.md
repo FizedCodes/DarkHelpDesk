@@ -13,13 +13,13 @@ This is a local code-only application. Do not publish it to a public web host.
 - Visible repair runner that opens a PowerShell/CMD window on the friend's desktop, then removes the one-shot task
 - Live tail of `live-session.log` and a file browser for per-friend session archives
 - Optional dashboard PIN, localhost bind by default, and Windows helper scripts
-- SSH Host / Route selector for Auto failover, Grok Bot reverse-forward ports, or direct Lab ZeroTier/jump endpoints
+- Lab Docker SOCKS5 bridge (`127.0.0.1:1080`) as the default path to friend `10.241.x.x:22` SSH endpoints
 - On-demand Remote Desktop over SSH-tunneled VNC/`noVNC`, with a temporary SYSTEM service and automatic cleanup
 - SFTP file browser plus a one-level TreeSize Lite scanner and Quick Bloat Check
 - Processes tab: silent live process table (CPU, RAM, GPU, disk impact, executable path), Show in Files, and guarded Kill
 - One-click Network Check for SSH latency, throughput, Wi-Fi/adapter details, and Remote Desktop readiness
-- Temporary LAN/router passthrough tunnels that follow the selected SSH Host route, plus a dashboard reverse proxy so router pages work from Tailscale/LTE
-- Optional Grok Bot SOCKS5 bridge and ZeroTier Central auto-discovery
+- Temporary LAN/router passthrough tunnels over the Lab SOCKS5 or Direct SSH path, plus a dashboard reverse proxy so router pages work from Tailscale/LTE
+- Low-Data Mode for weak Wi-Fi/NAT or LTE, plus optional ZeroTier Central auto-discovery
 
 ## Requirements
 
@@ -47,8 +47,8 @@ Important `.env` values:
 | `LOG_ROOT` | `./data/logs` | Scan, screenshot, and live-session archives. On Lab use `D:\Lab\PC Help logs`. |
 | `CONFIG_PATH` | `./config/hosts.json` | Friend PC inventory. |
 | `DASHBOARD_PIN` | empty | Optional PIN. Set this if the dashboard is reachable beyond localhost. |
-| `PROBE_INTERVAL_MS` | `15000` | Background TCP probe interval. |
-| `PROBE_TIMEOUT_MS` | `2000` | TCP probe timeout. |
+| `PROBE_INTERVAL_MS` | `15000` | Background SSH-banner probe interval. |
+| `PROBE_TIMEOUT_MS` | `2000` | SSH-banner probe timeout. |
 | `VNC_TOOLS_DIR` | `./tools/vnc` | Lab folder for the portable VNC server binary. |
 | `TUNNEL_PORT_START` | `18080` | First local port used by LAN tunnels. |
 | `TUNNEL_PORT_END` | `18180` | Last local port used by LAN tunnels. |
@@ -56,15 +56,13 @@ Important `.env` values:
 
 `config/hosts.json` is gitignored. Each host stores a friendly name, hostname, ZeroTier IP, SSH username, SSH port, path to the private key **on Lab**, and notes.
 
-Each host can also define SSH routes:
+Each host can also define a direct Lab SSH endpoint:
 
-- `routes.lab`: direct Lab path, usually the ZeroTier IP and port `22`, or a custom jump host/port
-- `routes.grokbot`: reverse-forwarded local endpoint such as `127.0.0.1:2201`
-- `routeOverride`: `inherit`, `auto`, `grokbot`, or `lab`
-- `primaryRoute`: which route Auto tries first
-- `autoFailover`: whether Auto should try the secondary route when the primary is unreachable
+- `routes.lab`: used when SOCKS5 is turned off, usually the ZeroTier IP and port `22`, or a custom jump host/port
 
-The global SSH Host selector lives in the top bar and Settings. It is saved to `config/dashboard.json`. A per-host override on the card or edit modal wins over the global selection. Status checks, the browser console, silent scans, screenshots, and visible actions all use the resolved route. When Auto succeeds, the card and console show `via Lab` or `via Grok Bot`.
+Older `hosts.json` files may still contain `routes.grokbot`, `routeOverride`, `primaryRoute`, and `autoFailover`. DarkHelpDesk loads those fields without error and ignores them for routing.
+
+`config/dashboard.json` stores the Lab Docker SOCKS5 bridge (`socks5Enabled`, default `true`, `socks5Host` `127.0.0.1`, `socks5Port` `1080`) and Low-Data Mode (`relayMode`: `off` or `on`, default `off`). Status checks, the browser console, silent scans, screenshots, files, processes, Network Check, LAN tunnels, Remote Desktop, and `/api/status` all go through SOCKS5 to `10.241.x.x:22` while SOCKS5 is enabled. Turn SOCKS5 off only when Lab can reach those addresses directly. Cards and the console show `via SOCKS5` or `via Direct`. A host is Online only after DarkHelpDesk receives an `SSH-2.0-` banner.
 
 ## Local development
 
@@ -148,7 +146,7 @@ The Files tab uses the SSH SFTP subsystem. Browse with the directory tree, bread
 
 ## Processes
 
-The **Processes** tab takes a silent, read-only snapshot over the selected SSH route (`Grok Bot`, `Lab`, or `Auto`). Press **Refresh**, or turn on auto-refresh every 5 s or 10 s. Auto-refresh is off by default and pauses while the browser tab is hidden. Each snapshot samples `Win32_Process` twice about one second apart:
+The **Processes** tab takes a silent, read-only snapshot over Lab SOCKS5 or Direct SSH. Press **Refresh**, or turn on auto-refresh every 5 s or 10 s. Auto-refresh is off by default and pauses while the browser tab is hidden. The sticky load bar polls every 5 s, or every 10 s while Low-Data Mode is ON. Each snapshot samples `Win32_Process` twice about one second apart:
 
 - **CPU %** is normalized across logical cores, like Task Manager.
 - **RAM** is the working set.
@@ -166,9 +164,11 @@ Search by name, PID, or path, sort by Name, PID, CPU, RAM, GPU, or Disk, and tog
 
 ## LAN / router tunnel
 
-The LAN Tunnel panel detects the friend PC default gateway and can open router admin on ports 80 or 443. You can also enter a custom private LAN target such as `192.168.100.1:80`. DarkHelpDesk still binds a temporary listener on Lab using `BIND_HOST` and a free port from `TUNNEL_PORT_START`–`TUNNEL_PORT_END`, then forwards that port over the selected SSH route (`Grok Bot`, `Lab`, or `Auto`). HTTP and HTTPS tunnels also bind a root-path reverse proxy on `0.0.0.0` at that same temporary port, so Tailscale/LTE browsers can open `http://<dashboard-host>:<port>/` with native router SPA paths. The proxy forwards WebSocket upgrades, accepts self-signed router certificates, and strips `X-Frame-Options` plus CSP `frame-ancestors` so the embedded preview can render. **Close Tunnel** tears the listener down immediately, and idle tunnels expire automatically.
+The LAN Tunnel panel detects the friend PC default gateway and can open router admin on ports 80 or 443. You can also enter a custom private LAN target such as `192.168.100.1:80`. DarkHelpDesk still binds a temporary listener on Lab using `BIND_HOST` and a free port from `TUNNEL_PORT_START`–`TUNNEL_PORT_END`, then forwards that port over Lab SOCKS5 or Direct SSH. HTTP and HTTPS tunnels also bind a root-path reverse proxy on `0.0.0.0` at that same temporary port, so Tailscale/LTE browsers can open `http://<dashboard-host>:<port>/` with native router SPA paths. The proxy forwards WebSocket upgrades, accepts self-signed router certificates, and strips `X-Frame-Options` plus CSP `frame-ancestors` so the embedded preview can render. **Close Tunnel** tears the listener down immediately, and idle tunnels expire automatically.
 
-Grok Bot can use a single local SOCKS5 proxy (`127.0.0.1:1080` by default) to reach any `10.241.x.x:22` friend PC. Existing per-host reverse-forward ports remain as fallback. Optional ZeroTier Central API credentials in Settings enable **Sync / Discover from ZeroTier**.
+Lab runs an isolated ZeroTier + SOCKS5 Docker container at `127.0.0.1:1080`. DarkHelpDesk uses that bridge by default to reach any `10.241.x.x:22` friend PC. Optional ZeroTier Central API credentials in Settings enable **Sync / Discover from ZeroTier**.
+
+**Low-Data Mode** is OFF by default. OFF uses lossless PNG screenshots, Quality 6 VNC, and 5 s Processes load polling. ON uses quality-85 JPEG screenshots, Quality 4 VNC, cached `%TEMP%\DarkHelpDesk-VNC\` binaries, and 10 s Processes load polling.
 
 ## Silent diagnostics
 
@@ -214,4 +214,4 @@ You can also run custom PowerShell. The remote window prints each step and close
 npm test
 ```
 
-The suite covers host config CRUD/validation, live-log formatting and archiving, archive path-traversal protection, SSH route planning/failover, the main API endpoints, SFTP path validation, monitor-bounds parsing, network verdicts, tunnel lifecycle/cleanup, Remote Desktop / Files / Network / LAN Tunnel routes, the tunnel reverse proxy, SOCKS5 dialer/fallback, scan/VNC progress, and ZeroTier discovery.
+The suite covers host config CRUD/validation, live-log formatting and archiving, archive path-traversal protection, Lab SOCKS5 route planning, SSH-banner probes, Low-Data Mode defaults, the main API endpoints, SFTP path validation, monitor-bounds parsing, network verdicts, tunnel lifecycle/cleanup, Remote Desktop / Files / Network / LAN Tunnel routes, the tunnel reverse proxy, the SOCKS5 dialer, scan/VNC progress, and ZeroTier discovery.

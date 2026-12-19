@@ -11,66 +11,42 @@ export interface RoutePlan {
   attempts: RouteAttempt[];
 }
 
-export function routeLabel(route: SshRouteId): string {
-  return route === "grokbot" ? "Grok Bot" : "Lab";
+export function routeLabel(_route?: SshRouteId): string {
+  return "Lab";
 }
 
-export function effectiveRouteMode(host: FriendHost, globalRoute: SshRouteMode): SshRouteMode {
-  return host.routeOverride === "inherit" ? globalRoute : host.routeOverride;
+export function pathLabel(socks5Enabled: boolean): string {
+  return socks5Enabled ? "SOCKS5" : "Direct";
 }
 
-export function endpointFor(host: FriendHost, route: SshRouteId, socks5?: Socks5Prefs | null): RouteEndpoint | null {
-  if (route === "lab") {
-    return host.routes.lab ?? { host: host.zerotierIp, port: host.sshPort };
-  }
+export function attemptLabel(attempt: RouteAttempt): string {
+  return pathLabel(Boolean(attempt.socks5?.enabled));
+}
+
+export function effectiveRouteMode(_host: FriendHost, _globalRoute: SshRouteMode): SshRouteMode {
+  return "lab";
+}
+
+export function endpointFor(host: FriendHost, _route?: SshRouteId, socks5?: Socks5Prefs | null): RouteEndpoint | null {
   if (socks5?.enabled) {
     return { host: host.zerotierIp, port: host.sshPort };
   }
-  return host.routes.grokbot;
+  return host.routes.lab ?? { host: host.zerotierIp, port: host.sshPort };
 }
 
-export function planRoutes(host: FriendHost, globalRoute: SshRouteMode, socks5?: Socks5Prefs | null): RoutePlan {
-  const mode = effectiveRouteMode(host, globalRoute);
-  if (mode === "grokbot" || mode === "lab") {
-    const attempts = attemptsFor(host, mode, socks5);
-    if (attempts.length === 0) {
-      throw Object.assign(new Error(`${routeLabel(mode)} route is not configured for ${host.name}`), { status: 400 });
-    }
-    return { mode, attempts };
+export function planRoutes(host: FriendHost, _globalRoute?: SshRouteMode, socks5?: Socks5Prefs | null): RoutePlan {
+  const endpoint = endpointFor(host, "lab", socks5);
+  if (!endpoint) {
+    throw Object.assign(new Error(`SSH endpoint is not configured for ${host.name}`), { status: 400 });
   }
-
-  const primary = host.primaryRoute;
-  const secondary: SshRouteId = primary === "lab" ? "grokbot" : "lab";
-  const attempts: RouteAttempt[] = [];
-  attempts.push(...attemptsFor(host, primary, socks5));
-  if (host.autoFailover) {
-    attempts.push(...attemptsFor(host, secondary, socks5));
-  }
-  if (attempts.length === 0) {
-    attempts.push({
-      id: "lab",
-      endpoint: { host: host.zerotierIp, port: host.sshPort },
-    });
-  }
-  return { mode, attempts };
-}
-
-function attemptsFor(host: FriendHost, route: SshRouteId, socks5?: Socks5Prefs | null): RouteAttempt[] {
-  if (route === "lab") {
-    const endpoint = endpointFor(host, "lab", socks5);
-    return endpoint ? [{ id: "lab", endpoint }] : [];
-  }
-
-  const attempts: RouteAttempt[] = [];
-  if (socks5?.enabled) {
-    attempts.push({
-      id: "grokbot",
-      endpoint: { host: host.zerotierIp, port: host.sshPort },
-      socks5: { enabled: true, host: socks5.host, port: socks5.port },
-    });
-  }
-  if (host.routes.grokbot) {
-    attempts.push({ id: "grokbot", endpoint: host.routes.grokbot });
-  }
-  return attempts;
+  return {
+    mode: "lab",
+    attempts: [
+      {
+        id: "lab",
+        endpoint,
+        socks5: socks5?.enabled ? { enabled: true, host: socks5.host, port: socks5.port } : undefined,
+      },
+    ],
+  };
 }

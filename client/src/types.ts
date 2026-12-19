@@ -1,7 +1,7 @@
 export type SshRouteId = "grokbot" | "lab";
 export type SshRouteMode = "auto" | SshRouteId;
 export type HostRouteOverride = "inherit" | SshRouteMode;
-export type RelayModePref = "auto" | "on" | "off";
+export type RelayModePref = "on" | "off";
 
 export interface RouteEndpoint {
   host: string;
@@ -134,13 +134,6 @@ export function hostToInput(host: FriendHost): HostInput {
     primaryRoute: host.primaryRoute ?? "lab",
     autoFailover: host.autoFailover ?? true,
   };
-}
-
-export function routeModeLabel(mode: SshRouteMode | HostRouteOverride): string {
-  if (mode === "auto") return "Auto (Failover)";
-  if (mode === "grokbot") return "Grok Bot";
-  if (mode === "lab") return "Lab";
-  return "Inherit global";
 }
 
 export type ProcessImpact = "high" | "medium" | "low";

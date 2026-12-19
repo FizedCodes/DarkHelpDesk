@@ -11,7 +11,6 @@ import {
   sftpReaddir,
   type SshGateway,
 } from "../ssh/client.js";
-import { routeLabel } from "../ssh/routes.js";
 import type { FriendHost, JobRecord } from "../types.js";
 import { CAPTURE_DIR, captureCleanupScript, captureOrchestratorScript, screenshotNamePattern, type CaptureOptions } from "./script.js";
 
@@ -54,8 +53,8 @@ async function runScreenshotCapture(
 
   let remoteCleaned = false;
   try {
-    const files = await ssh.withSsh(host, async (conn, route) => {
-      await emit(`Connected via ${routeLabel(route)}`);
+    const files = await ssh.withSsh(host, async (conn) => {
+      await emit(`Connected via ${ssh.pathLabel()}`);
       try {
         const start = await execCommand(conn, powershellCommand(captureOrchestratorScript(taskName, options)), { timeoutMs: 60_000 });
         if (start.code && start.code !== 0) {

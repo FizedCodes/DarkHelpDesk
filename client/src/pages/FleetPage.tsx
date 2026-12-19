@@ -10,7 +10,7 @@ import { LogView } from "../components/LogView";
 import { ProgressBanner } from "../components/ProgressBanner";
 import { useRelay } from "../components/RelayContext";
 import { withHostParam } from "../hostQuery";
-import { hostToInput, type FriendHost, type HostInput, type HostRouteOverride, type JobRecord, type ZeroTierMember } from "../types";
+import { type FriendHost, type HostInput, type JobRecord, type ZeroTierMember } from "../types";
 
 function formatSeen(value: string | null | undefined): string {
   if (!value) return "Never";
@@ -61,20 +61,6 @@ export function FleetPage() {
     if (!ok) return;
     await api(`/api/hosts/${host.id}`, { method: "DELETE" });
     await reloadHosts();
-  };
-
-  const setHostRoute = async (host: FriendHost, routeOverride: HostRouteOverride) => {
-    try {
-      await api(`/api/hosts/${host.id}`, {
-        method: "PUT",
-        body: JSON.stringify({ ...hostToInput(host), routeOverride }),
-      });
-      await api(`/api/hosts/${host.id}/probe`, { method: "POST" });
-      await reloadHosts();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-      await reloadHosts();
-    }
   };
 
   const refresh = async () => {
@@ -208,19 +194,6 @@ export function FleetPage() {
                 {active.name} · {active.hostname}
               </div>
             </div>
-            <label className="text-sm text-[var(--muted)]">
-              Host Route Override
-              <select
-                className="input mt-1"
-                value={active.routeOverride ?? "inherit"}
-                onChange={(e) => void setHostRoute(active, e.target.value as HostRouteOverride)}
-              >
-                <option value="inherit">Inherit global SSH Host</option>
-                <option value="auto">Auto (Failover)</option>
-                <option value="grokbot">Grok Bot</option>
-                <option value="lab">Lab</option>
-              </select>
-            </label>
           </div>
           <div className="flex flex-wrap gap-2">
             <button className="btn btn-accent" onClick={() => void startScan(active)}>

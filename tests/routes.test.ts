@@ -2,15 +2,17 @@ import net from "node:net";
 import { describe, expect, it } from "vitest";
 import { DashboardStore } from "../server/src/dashboard/store.js";
 import { parseHostInput, parseHostsFile } from "../server/src/hosts/schema.js";
-import { ProbeService } from "../server/src/hosts/probe.js";
+import { ProbeService, sshBannerProbe } from "../server/src/hosts/probe.js";
 import { planRoutes } from "../server/src/ssh/routes.js";
 import { makeTempEnv, sampleHost } from "./helpers.js";
 
-function listen(port = 0): Promise<{ port: number; close: () => Promise<void> }> {
+function listenBanner(banner: string | null): Promise<{ port: number; close: () => Promise<void> }> {
   return new Promise((resolve, reject) => {
-    const server = net.createServer();
+    const server = net.createServer((socket) => {
+      if (banner) socket.write(`${banner}\r\n`);
+    });
     server.once("error", reject);
-    server.listen(port, "127.0.0.1", () => {
+    server.listen(0, "127.0.0.1", () => {
       const address = server.address();
       if (!address || typeof address === "string") {
         reject(new Error("Failed to bind test port"));
@@ -27,7 +29,52 @@ function listen(port = 0): Promise<{ port: number; close: () => Promise<void> }>
   });
 }
 
-describe("SSH route planning and failover", () => {
+function listenSocks(targetPort: number): Promise<{ port: number; close: () => Promise<void> }> {
+  const server = net.createServer((socket) => {
+    let stage: "greeting" | "connect" | "pipe" = "greeting";
+    let dest: net.Socket | null = null;
+    let pending = Buffer.alloc(0);
+    const handle = (chunk: Buffer) => {
+      pending = Buffer.concat([pending, chunk]);
+      if (stage === "greeting") {
+        if (pending.length < 3) return;
+        pending = pending.subarray(3);
+        socket.write(Buffer.from([0x05, 0x00]));
+        stage = "connect";
+      }
+      if (stage === "connect") {
+        if (pending.length < 10) return;
+        pending = Buffer.alloc(0);
+        dest = net.connect(targetPort, "127.0.0.1", () => {
+          socket.write(Buffer.from([0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0]));
+          stage = "pipe";
+          dest?.pipe(socket);
+          socket.pipe(dest!);
+        });
+        dest.on("error", () => socket.destroy());
+      }
+    };
+    socket.on("data", handle);
+  });
+  return new Promise((resolve, reject) => {
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      if (!address || typeof address === "string") {
+        reject(new Error("socks bind failed"));
+        return;
+      }
+      resolve({
+        port: address.port,
+        close: () =>
+          new Promise((done, fail) => {
+            server.close((err) => (err ? fail(err) : done()));
+          }),
+      });
+    });
+  });
+}
+
+describe("SSH route planning and Lab SOCKS5 probes", () => {
   it("normalizes legacy hosts to a Lab route and inherit override", () => {
     const parsed = parseHostInput(sampleHost);
     expect(parsed.routes.lab).toEqual({ host: "10.241.0.10", port: 22 });
@@ -37,7 +84,7 @@ describe("SSH route planning and failover", () => {
     expect(parsed.autoFailover).toBe(true);
   });
 
-  it("accepts Grok Bot reverse-forward endpoints and Lab jump hosts", () => {
+  it("still parses legacy Grok Bot reverse-forward fields without using them", () => {
     const parsed = parseHostInput({
       ...sampleHost,
       routes: {
@@ -49,6 +96,9 @@ describe("SSH route planning and failover", () => {
       autoFailover: true,
     });
     expect(parsed.routes.grokbot).toEqual({ host: "127.0.0.1", port: 2201 });
+    const host = { id: "1", ...parsed };
+    expect(planRoutes(host, "grokbot", { enabled: true, host: "127.0.0.1", port: 1080 }).attempts).toHaveLength(1);
+    expect(planRoutes(host, "auto").attempts[0]?.endpoint).toEqual({ host: "10.241.0.10", port: 22 });
   });
 
   it("reads mixed legacy and routed hosts from hosts.json", () => {
@@ -68,60 +118,89 @@ describe("SSH route planning and failover", () => {
     expect(hosts[1]?.routes.grokbot?.port).toBe(2202);
   });
 
-  it("plans a single route when Grok Bot or Lab is selected", () => {
-    const host = { id: "1", ...parseHostInput({
-      ...sampleHost,
-      routes: { grokbot: { host: "127.0.0.1", port: 2201 } },
-    }) };
-    expect(planRoutes(host, "lab").attempts.map((item) => item.id)).toEqual(["lab"]);
-    expect(planRoutes(host, "grokbot").attempts[0]?.endpoint).toEqual({ host: "127.0.0.1", port: 2201 });
+  it("plans a single Lab SOCKS5 attempt to the ZeroTier SSH endpoint", () => {
+    const host = { id: "1", ...parseHostInput(sampleHost) };
+    const plan = planRoutes(host, "auto", { enabled: true, host: "127.0.0.1", port: 1080 });
+    expect(plan.attempts).toHaveLength(1);
+    expect(plan.attempts[0]?.id).toBe("lab");
+    expect(plan.attempts[0]?.endpoint).toEqual({ host: "10.241.0.10", port: 22 });
+    expect(plan.attempts[0]?.socks5).toEqual({ enabled: true, host: "127.0.0.1", port: 1080 });
   });
 
-  it("fails over from the primary route to the secondary route in Auto mode", () => {
-    const host = { id: "1", ...parseHostInput({
-      ...sampleHost,
-      routes: { grokbot: { host: "127.0.0.1", port: 2201 } },
-      primaryRoute: "lab",
-      autoFailover: true,
-    }) };
-    expect(planRoutes(host, "auto").attempts.map((item) => item.id)).toEqual(["lab", "grokbot"]);
+  it("plans a direct Lab attempt when SOCKS5 is turned off", () => {
+    const host = {
+      id: "1",
+      ...parseHostInput({
+        ...sampleHost,
+        routes: { lab: { host: "127.0.0.1", port: 2222 } },
+      }),
+    };
+    const plan = planRoutes(host, "lab", { enabled: false, host: "127.0.0.1", port: 1080 });
+    expect(plan.attempts).toHaveLength(1);
+    expect(plan.attempts[0]?.endpoint).toEqual({ host: "127.0.0.1", port: 2222 });
+    expect(plan.attempts[0]?.socks5).toBeUndefined();
   });
 
-  it("honors a per-host override over the global SSH route", () => {
-    const host = { id: "1", ...parseHostInput({
-      ...sampleHost,
-      routes: { grokbot: { host: "127.0.0.1", port: 2201 } },
-      routeOverride: "grokbot",
-    }) };
-    expect(planRoutes(host, "lab").attempts.map((item) => item.id)).toEqual(["grokbot"]);
+  it("requires an SSH-2.0 banner before marking a host online", async () => {
+    const silent = await listenBanner(null);
+    const ssh = await listenBanner("SSH-2.0-OpenSSH_9.6");
+    const silentResult = await sshBannerProbe("127.0.0.1", silent.port, 250);
+    const sshResult = await sshBannerProbe("127.0.0.1", ssh.port, 250);
+    await silent.close();
+    await ssh.close();
+    expect(silentResult.online).toBe(false);
+    expect(sshResult.online).toBe(true);
   });
 
-  it("marks a host online via the secondary route when the primary port is closed", async () => {
-    const secondary = await listen();
+  it("probes through SOCKS5 and ignores a TCP-only listener", async () => {
+    const silent = await listenBanner(null);
+    const ssh = await listenBanner("SSH-2.0-DarkHelpDesk");
+    const silentSocks = await listenSocks(silent.port);
+    const sshSocks = await listenSocks(ssh.port);
+
     const { env } = await makeTempEnv();
     const dashboard = new DashboardStore(env.dashboardPath);
     await dashboard.load();
-    await dashboard.setRoute("auto");
+    await dashboard.setSocks5({ enabled: true, host: "127.0.0.1", port: silentSocks.port });
 
     const host = {
-      id: "failover-host",
+      id: "probe-host",
+      ...parseHostInput(sampleHost),
+    };
+    const probes = new ProbeService(300, 60000, async () => [host], dashboard);
+    const offline = await probes.probeHost(host);
+    expect(offline.online).toBe(false);
+
+    await dashboard.setSocks5({ enabled: true, host: "127.0.0.1", port: sshSocks.port });
+    const online = await probes.probeHost(host);
+    expect(online.online).toBe(true);
+    expect(online.activeRouteLabel).toBe("SOCKS5");
+
+    await silent.close();
+    await ssh.close();
+    await silentSocks.close();
+    await sshSocks.close();
+  });
+
+  it("marks a direct host online only after the SSH banner arrives", async () => {
+    const ssh = await listenBanner("SSH-2.0-OpenSSH_9.6");
+    const { env } = await makeTempEnv();
+    const dashboard = new DashboardStore(env.dashboardPath);
+    await dashboard.load();
+    await dashboard.setSocks5({ enabled: false, host: "127.0.0.1", port: 1080 });
+
+    const host = {
+      id: "direct-host",
       ...parseHostInput({
         ...sampleHost,
-        routes: {
-          lab: { host: "127.0.0.1", port: 1 },
-          grokbot: { host: "127.0.0.1", port: secondary.port },
-        },
-        primaryRoute: "lab",
-        autoFailover: true,
+        routes: { lab: { host: "127.0.0.1", port: ssh.port } },
       }),
     };
-
     const probes = new ProbeService(300, 60000, async () => [host], dashboard);
     const status = await probes.probeHost(host);
-    await secondary.close();
+    await ssh.close();
 
     expect(status.online).toBe(true);
-    expect(status.activeRoute).toBe("grokbot");
-    expect(status.activeRouteLabel).toBe("Grok Bot");
+    expect(status.activeRouteLabel).toBe("Direct");
   });
 });

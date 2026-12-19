@@ -16,9 +16,7 @@ export function TerminalPane({ host }: { host: FriendHost }) {
   const fitRef = useRef<FitAddon | null>(null);
   const socketRef = useRef<WebSocket | null>(null);
   const [status, setStatus] = useState("Disconnected");
-  const [routeLabel, setRouteLabel] = useState<string | null>(
-    host.status?.activeRouteLabel ?? (host.routeOverride === "grokbot" ? "Grok Bot" : host.routeOverride === "lab" ? "Lab" : null),
-  );
+  const [routeLabel, setRouteLabel] = useState<string | null>(host.status?.activeRouteLabel ?? null);
   const [mirror, setMirror] = useState(false);
   const [connected, setConnected] = useState(false);
 

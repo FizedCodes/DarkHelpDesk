@@ -2,7 +2,6 @@ import { JobStore } from "../jobs.js";
 import { formatBanner, formatLiveLine } from "../logs/format.js";
 import { LiveLog } from "../logs/live.js";
 import { execCommand, powershellCommand, type SshGateway } from "../ssh/client.js";
-import { routeLabel } from "../ssh/routes.js";
 import type { FriendHost, JobRecord } from "../types.js";
 import { oneShotTaskCleanupPs, oneShotTaskSettingsPs } from "../remote/hidden-task.js";
 
@@ -124,8 +123,8 @@ async function runVisibleAction(
   await emit(`Launching visible action: ${title}`);
 
   try {
-    await ssh.withSsh(host, async (conn, route) => {
-      await emit(`Connected via ${routeLabel(route)}`);
+    await ssh.withSsh(host, async (conn) => {
+      await emit(`Connected via ${ssh.pathLabel()}`);
       const started = await execCommand(conn, powershellCommand(visibleOrchestrator(taskName, script)), { timeoutMs: 60_000 });
       if (started.code && started.code !== 0) {
         throw new Error(started.stderr.trim() || started.stdout.trim() || "Failed to start visible action");

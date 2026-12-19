@@ -175,23 +175,25 @@ describe("cached VNC binaries and relay screenshots", () => {
   });
 });
 
-describe("relay mode settings", () => {
-  it("defaults ON for Grok Bot unless overridden and persists the preference", async () => {
-    expect(resolveRelayMode({ relayMode: "auto", sshRoute: "grokbot" })).toBe(true);
-    expect(resolveRelayMode({ relayMode: "auto", sshRoute: "lab" })).toBe(false);
-    expect(resolveRelayMode({ relayMode: "off", sshRoute: "grokbot" })).toBe(false);
+describe("low-data mode settings", () => {
+  it("defaults OFF, treats legacy auto as OFF, and persists the ON/OFF toggle", async () => {
+    expect(resolveRelayMode({ relayMode: "auto" })).toBe(false);
+    expect(resolveRelayMode({ relayMode: "off" })).toBe(false);
+    expect(resolveRelayMode({ relayMode: "on" })).toBe(true);
 
     const { app } = await makeTempEnv();
     const initial = await request(app).get("/api/settings");
-    expect(initial.body.relayMode).toBe("auto");
+    expect(initial.body.relayMode).toBe("off");
     expect(initial.body.relayEnabled).toBe(false);
 
-    await request(app).put("/api/settings/ssh-route").send({ sshRoute: "grokbot" });
-    const grok = await request(app).get("/api/settings");
-    expect(grok.body.relayEnabled).toBe(true);
+    const enabled = await request(app).put("/api/settings/relay-mode").send({ relayMode: "on" });
+    expect(enabled.body.relayMode).toBe("on");
+    expect(enabled.body.relayEnabled).toBe(true);
 
-    const saved = await request(app).put("/api/settings/relay-mode").send({ relayMode: "off" });
-    expect(saved.body.relayEnabled).toBe(false);
+    const legacy = await request(app).put("/api/settings/relay-mode").send({ relayMode: "auto" });
+    expect(legacy.body.relayMode).toBe("off");
+    expect(legacy.body.relayEnabled).toBe(false);
+
     const settings = await request(app).get("/api/settings");
     expect(settings.body.relayMode).toBe("off");
     expect(settings.body.relayEnabled).toBe(false);

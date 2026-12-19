@@ -2,7 +2,7 @@ import type { Express } from "express";
 import { z } from "zod";
 import type { AppContext } from "../app.js";
 import { execCommand, powershellCommand } from "../ssh/client.js";
-import { routeLabel } from "../ssh/routes.js";
+import { pathLabel } from "../ssh/routes.js";
 import { isProtectedProcess } from "./guard.js";
 import { parseKillOutput, parseProcessOutput, ProcessParseError } from "./parse.js";
 import { killProcessScript, LOAD_QUERY_SCRIPT, parseLoadOutput, PROCESS_QUERY_SCRIPT } from "./script.js";
@@ -37,7 +37,7 @@ export function registerProcessRoutes(app: Express, ctx: AppContext): void {
         const output = await execCommand(conn, powershellCommand(PROCESS_QUERY_SCRIPT), { timeoutMs: QUERY_TIMEOUT_MS });
         return { snapshot: parseProcessOutput(output.stdout), route };
       });
-      res.json({ ...result.snapshot, route: result.route, routeLabel: routeLabel(result.route) });
+      res.json({ ...result.snapshot, route: result.route, routeLabel: pathLabel(ctx.dashboard.getSocks5().enabled) });
     } catch (err) {
       if (err instanceof ProcessParseError) {
         res.status(502).json({ error: err.message });

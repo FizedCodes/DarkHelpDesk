@@ -7,7 +7,6 @@ import { stripAnsi } from "./logs/format.js";
 import { formatLiveLine } from "./logs/format.js";
 import { LiveLog } from "./logs/live.js";
 import { openShell, type SshGateway } from "./ssh/client.js";
-import { routeLabel } from "./ssh/routes.js";
 
 interface ConsoleMessage {
   type: string;
@@ -77,7 +76,7 @@ async function handleConsole(
       send(socket, {
         type: "route",
         route: planned.id,
-        label: routeLabel(planned.id),
+        label: ssh.pathLabel(),
         endpoint: `${planned.endpoint.host}:${planned.endpoint.port}`,
       });
     }
@@ -106,10 +105,10 @@ async function handleConsole(
     send(socket, {
       type: "route",
       route: resolved.route,
-      label: routeLabel(resolved.route),
+      label: ssh.pathLabel(),
       endpoint: `${resolved.endpointHost}:${resolved.endpointPort}`,
     });
-    send(socket, { type: "status", message: `SSH session ready via ${routeLabel(resolved.route)}` });
+    send(socket, { type: "status", message: `SSH session ready via ${ssh.pathLabel()}` });
 
     stream.on("data", (chunk: Buffer) => {
       const data = chunk.toString("utf8");

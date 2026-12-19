@@ -6,7 +6,7 @@ import type { SshRouteId } from "../server/src/types.js";
 import { createFakeConn, type FakeResult } from "./fake-ssh.js";
 import { makeTempEnv, sampleHost } from "./helpers.js";
 
-async function setup(handler?: (script: string) => FakeResult, route: SshRouteId = "grokbot") {
+async function setup(handler?: (script: string) => FakeResult, route: SshRouteId = "lab") {
   const env = await makeTempEnv();
   const created = await request(env.app).post("/api/hosts").send(sampleHost);
   const id = created.body.host.id as string;
@@ -44,7 +44,7 @@ describe("processes API", () => {
     }));
     const res = await request(app).get(`/api/hosts/${id}/processes`);
     expect(res.status).toBe(200);
-    expect(res.body.routeLabel).toBe("Grok Bot");
+    expect(res.body.routeLabel).toBe("SOCKS5");
     expect(res.body.gpuAvailable).toBe(false);
     expect(res.body.processes[0]).toMatchObject({ pid: 321, cpuPercent: 2.3, ramMb: 10, gpuPercent: null, folder: "C:\\Windows" });
     expect(scripts[0]).toContain("Win32_Process");

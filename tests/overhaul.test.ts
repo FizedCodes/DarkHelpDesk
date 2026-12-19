@@ -76,19 +76,19 @@ function listenSocks(): Promise<{ port: number; close: () => Promise<void> }> {
   });
 }
 
-describe("SOCKS5 dialer and Grok Bot fallback", () => {
-  it("plans a SOCKS5 Grok Bot attempt and keeps the reverse-forward fallback", () => {
+describe("SOCKS5 dialer and Lab Docker bridge", () => {
+  it("plans a single Lab SOCKS5 attempt and ignores legacy reverse-forward ports", () => {
     const plan = planRoutes(host, "grokbot", { enabled: true, host: "127.0.0.1", port: 1080 });
-    expect(plan.attempts).toHaveLength(2);
+    expect(plan.attempts).toHaveLength(1);
     expect(plan.attempts[0]?.socks5).toEqual({ enabled: true, host: "127.0.0.1", port: 1080 });
     expect(plan.attempts[0]?.endpoint).toEqual({ host: "10.241.0.10", port: 22 });
-    expect(plan.attempts[1]?.endpoint).toEqual({ host: "127.0.0.1", port: 2201 });
-    expect(plan.attempts[1]?.socks5).toBeUndefined();
   });
 
-  it("still requires a reverse-forward port when SOCKS5 is disabled", () => {
-    const bare = { ...host, routes: { ...host.routes, grokbot: null } };
-    expect(() => planRoutes(bare, "grokbot")).toThrow(/not configured/);
+  it("uses the direct Lab endpoint when SOCKS5 is disabled", () => {
+    const plan = planRoutes(host, "lab", { enabled: false, host: "127.0.0.1", port: 1080 });
+    expect(plan.attempts).toHaveLength(1);
+    expect(plan.attempts[0]?.endpoint).toEqual({ host: "10.241.0.10", port: 22 });
+    expect(plan.attempts[0]?.socks5).toBeUndefined();
   });
 
   it("opens a TCP session through a local SOCKS5 proxy", async () => {

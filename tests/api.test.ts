@@ -82,9 +82,14 @@ describe("API endpoints", () => {
     expect(settings.body.port).toBe(3844);
     expect(settings.body.authEnabled).toBe(false);
     expect(settings.body.sshRoute).toBe("auto");
+    expect(settings.body.socks5Enabled).toBe(true);
+    expect(settings.body.socks5Host).toBe("127.0.0.1");
+    expect(settings.body.socks5Port).toBe(1080);
+    expect(settings.body.relayMode).toBe("off");
+    expect(settings.body.relayEnabled).toBe(false);
   });
 
-  it("persists the global SSH route and returns normalized host routes", async () => {
+  it("loads legacy host route fields and still accepts the old ssh-route API", async () => {
     const { app } = await makeTempEnv();
     const created = await request(app).post("/api/hosts").send({
       ...sampleHost,
@@ -100,5 +105,15 @@ describe("API endpoints", () => {
 
     const settings = await request(app).get("/api/settings");
     expect(settings.body.sshRoute).toBe("grokbot");
+    expect(settings.body.socks5Enabled).toBe(true);
+  });
+
+  it("reports /api/status from SSH-banner probes", async () => {
+    const { app } = await makeTempEnv();
+    await request(app).post("/api/hosts").send(sampleHost);
+    const status = await request(app).get("/api/status");
+    expect(status.status).toBe(200);
+    expect(status.body.statuses).toHaveLength(1);
+    expect(status.body.statuses[0].online).toBe(false);
   });
 });

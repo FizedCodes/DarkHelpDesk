@@ -16,13 +16,13 @@ import { NetworkPage } from "./pages/NetworkPage";
 import { ProcessesPage } from "./pages/ProcessesPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { TunnelPage } from "./pages/TunnelPage";
-import type { AppSettings, SshRouteMode } from "./types";
+import type { AppSettings } from "./types";
 
 export default function App() {
   const [ready, setReady] = useState(false);
   const [authEnabled, setAuthEnabled] = useState(false);
   const [authenticated, setAuthenticated] = useState(false);
-  const [sshRoute, setSshRoute] = useState<SshRouteMode>("auto");
+  const [socks5Enabled, setSocks5Enabled] = useState(true);
   const [params] = useSearchParams();
   const popout = params.get("popout") === "1";
 
@@ -32,7 +32,7 @@ export default function App() {
     setAuthenticated(status.authenticated);
     if (!status.enabled || status.authenticated) {
       const settings = await api<AppSettings>("/api/settings");
-      setSshRoute(settings.sshRoute ?? "auto");
+      setSocks5Enabled(settings.socks5Enabled ?? true);
     }
     setReady(true);
   };
@@ -40,14 +40,6 @@ export default function App() {
   useEffect(() => {
     void refreshAuth();
   }, []);
-
-  const changeRoute = async (value: SshRouteMode) => {
-    const result = await api<{ sshRoute: SshRouteMode }>("/api/settings/ssh-route", {
-      method: "PUT",
-      body: JSON.stringify({ sshRoute: value }),
-    });
-    setSshRoute(result.sshRoute);
-  };
 
   if (!ready) {
     return <div className="flex min-h-screen items-center justify-center text-[var(--muted)]">Loading DarkHelpDesk...</div>;
@@ -60,7 +52,7 @@ export default function App() {
   return (
     <ConfirmProvider>
       <HostProvider>
-        <RelayProvider sshRoute={sshRoute}>
+        <RelayProvider>
         {popout ? (
           <div className="h-screen overflow-hidden bg-[var(--bg)] p-3">
             <DesktopPage popout />
@@ -71,8 +63,7 @@ export default function App() {
               element={
                 <Layout
                   authEnabled={authEnabled}
-                  sshRoute={sshRoute}
-                  onRouteChange={(value) => void changeRoute(value)}
+                  socks5Enabled={socks5Enabled}
                   onLogout={() => {
                     void api("/api/auth/logout", { method: "POST" }).then(() => refreshAuth());
                   }}
@@ -88,7 +79,7 @@ export default function App() {
               <Route path="/tunnel" element={<TunnelPage />} />
               <Route path="/logs" element={<LogsPage />} />
               <Route path="/archives" element={<ArchivesPage />} />
-              <Route path="/settings" element={<SettingsPage sshRoute={sshRoute} onRouteChange={(value) => void changeRoute(value)} />} />
+              <Route path="/settings" element={<SettingsPage onSettingsSaved={() => void refreshAuth()} />} />
               <Route path="*" element={<Navigate to="/" replace />} />
             </Route>
           </Routes>

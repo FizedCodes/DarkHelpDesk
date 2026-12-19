@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import type { FriendHost, HostInput, HostRouteOverride, SshRouteId } from "../types";
+import type { FriendHost, HostInput } from "../types";
 import { hostToInput } from "../types";
 
 const empty: HostInput = {
@@ -12,7 +12,7 @@ const empty: HostInput = {
   notes: "",
   routes: {
     lab: { host: "10.241.", port: 22 },
-    grokbot: { host: "127.0.0.1", port: 2201 },
+    grokbot: null,
   },
   routeOverride: "inherit",
   primaryRoute: "lab",
@@ -29,7 +29,6 @@ export function HostForm({
   onSave: (input: HostInput) => Promise<void>;
 }) {
   const [form, setForm] = useState<HostInput>(initial ? hostToInput(initial) : empty);
-  const [grokbotEnabled, setGrokbotEnabled] = useState(Boolean(initial?.routes.grokbot));
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -47,12 +46,7 @@ export function HostForm({
         sshPort: Number(form.sshPort) || 22,
         routes: {
           lab: { host: labHost, port: labPort },
-          grokbot: grokbotEnabled
-            ? {
-                host: form.routes.grokbot?.host.trim() || "127.0.0.1",
-                port: Number(form.routes.grokbot?.port) || 2201,
-              }
-            : null,
+          grokbot: form.routes.grokbot ?? null,
         },
       });
     } catch (err) {
@@ -104,7 +98,7 @@ export function HostForm({
             <input className="input mt-1 mono" value={form.sshKeyPath} onChange={(e) => set("sshKeyPath", e.target.value)} required />
           </label>
           <label className="text-sm">
-            Lab route host
+            Direct SSH host
             <input
               className="input mt-1 mono"
               value={form.routes.lab.host}
@@ -112,76 +106,13 @@ export function HostForm({
             />
           </label>
           <label className="text-sm">
-            Lab route port
+            Direct SSH port
             <input
               className="input mt-1"
               type="number"
               value={form.routes.lab.port}
               onChange={(e) => set("routes", { ...form.routes, lab: { ...form.routes.lab, port: Number(e.target.value) } })}
             />
-          </label>
-          <label className="flex items-center gap-2 text-sm md:col-span-2">
-            <input type="checkbox" checked={grokbotEnabled} onChange={(e) => setGrokbotEnabled(e.target.checked)} />
-            Enable Grok Bot reverse-forward route
-          </label>
-          {grokbotEnabled ? (
-            <>
-              <label className="text-sm">
-                Grok Bot route host
-                <input
-                  className="input mt-1 mono"
-                  value={form.routes.grokbot?.host ?? "127.0.0.1"}
-                  onChange={(e) =>
-                    set("routes", {
-                      ...form.routes,
-                      grokbot: { host: e.target.value, port: form.routes.grokbot?.port ?? 2201 },
-                    })
-                  }
-                />
-              </label>
-              <label className="text-sm">
-                Grok Bot route port
-                <input
-                  className="input mt-1"
-                  type="number"
-                  value={form.routes.grokbot?.port ?? 2201}
-                  onChange={(e) =>
-                    set("routes", {
-                      ...form.routes,
-                      grokbot: { host: form.routes.grokbot?.host ?? "127.0.0.1", port: Number(e.target.value) },
-                    })
-                  }
-                />
-              </label>
-            </>
-          ) : null}
-          <label className="text-sm">
-            Per-host route override
-            <select
-              className="input mt-1"
-              value={form.routeOverride}
-              onChange={(e) => set("routeOverride", e.target.value as HostRouteOverride)}
-            >
-              <option value="inherit">Inherit global SSH Host</option>
-              <option value="auto">Auto (Failover)</option>
-              <option value="grokbot">Grok Bot</option>
-              <option value="lab">Lab</option>
-            </select>
-          </label>
-          <label className="text-sm">
-            Primary route for Auto
-            <select
-              className="input mt-1"
-              value={form.primaryRoute}
-              onChange={(e) => set("primaryRoute", e.target.value as SshRouteId)}
-            >
-              <option value="lab">Lab</option>
-              <option value="grokbot">Grok Bot</option>
-            </select>
-          </label>
-          <label className="flex items-center gap-2 text-sm md:col-span-2">
-            <input type="checkbox" checked={form.autoFailover} onChange={(e) => set("autoFailover", e.target.checked)} />
-            Auto failover to the secondary route when the primary is unreachable
           </label>
           <label className="text-sm md:col-span-2">
             Notes
