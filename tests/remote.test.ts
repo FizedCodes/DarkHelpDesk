@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import net from "node:net";
 import { describe, expect, it } from "vitest";
 import { parseMonitorBounds } from "../server/src/remote/monitors.js";
@@ -157,7 +158,7 @@ describe("LAN tunnel manager", () => {
     await new Promise<void>((resolve) => echo.listen(0, "127.0.0.1", () => resolve()));
     const echoPort = (echo.address() as net.AddressInfo).port;
 
-    const fakeConn = {
+    const fakeConn = Object.assign(new EventEmitter(), {
       forwardOut(
         _srcIp: string,
         _srcPort: number,
@@ -171,7 +172,7 @@ describe("LAN tunnel manager", () => {
       end() {
         // Test double.
       },
-    };
+    });
 
     const ssh = {
       connect: async () => ({ conn: fakeConn, route: "lab", endpointHost: "127.0.0.1", endpointPort: 22 }),
@@ -211,5 +212,42 @@ describe("LAN tunnel manager", () => {
 
     await manager.closeAll();
     await new Promise<void>((resolve) => echo.close(() => resolve()));
+  });
+
+  it("survives a dead reverse tunnel: refused or throwing forwardOut only drops that client socket", async () => {
+    let calls = 0;
+    const fakeConn = Object.assign(new EventEmitter(), {
+      forwardOut(_srcIp: string, _srcPort: number, _dstIp: string, _dstPort: number, cb: (err: Error | undefined) => void) {
+        calls += 1;
+        if (calls === 1) {
+          setImmediate(() => cb(new Error("(SSH) Channel open failure: connect failed: No route to host")));
+          return;
+        }
+        throw new Error("Not connected");
+      },
+      end() {
+        // Test double.
+      },
+    });
+    const ssh = {
+      connect: async () => ({ conn: fakeConn, route: "lab", endpointHost: "127.0.0.1", endpointPort: 22 }),
+    } as unknown as SshGateway;
+    const manager = new TunnelManager(ssh, "127.0.0.1", 18190, 18290, 10_000);
+    const tunnel = await manager.open(host, "192.168.1.1", 80);
+
+    const dropped = () =>
+      new Promise<void>((resolve) => {
+        const client = net.connect(tunnel.localPort, "127.0.0.1");
+        client.on("error", () => resolve());
+        client.on("close", () => resolve());
+      });
+    await dropped();
+    await dropped();
+    expect(calls).toBe(2);
+    expect(manager.get(tunnel.id)?.status).toBe("active");
+
+    fakeConn.emit("close");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(manager.get(tunnel.id)).toBeUndefined();
   });
 });

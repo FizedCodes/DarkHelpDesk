@@ -1,7 +1,9 @@
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
+import type { ClientChannel } from "ssh2";
 import type { AuthService } from "../auth.js";
+import { openForward } from "../ssh/client.js";
 import { VNC_PORT, type VncSessionManager } from "./vnc.js";
 
 export function createVncWss(): WebSocketServer {
@@ -10,7 +12,10 @@ export function createVncWss(): WebSocketServer {
 
 export function attachVncBridge(wss: WebSocketServer, auth: AuthService, sessions: VncSessionManager): void {
   wss.on("connection", (socket, req) => {
-    void handleVnc(socket, req, auth, sessions);
+    handleVnc(socket, req, auth, sessions).catch((err: unknown) => {
+      console.warn(`[vnc] bridge failed: ${err instanceof Error ? err.message : String(err)}`);
+      socket.terminate();
+    });
   });
 }
 
@@ -39,35 +44,46 @@ async function handleVnc(
     return;
   }
 
-  session.conn.forwardOut("127.0.0.1", 0, "127.0.0.1", VNC_PORT, (err, stream) => {
-    if (err || !stream) {
-      socket.close(1011, err?.message ?? "Unable to open VNC tunnel");
-      void sessions.stop(session.id);
-      return;
-    }
-    sessions.markAttached(session.id);
-    socket.on("message", (data) => {
-      stream.write(rawToBuffer(data));
-    });
-    stream.on("data", (chunk: Buffer) => {
-      if (socket.readyState === socket.OPEN) socket.send(chunk);
-    });
-    const closeStream = () => {
-      if (typeof stream.close === "function") stream.close();
-      else stream.destroy();
-    };
-    const close = () => {
-      closeStream();
-      if (socket.readyState === socket.OPEN) socket.close();
-    };
-    socket.on("close", () => {
-      closeStream();
-      void sessions.stop(session.id);
-    });
-    stream.on("close", close);
-    socket.on("error", close);
-    stream.on("error", close);
+  let stream: ClientChannel;
+  try {
+    stream = await openForward(session.conn, "127.0.0.1", VNC_PORT);
+  } catch (err) {
+    socket.close(1011, truncateReason(err instanceof Error ? err.message : "Unable to open VNC tunnel"));
+    await sessions.stop(session.id).catch(() => undefined);
+    return;
+  }
+  if (socket.readyState !== socket.OPEN) {
+    stream.close();
+    await sessions.stop(session.id).catch(() => undefined);
+    return;
+  }
+  sessions.markAttached(session.id);
+  socket.on("message", (data) => {
+    if (stream.writable) stream.write(rawToBuffer(data));
   });
+  stream.on("data", (chunk: Buffer) => {
+    if (socket.readyState === socket.OPEN) socket.send(chunk);
+  });
+  const closeStream = () => {
+    if (typeof stream.close === "function") stream.close();
+    else stream.destroy();
+  };
+  const close = () => {
+    closeStream();
+    if (socket.readyState === socket.OPEN) socket.close();
+  };
+  socket.on("close", () => {
+    closeStream();
+    void sessions.stop(session.id).catch(() => undefined);
+  });
+  stream.on("close", close);
+  socket.on("error", close);
+  stream.on("error", close);
+}
+
+/** WebSocket close reasons are capped at 123 bytes; longer ones make `close` throw. */
+function truncateReason(reason: string): string {
+  return Buffer.byteLength(reason) <= 120 ? reason : `${Buffer.from(reason).subarray(0, 100).toString()}…`;
 }
 
 function rawToBuffer(data: RawData): Buffer {

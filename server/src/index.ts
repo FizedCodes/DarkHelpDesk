@@ -35,6 +35,10 @@ async function main(): Promise<void> {
     await ctx.remote.tunnels.closeAll();
     server.close();
   };
+  // A single failed remote session must never take the whole helpdesk down.
+  process.on("unhandledRejection", (reason) => {
+    console.error("[server] unhandled rejection:", reason instanceof Error ? reason.message : reason);
+  });
   process.on("SIGINT", () => void shutdown());
   process.on("SIGTERM", () => void shutdown());
 

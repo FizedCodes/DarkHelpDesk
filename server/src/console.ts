@@ -25,7 +25,10 @@ export function attachConsoleServer(
   ssh: SshGateway,
 ): void {
   wss.on("connection", (socket, req) => {
-    void handleConsole(socket, req, hosts, auth, liveLog, ssh);
+    handleConsole(socket, req, hosts, auth, liveLog, ssh).catch((err: unknown) => {
+      console.warn(`[console] session failed: ${err instanceof Error ? err.message : String(err)}`);
+      socket.close();
+    });
   });
 }
 
@@ -80,8 +83,25 @@ async function handleConsole(
     }
     const resolved = await ssh.connect(host);
     connCleanup.push(() => resolved.conn.end());
+    if (closed) {
+      resolved.conn.end();
+      return;
+    }
+    resolved.conn.on("close", () => {
+      if (closed) return;
+      send(socket, { type: "status", message: "SSH connection lost" });
+      socket.close();
+    });
     const stream = await openShell(resolved.conn, 120, 32);
     connCleanup.push(() => stream.close());
+    if (closed) {
+      closeAll();
+      return;
+    }
+    stream.on("error", (err: Error) => {
+      send(socket, { type: "error", message: `Remote shell error: ${err.message}` });
+      socket.close();
+    });
 
     send(socket, {
       type: "route",
@@ -117,12 +137,17 @@ async function handleConsole(
       } catch {
         return;
       }
+      if (closed) return;
       if (msg.type === "data" && typeof msg.data === "string") {
-        stream.write(msg.data);
+        if (stream.writable) stream.write(msg.data);
       } else if (msg.type === "resize") {
         const cols = Number(msg.cols) || 80;
         const rows = Number(msg.rows) || 24;
-        stream.setWindow(rows, cols, 0, 0);
+        try {
+          stream.setWindow(rows, cols, 0, 0);
+        } catch {
+          // Channel already gone; its 'close' handler ends the session.
+        }
       } else if (msg.type === "mirror") {
         mirror = Boolean(msg.enabled);
         send(socket, { type: "status", message: mirror ? "Mirroring session to live-session.log" : "Live log mirror off" });

@@ -23,7 +23,7 @@ export function tcpProbe(host: string, port: number, timeoutMs: number): Promise
     socket.setTimeout(timeoutMs);
     socket.once("connect", () => finish(true, null));
     socket.once("timeout", () => finish(false, "TCP probe timed out"));
-    socket.once("error", (err) => finish(false, err.message));
+    socket.on("error", (err) => finish(false, err.message));
   });
 }
 

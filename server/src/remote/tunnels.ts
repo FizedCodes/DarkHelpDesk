@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import net from "node:net";
 import type { Client } from "ssh2";
 import type { FriendHost } from "../types.js";
-import { SshGateway, SshError } from "../ssh/client.js";
+import { openForward, SshGateway, SshError } from "../ssh/client.js";
 
 export interface TunnelRecord {
   id: string;
@@ -76,26 +76,33 @@ export class TunnelManager {
         return;
       }
       this.touch(live);
-      resolved.conn.forwardOut("127.0.0.1", 0, target.targetIp, target.targetPort, (err, stream) => {
-        if (err || !stream) {
+      socket.on("error", () => socket.destroy());
+      openForward(resolved.conn, target.targetIp, target.targetPort).then(
+        (stream) => {
+          if (socket.destroyed) {
+            stream.close();
+            return;
+          }
+          socket.pipe(stream);
+          stream.pipe(socket);
+          const closeStream = () => {
+            if (typeof stream.close === "function") stream.close();
+            else stream.destroy();
+          };
+          const close = () => {
+            socket.destroy();
+            closeStream();
+          };
+          socket.on("error", close);
+          stream.on("error", close);
+          socket.on("close", closeStream);
+          stream.on("close", () => socket.destroy());
+        },
+        (err: unknown) => {
+          console.warn(`[tunnel] ${target.targetIp}:${target.targetPort} via ${host.name}: ${err instanceof Error ? err.message : String(err)}`);
           socket.destroy();
-          return;
-        }
-        socket.pipe(stream);
-        stream.pipe(socket);
-        const closeStream = () => {
-          if (typeof stream.close === "function") stream.close();
-          else stream.destroy();
-        };
-        const close = () => {
-          socket.destroy();
-          closeStream();
-        };
-        socket.on("error", close);
-        stream.on("error", close);
-        socket.on("close", closeStream);
-        stream.on("close", () => socket.destroy());
-      });
+        },
+      );
     });
 
     let localPort: number;
@@ -105,6 +112,8 @@ export class TunnelManager {
       resolved.conn.end();
       throw err;
     }
+    server.on("error", (err) => console.warn(`[tunnel] listener error: ${err.message}`));
+    resolved.conn.on("close", () => void this.close(id));
 
     const now = new Date().toISOString();
     const displayHost = this.bindHost === "0.0.0.0" ? "127.0.0.1" : this.bindHost;
@@ -135,8 +144,10 @@ export class TunnelManager {
     if (!tunnel) return;
     this.tunnels.delete(id);
     clearTimeout(tunnel.idleTimer);
-    await new Promise<void>((resolve) => tunnel.server.close(() => resolve()));
+    // End SSH first: open channels close, which destroys their sockets and
+    // lets server.close() finish instead of waiting on live connections.
     tunnel.conn.end();
+    await new Promise<void>((resolve) => tunnel.server.close(() => resolve()));
     tunnel.status = "closed";
   }
 
