@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import * as clientGuard from "../client/src/processGuard.js";
+import { filterProcesses, formatPercent, formatRate, sortProcesses } from "../client/src/processView.js";
 import { isProtectedProcess, PROTECTED_PIDS, PROTECTED_PROCESS_NAMES } from "../server/src/processes/guard.js";
 import {
   bytesToMb,
@@ -105,6 +106,8 @@ describe("process snapshot parser", () => {
     expect(classifyImpact(6, 0, 0)).toBe("medium");
     expect(classifyImpact(1, 45, 0)).toBe("high");
     expect(classifyImpact(1, 0, 25 * 1024 * 1024)).toBe("high");
+    const idle = parseProcessOutput(payload([{ pid: 0, name: "System Idle Process", path: "", session: 0, cpu: 93, ws: 8192 }])).processes[0];
+    expect(idle).toMatchObject({ cpuPercent: 93, impact: "low", isProtected: true });
   });
 
   it("query script normalizes CPU by logical cores and samples GPU engines silently", () => {
@@ -113,6 +116,37 @@ describe("process snapshot parser", () => {
     expect(PROCESS_QUERY_SCRIPT).toContain("\\GPU Engine(*)\\Utilization Percentage");
     expect(PROCESS_QUERY_SCRIPT).toContain("Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine");
     expect(PROCESS_QUERY_SCRIPT).not.toMatch(/ScheduledTask|Start-Process|Stop-Process/);
+  });
+});
+
+describe("process table search, filter and sort", () => {
+  const snapshot = parseProcessOutput(
+    payload([
+      { pid: 10, name: "chrome.exe", path: "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe", session: 1, cpu: 4, ws: 500 * 1048576, gpu: 2 },
+      { pid: 20, name: "svchost.exe", path: "C:\\Windows\\System32\\svchost.exe", session: 0, cpu: 9, ws: 20 * 1048576, gpu: 0 },
+      { pid: 30, name: "Bloat.exe", path: "C:\\Users\\Alex\\AppData\\Local\\Bloat\\Bloat.exe", session: 1, cpu: 1, ws: 900 * 1048576, gpu: 30 },
+      { pid: 4, name: "System", path: "", session: 0, cpu: 0.1, ws: 1048576, gpu: 0 },
+    ]),
+  );
+
+  it("hides Windows background noise in User Apps Only", () => {
+    expect(filterProcesses(snapshot.processes, "", "user").map((p) => p.pid).sort()).toEqual([10, 30]);
+    expect(filterProcesses(snapshot.processes, "", "all")).toHaveLength(4);
+  });
+
+  it("searches by name, PID, or path", () => {
+    expect(filterProcesses(snapshot.processes, "CHROME", "all").map((p) => p.pid)).toEqual([10]);
+    expect(filterProcesses(snapshot.processes, "30", "all").map((p) => p.pid)).toEqual([30]);
+    expect(filterProcesses(snapshot.processes, "appdata\\local", "all").map((p) => p.pid)).toEqual([30]);
+  });
+
+  it("sorts by CPU, RAM, GPU and name", () => {
+    expect(sortProcesses(snapshot.processes, "cpu", "desc").map((p) => p.pid)).toEqual([20, 10, 30, 4]);
+    expect(sortProcesses(snapshot.processes, "ram", "desc")[0].pid).toBe(30);
+    expect(sortProcesses(snapshot.processes, "gpu", "desc")[0].pid).toBe(30);
+    expect(sortProcesses(snapshot.processes, "name", "asc").map((p) => p.name)).toEqual(["Bloat.exe", "chrome.exe", "svchost.exe", "System"]);
+    expect(formatPercent(null)).toBe("N/A");
+    expect(formatRate(3 * 1048576)).toBe("3.0 MB/s");
   });
 });
 

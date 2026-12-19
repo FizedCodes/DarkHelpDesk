@@ -195,6 +195,9 @@ export function FleetPage() {
                 <Link className="btn" to={`/files?host=${host.id}`}>
                   Files
                 </Link>
+                <Link className="btn" to={`/processes?host=${host.id}`}>
+                  Processes
+                </Link>
                 <Link className="btn" to={`/network?host=${host.id}&run=1`}>
                   Network Check (~5s)
                 </Link>

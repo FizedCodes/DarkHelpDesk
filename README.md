@@ -16,6 +16,7 @@ This is a local code-only application. Do not publish it to a public web host.
 - SSH Host / Route selector for Auto failover, Grok Bot reverse-forward ports, or direct Lab ZeroTier/jump endpoints
 - On-demand Remote Desktop over SSH-tunneled VNC/`noVNC`, with a temporary SYSTEM service and automatic cleanup
 - SFTP file browser plus a one-level TreeSize Lite scanner and Quick Bloat Check
+- Processes tab: silent live process table (CPU, RAM, GPU, disk impact, executable path), Show in Files, and guarded Kill
 - One-click Network Check for SSH latency, throughput, Wi-Fi/adapter details, and Remote Desktop readiness
 - Temporary LAN/router passthrough tunnels that follow the selected SSH Host route
 
@@ -114,7 +115,7 @@ On each friend PC:
 4. Confirm Lab can reach `10.241.x.x:22` over ZeroTier.
 5. Keep the matching private key on Lab only. Put its path in the host card.
 
-Screenshots and visible actions create a one-shot interactive scheduled task so the work runs on the logged-on desktop. The SSH account needs permission to register and delete those tasks. After screenshots, DarkHelpDesk deletes the task and `C:\Windows\Temp\dt-cap`. After a visible action, it deletes the task and `C:\Windows\Temp\dt-act`.
+Screenshots and visible actions create a one-shot interactive scheduled task so the work runs on the logged-on desktop. The SSH account needs permission to register and delete those tasks. Silent tasks (screenshots, monitor detection) start PowerShell through a windowless host (`wscript.exe` with window style 0, or `conhost.exe --headless` when Windows Script Host is disabled), so no console flashes. After screenshots, DarkHelpDesk stops and deletes the task and `C:\Windows\Temp\dt-cap`, retrying over a fresh SSH session if the first one dropped. A visible action opens a titled CMD/PowerShell window showing each step, closes it 10 seconds after finishing, then deletes the task and `C:\Windows\Temp\dt-act` (hard limit: 60 minutes). Everything else (diagnostics, TreeSize Lite, Network Check, Processes) runs directly in the SSH session, which has no desktop, so it cannot show windows, UAC prompts, or toasts.
 
 ## Portable VNC tools for Remote Desktop
 
@@ -130,7 +131,7 @@ or
 tools/vnc/winvnc.exe
 ```
 
-See `tools/vnc/README.md`. On Connect, DarkHelpDesk uploads the binary over SFTP to `C:\Windows\Temp\dt-vnc\`, starts a temporary Windows `SYSTEM` service bound to `127.0.0.1:5900` with a one-time password, and bridges the browser `noVNC` client through the existing SSH session. Disconnect or server shutdown stops the service and deletes the temp folder. The SSH account must be an administrator so the temporary service can start and UAC prompts stay visible.
+See `tools/vnc/README.md`. On Connect, DarkHelpDesk uploads the binary over SFTP to `C:\Windows\Temp\dt-vnc\`, starts a temporary Windows `SYSTEM` service bound to `127.0.0.1:5900` with a one-time password, and bridges the browser `noVNC` client through the existing SSH session. Before the service starts, every setting is pre-seeded (TightVNC registry under `HKLM\SOFTWARE\TightVNC\Server`, or `ultravnc.ini` next to `winvnc.exe`): loopback-only with `AllowLoopback=1`, port 5900, no HTTP viewer, no tray icon, and the session password. A temporary inbound firewall block rule for the binary means Windows Defender Firewall never asks. If port 5900 is already taken, or the server binds anything other than loopback, startup is aborted and cleaned up. Disconnect, an unattached session (90 s), a dropped SSH connection, or server shutdown stops and deletes the service, the firewall rule, and the temp folder, and restores any pre-existing TightVNC registry settings. The next Connect also sweeps leftovers from a crash. The SSH account must be an administrator so the temporary service can start and UAC prompts stay visible.
 
 If the binary is missing, the Remote Desktop page shows a setup hint instead of starting a session.
 
@@ -141,6 +142,20 @@ Toolbar controls: View-Only, clipboard sync, Ctrl+Alt+Del, quality, and a monito
 The Files tab uses the SSH SFTP subsystem. Browse with the directory tree, breadcrumbs, and pins for `C:\`, Desktop, Downloads, `AppData\Local`, Temp, and `C:\ProgramData`. Drag files onto the listing to upload helper scripts, or download logs and crash dumps back to Lab. Rename and delete ask for confirmation.
 
 **Scan this folder** measures only the currently open directory, one child at a time, at BelowNormal priority. It does not crawl the whole drive unless you open that drive and start the scan yourself. **Cancel scan** stops the remote PowerShell immediately. **Quick Bloat Check** measures Downloads, Temp, AppData, `Windows\SoftwareDistribution`, CrashDumps, Recycle Bin, and common game folders.
+
+## Processes
+
+The **Processes** tab takes a silent, read-only snapshot over the selected SSH route (`Grok Bot`, `Lab`, or `Auto`). Press **Refresh**, or turn on auto-refresh every 5 s or 10 s. Auto-refresh is off by default and pauses while the browser tab is hidden. Each snapshot samples `Win32_Process` twice about one second apart:
+
+- **CPU %** is normalized across logical cores, like Task Manager.
+- **RAM** is the working set.
+- **GPU %** comes from `\GPU Engine(*)\Utilization Percentage`, taking the busiest engine type per PID. It falls back to the WMI GPU class on localized Windows, and shows `N/A` when the driver has no GPU counters.
+- **Disk / Impact** shows I/O bytes per second plus a high/medium/low badge.
+- **Executable path** shows the full `.exe` path, or `System / Protected` when Windows restricts it.
+
+Search by name, PID, or path, sort by Name, PID, CPU, RAM, GPU, or Disk, and toggle **User Apps Only** / **All Processes**. **Show in Files** opens the executable's folder in the Files tab.
+
+**Kill** asks for confirmation and can optionally kill the whole process tree (`/T`). It force-stops silently with `Stop-Process -Force`, falling back to `taskkill /F /PID`. These processes can never be killed: `System`, `Idle`, `smss`, `csrss`, `wininit`, `services`, `lsass`, `winlogon`, `sshd`, `zerotier-one_x64`, `zerotier-one`, and `tailscaled`. The block applies in the UI, in the API, and again on the PC itself. The PC-side check also covers the PowerShell session's own SSH ancestry, any protected process inside a tree, and a PID that was reused by a different program since the last refresh.
 
 ## Network Check
 

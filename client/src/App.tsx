@@ -10,6 +10,7 @@ import { FleetPage } from "./pages/FleetPage";
 import { LoginPage } from "./pages/LoginPage";
 import { LogsPage } from "./pages/LogsPage";
 import { NetworkPage } from "./pages/NetworkPage";
+import { ProcessesPage } from "./pages/ProcessesPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { TunnelPage } from "./pages/TunnelPage";
 import type { AppSettings, SshRouteMode } from "./types";
@@ -69,6 +70,7 @@ export default function App() {
         <Route path="/console" element={<ConsolePage />} />
         <Route path="/desktop" element={<DesktopPage />} />
         <Route path="/files" element={<FilesPage />} />
+        <Route path="/processes" element={<ProcessesPage />} />
         <Route path="/network" element={<NetworkPage />} />
         <Route path="/tunnel" element={<TunnelPage />} />
         <Route path="/logs" element={<LogsPage />} />

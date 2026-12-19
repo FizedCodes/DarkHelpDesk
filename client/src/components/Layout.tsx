@@ -7,6 +7,7 @@ const links = [
   { to: "/console", label: "Console" },
   { to: "/desktop", label: "Remote Desktop" },
   { to: "/files", label: "Files" },
+  { to: "/processes", label: "Processes" },
   { to: "/network", label: "Network" },
   { to: "/tunnel", label: "LAN Tunnel" },
   { to: "/logs", label: "Live Logs" },

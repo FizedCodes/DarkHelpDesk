@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { HostPicker, useHostPicker } from "../components/HostPicker";
 
@@ -26,7 +27,8 @@ function formatBytes(bytes: number): string {
 
 export function FilesPage() {
   const { hosts, selected, setHost } = useHostPicker();
-  const [path, setPath] = useState("C:\\");
+  const [params] = useSearchParams();
+  const [path, setPath] = useState(params.get("path") || "C:\\");
   const [parent, setParent] = useState<string | null>(null);
   const [entries, setEntries] = useState<RemoteEntry[]>([]);
   const [pins, setPins] = useState<Record<string, string>>({
@@ -60,7 +62,7 @@ export function FilesPage() {
 
   useEffect(() => {
     if (!selected) return;
-    void load("C:\\");
+    void load(params.get("path") || "C:\\");
     const userRoot = `C:\\Users\\${selected.sshUsername}`;
     setPins({
       "C:\\": "C:\\",

@@ -178,7 +178,8 @@ export function normalizeProcess(raw: RawProcess, gpuAvailable: boolean): Proces
     ramMb: bytesToMb(raw.ws),
     gpuPercent,
     ioBytesPerSec,
-    impact: classifyImpact(cpuPercent, gpuPercent, ioBytesPerSec),
+    // PID 0's "CPU" is idle time, not load.
+    impact: pid === 0 ? "low" : classifyImpact(cpuPercent, gpuPercent, ioBytesPerSec),
     isSystem: isBackgroundProcess(name, path, sessionId, pid),
     isProtected: isProtectedProcess(name, pid),
   };

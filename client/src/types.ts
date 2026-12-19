@@ -122,3 +122,31 @@ export function routeModeLabel(mode: SshRouteMode | HostRouteOverride): string {
   if (mode === "lab") return "Lab";
   return "Inherit global";
 }
+
+export type ProcessImpact = "high" | "medium" | "low";
+
+export interface ProcessInfo {
+  pid: number;
+  ppid: number;
+  name: string;
+  path: string | null;
+  folder: string | null;
+  pathLabel: string;
+  sessionId: number;
+  cpuPercent: number | null;
+  ramMb: number;
+  gpuPercent: number | null;
+  ioBytesPerSec: number | null;
+  impact: ProcessImpact;
+  isSystem: boolean;
+  isProtected: boolean;
+}
+
+export interface ProcessSnapshot {
+  processes: ProcessInfo[];
+  gpuAvailable: boolean;
+  cores: number;
+  sampledAt: string;
+  route: SshRouteId;
+  routeLabel: string;
+}
