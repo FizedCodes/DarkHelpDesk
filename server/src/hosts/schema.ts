@@ -39,6 +39,7 @@ export const hostInputSchema = z
     routeOverride: z.enum(["inherit", "auto", "grokbot", "lab"]).default("inherit"),
     primaryRoute: z.enum(["grokbot", "lab"]).default("lab"),
     autoFailover: z.boolean().default(true),
+    hidden: z.boolean().optional().default(false),
   })
   .transform((value) => normalizeHostInput(value));
 
@@ -77,6 +78,7 @@ export function normalizeHostInput(value: {
   routeOverride: HostRouteOverride;
   primaryRoute: SshRouteId;
   autoFailover: boolean;
+  hidden?: boolean;
 }): HostInput {
   const lab = value.routes?.lab ?? { host: value.zerotierIp, port: value.sshPort };
   const grokbot = value.routes?.grokbot ?? null;
@@ -92,5 +94,6 @@ export function normalizeHostInput(value: {
     routeOverride: value.routeOverride,
     primaryRoute: value.primaryRoute,
     autoFailover: value.autoFailover,
+    hidden: value.hidden ?? false,
   };
 }

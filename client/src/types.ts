@@ -36,6 +36,7 @@ export interface FriendHost {
   routeOverride: HostRouteOverride;
   primaryRoute: SshRouteId;
   autoFailover: boolean;
+  hidden?: boolean;
   status?: HostStatus;
 }
 
@@ -54,6 +55,7 @@ export interface HostInput {
   routeOverride: HostRouteOverride;
   primaryRoute: SshRouteId;
   autoFailover: boolean;
+  hidden?: boolean;
 }
 
 export interface JobRecord {
@@ -173,6 +175,7 @@ export function hostToInput(host: FriendHost): HostInput {
     routeOverride: host.routeOverride ?? "inherit",
     primaryRoute: host.primaryRoute ?? "lab",
     autoFailover: host.autoFailover ?? true,
+    hidden: host.hidden ?? false,
   };
 }
 

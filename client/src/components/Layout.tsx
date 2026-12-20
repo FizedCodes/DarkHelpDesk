@@ -30,7 +30,7 @@ export function Layout({
   authEnabled: boolean;
   socks5Enabled: boolean;
 }) {
-  const { hosts, selected, setHost } = useHosts();
+  const { visibleHosts, selected, setHost } = useHosts();
   const { relayEnabled, toggleRelay } = useRelay();
   const pathLabel = socks5Enabled ? "SOCKS5" : "Direct";
   const [device, setDevice] = useState<DeviceIdentity | null>(null);
@@ -89,7 +89,7 @@ export function Layout({
           <div className="flex min-w-0 flex-wrap items-center gap-3">
             <div>
               <div className="text-[10px] uppercase tracking-[0.16em] text-[var(--muted)]">Client PC</div>
-              <HostPicker hosts={hosts} selected={selected} onChange={setHost} />
+              <HostPicker hosts={visibleHosts} selected={selected} onChange={setHost} />
             </div>
             {selected?.status?.online ? (
               <span className="badge badge-online">

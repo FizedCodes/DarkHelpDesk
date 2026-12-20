@@ -2,8 +2,8 @@ import type { FriendHost } from "../types";
 import { useHosts } from "./HostContext";
 
 export function useHostPicker() {
-  const { hosts, selected, setHost } = useHosts();
-  return { hosts, selected, setHost };
+  const { visibleHosts, selected, setHost } = useHosts();
+  return { hosts: visibleHosts, selected, setHost };
 }
 
 export function HostPicker({

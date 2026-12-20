@@ -6,6 +6,7 @@ import type { FriendHost } from "../types";
 
 interface HostContextValue {
   hosts: FriendHost[];
+  visibleHosts: FriendHost[];
   selected: FriendHost | undefined;
   selectedId: string;
   setHost: (id: string) => void;
@@ -20,7 +21,8 @@ export function HostProvider({ children }: { children: ReactNode }) {
   const queryHost = params.get("host") ?? "";
   const storedHost = readStoredHostId();
   const selectedId = queryHost || storedHost;
-  const selected = hosts.find((host) => host.id === selectedId) ?? hosts[0];
+  const visibleHosts = useMemo(() => hosts.filter((host) => !host.hidden), [hosts]);
+  const selected = visibleHosts.find((host) => host.id === selectedId) ?? visibleHosts[0];
 
   const reloadHosts = useCallback(async () => {
     const data = await api<{ hosts: FriendHost[] }>("/api/hosts");
@@ -61,12 +63,13 @@ export function HostProvider({ children }: { children: ReactNode }) {
   const value = useMemo(
     () => ({
       hosts,
+      visibleHosts,
       selected,
       selectedId: selected?.id ?? "",
       setHost,
       reloadHosts,
     }),
-    [hosts, reloadHosts, selected, setHost],
+    [hosts, reloadHosts, selected, setHost, visibleHosts],
   );
 
   return <HostContext.Provider value={value}>{children}</HostContext.Provider>;

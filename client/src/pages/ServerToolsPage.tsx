@@ -37,7 +37,7 @@ interface ToolsState {
 }
 
 export function ServerToolsPage() {
-  const { hosts } = useHosts();
+  const { visibleHosts: hosts } = useHosts();
   const { selected } = useHostPicker();
   const { confirm } = useConfirm();
   const [state, setState] = useState<ToolsState | null>(null);
@@ -117,7 +117,7 @@ export function ServerToolsPage() {
     const host = hosts.find((item) => item.id === coopHostId);
     if (!host) return;
     const ok = await confirm({
-      title: "Open a co-op port on the friend PC?",
+      title: "Open a co-op port on this PC?",
       message: `This changes Windows Firewall on ${host.name} so ZeroTier peers (${state?.zerotierCidr ?? "10.241.0.0/16"}) can reach ${coopProtocol} ${coopPort}. It coordinates with ${state?.peerBlockRule ?? "DarkTech-ZeroTier-Block-Peers"} and stays temporary until you close it.`,
       target: `${host.name} · ${host.hostname} · ${coopProtocol} ${coopPort}`,
       confirmLabel: "Open co-op port",
@@ -156,7 +156,7 @@ export function ServerToolsPage() {
   const closeAll = async () => {
     const ok = await confirm({
       title: "Close all co-op ports?",
-      message: "Every temporary co-op firewall rule is removed from friend PCs.",
+      message: "Every temporary co-op firewall rule is removed from fleet PCs.",
       confirmLabel: "Close All Co-op Ports",
     });
     if (!ok) return;
@@ -190,7 +190,7 @@ export function ServerToolsPage() {
       ) : null}
 
       <section className="panel p-4">
-        <h2 className="text-lg font-semibold">Server → Friends Port Forwarding</h2>
+        <h2 className="text-lg font-semibold">Server → Fleet Port Forwarding</h2>
         <p className="mb-3 text-sm text-[var(--muted)]">
           Lab hosts games or media through the isolated <span className="mono">{state.container}</span> container (
           {state.labZeroTierHint}). Only the ports you enable are forwarded; every other inbound ZeroTier port stays blocked.
@@ -241,11 +241,11 @@ export function ServerToolsPage() {
       <section className="panel p-4">
         <h2 className="text-lg font-semibold">Co-op Game Hosting</h2>
         <p className="mb-3 text-sm text-[var(--muted)]">
-          Temporarily open one port on a friend PC so others can join over ZeroTier P2P. Read-only checks stay silent; firewall changes always ask first.
+          Temporarily open one port on a fleet PC so others can join over ZeroTier P2P. Read-only checks stay silent; firewall changes always ask first.
         </p>
         <div className="mb-4 grid gap-2 md:grid-cols-[1fr_120px_120px_auto]">
           <select className="input" value={coopHostId} onChange={(e) => setCoopHostId(e.target.value)}>
-            <option value="">Pick a friend PC</option>
+            <option value="">Pick a PC</option>
             {hosts.map((host) => (
               <option key={host.id} value={host.id}>
                 {host.name} ({host.hostname})

@@ -17,6 +17,7 @@ const empty: HostInput = {
   routeOverride: "inherit",
   primaryRoute: "lab",
   autoFailover: true,
+  hidden: false,
 };
 
 export function HostForm({
@@ -59,7 +60,7 @@ export function HostForm({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
       <form className="panel max-h-[90vh] w-full max-w-2xl overflow-auto p-5" onSubmit={submit}>
-        <h2 className="text-lg font-semibold">{initial?.id ? "Edit friend PC" : "Add friend PC"}</h2>
+        <h2 className="text-lg font-semibold">{initial?.id ? "Edit PC" : "Add PC"}</h2>
         <div className="mt-4 grid gap-3 md:grid-cols-2">
           <label className="text-sm">
             Friendly name

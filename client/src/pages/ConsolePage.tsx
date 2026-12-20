@@ -13,7 +13,7 @@ export function ConsolePage() {
         </div>
         {selected?.status?.activeRouteLabel ? <span className="badge">via {selected.status.activeRouteLabel}</span> : null}
       </div>
-      {selected ? <TerminalPane host={selected} /> : <div className="panel p-6 text-[var(--muted)]">Add a friend PC to open a console.</div>}
+      {selected ? <TerminalPane host={selected} /> : <div className="panel p-6 text-[var(--muted)]">Add a PC to open a console.</div>}
     </div>
   );
 }

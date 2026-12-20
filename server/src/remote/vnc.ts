@@ -496,7 +496,7 @@ if (Test-Path $remoteDir) { Write-Output 'VNC_CACHE_LEFTOVER' } else { Write-Out
 export async function resolveRemoteVncDir(conn: Client): Promise<string> {
   const result = await execCommand(conn, powershellCommand(`Write-Output ${REMOTE_DIR_PS}`), { timeoutMs: 15_000 });
   const dir = result.stdout.trim().split(/\r?\n/).filter(Boolean).at(-1);
-  if (!dir) throw new Error("Unable to resolve %TEMP%\\DarkHelpDesk-VNC on the friend PC");
+  if (!dir) throw new Error("Unable to resolve %TEMP%\\DarkHelpDesk-VNC on the selected PC");
   return dir.replace(/\//g, "\\");
 }
 

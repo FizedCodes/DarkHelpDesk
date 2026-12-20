@@ -110,6 +110,47 @@ describe("SSH KEX exclusion and SOCKS5 handoff", () => {
     await new Promise<void>((resolve) => socks.close(() => resolve()));
     await new Promise<void>((resolve) => target.close(() => resolve()));
   });
+
+  it("delivers a coalesced SOCKS5 reply and SSH banner without re-entering the handshake listener", async () => {
+    const socks = net.createServer((socket) => {
+      let stage: "greeting" | "connect" = "greeting";
+      socket.on("data", () => {
+        if (stage === "greeting") {
+          socket.write(Buffer.from([0x05, 0x00]));
+          stage = "connect";
+          return;
+        }
+        socket.write(
+          Buffer.concat([
+            Buffer.from([0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0]),
+            Buffer.from("SSH-2.0-coalesced\r\n"),
+          ]),
+        );
+      });
+    });
+    const socksPort = await new Promise<number>((resolve) => {
+      socks.listen(0, "127.0.0.1", () => resolve((socks.address() as net.AddressInfo).port));
+    });
+    const client = await Promise.race([
+      socks5Connect({ host: "127.0.0.1", port: socksPort }, { host: "127.0.0.1", port: 22 }),
+      new Promise<never>((_, reject) => {
+        setTimeout(() => reject(new Error("SOCKS5 connect looped or stalled on coalesced banner")), 2000);
+      }),
+    ]);
+    const banner = await new Promise<string>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("Coalesced SSH banner was not delivered")), 2000);
+      const onData = (chunk: Buffer) => {
+        clearTimeout(timer);
+        client.off("data", onData);
+        resolve(chunk.toString("utf8"));
+      };
+      client.on("data", onData);
+      client.once("error", reject);
+    });
+    expect(banner).toContain("SSH-2.0-coalesced");
+    client.destroy();
+    await new Promise<void>((resolve) => socks.close(() => resolve()));
+  });
 });
 
 describe("Server Tools validation and rules", () => {

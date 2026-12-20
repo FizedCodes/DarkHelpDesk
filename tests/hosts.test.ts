@@ -15,6 +15,26 @@ describe("host config validation and CRUD", () => {
     });
     expect(parsed.sshPort).toBe(22);
     expect(parsed.notes).toBe("");
+    expect(parsed.hidden).toBe(false);
+  });
+
+  it("persists hidden on update and treats a missing hidden flag as visible", async () => {
+    const { env } = await makeTempEnv();
+    await fs.writeFile(
+      env.configPath,
+      `${JSON.stringify({ hosts: [{ id: "legacy-alex", ...sampleHost }] }, null, 2)}\n`,
+      "utf8",
+    );
+    const store = new HostStore(env.configPath);
+    const [legacy] = await store.list();
+    expect(legacy?.hidden).toBe(false);
+
+    const hidden = await store.update("legacy-alex", { ...sampleHost, hidden: true });
+    expect(hidden.hidden).toBe(true);
+    expect((await store.list())[0]?.hidden).toBe(true);
+
+    const restored = await store.update("legacy-alex", { ...sampleHost, hidden: false });
+    expect(restored.hidden).toBe(false);
   });
 
   it("rejects IPs outside 10.241.0.0/16", () => {

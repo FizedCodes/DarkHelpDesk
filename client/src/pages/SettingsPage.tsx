@@ -102,7 +102,7 @@ export function SettingsPage({ onSettingsSaved }: { onSettingsSaved?: () => void
       <div className="panel mb-4 p-4">
         <div className="mb-2 text-sm font-medium">Low-Data Mode</div>
         <p className="mb-3 text-sm text-[var(--muted)]">
-          Default is OFF. When ON, screenshots use quality-85 JPEG, Remote Desktop starts at Quality 4, VNC binaries stay cached in %TEMP%\DarkHelpDesk-VNC\, and the Processes load bar polls every 10s. Use this for friends on weak Wi-Fi/NAT or when managing over LTE.
+          Default is OFF. When ON, screenshots use quality-85 JPEG, Remote Desktop starts at Quality 4, VNC binaries stay cached in %TEMP%\DarkHelpDesk-VNC\, and the Processes load bar polls every 10s. Use this for PCs on weak Wi-Fi/NAT or when managing over LTE.
         </p>
         <div className="flex flex-wrap items-center gap-2">
           <button className={`btn ${!relayEnabled ? "btn-accent" : ""}`} onClick={() => void setRelayMode("off")}>
@@ -117,7 +117,7 @@ export function SettingsPage({ onSettingsSaved }: { onSettingsSaved?: () => void
       <div className="panel mb-4 p-4">
         <div className="mb-2 text-sm font-medium">Lab Docker SOCKS5 Bridge</div>
         <p className="mb-3 text-sm text-[var(--muted)]">
-          DarkHelpDesk connects to friends&apos; 10.241.x.x:22 endpoints through Lab&apos;s isolated local ZeroTier container (127.0.0.1:1080). Turn this off only when Lab can reach those ZeroTier addresses directly.
+          DarkHelpDesk connects to fleet 10.241.x.x:22 endpoints through Lab&apos;s isolated local ZeroTier container (127.0.0.1:1080). Turn this off only when Lab can reach those ZeroTier addresses directly.
         </p>
         <label className="mb-3 flex items-center gap-2 text-sm">
           <input type="checkbox" checked={socksEnabled} onChange={(e) => setSocksEnabled(e.target.checked)} />

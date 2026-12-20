@@ -192,7 +192,7 @@ export function FilesPage() {
     if (!toName) return;
     const ok = await confirm({
       title: "Confirm rename",
-      message: "This changes a name on the friend's PC.",
+      message: "This changes a name on the selected PC.",
       target: `${entry.path} → ${toName}`,
       confirmLabel: "Rename",
     });
@@ -208,7 +208,7 @@ export function FilesPage() {
     if (!selected || !active) return;
     const ok = await confirm({
       title: `Delete ${entry.name}?`,
-      message: "This permanently removes the item from the friend's PC.",
+      message: "This permanently removes the item from the selected PC.",
       target: entry.path,
       confirmLabel: "Delete",
     });

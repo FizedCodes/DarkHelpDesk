@@ -108,7 +108,7 @@ export function registerServerToolsRoutes(app: Express, ctx: AppContext, tools: 
     try {
       if (req.body?.confirm !== true) {
         res.status(409).json({
-          error: "Confirm before changing Windows Firewall on the friend PC",
+          error: "Confirm before changing Windows Firewall on the selected PC",
           warning: `This opens one inbound port for ZeroTier peers (${ZEROTIER_PEER_CIDR}) and coordinates with ${PEER_BLOCK_RULE}.`,
         });
         return;

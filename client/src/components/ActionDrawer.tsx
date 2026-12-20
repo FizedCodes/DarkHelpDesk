@@ -30,7 +30,7 @@ export function ActionDrawer({ host, onClose }: { host: FriendHost; onClose: () 
     const title = presets.find((preset) => preset.id === presetId)?.name ?? "Custom PowerShell";
     const ok = await confirm({
       title: "Run Visible Fix?",
-      message: "This opens a visible PowerShell window on the friend's desktop and can change system settings.",
+      message: "This opens a visible PowerShell window on the remote desktop and can change system settings.",
       target: `${host.name} · ${host.hostname} · ${title}`,
       confirmLabel: "Run Visible Fix",
     });
@@ -61,7 +61,7 @@ export function ActionDrawer({ host, onClose }: { host: FriendHost; onClose: () 
               {host.name} · {host.hostname}
             </h2>
             <p className="mt-1 text-sm text-[var(--muted)]">
-              This opens a visible PowerShell window on the friend&apos;s desktop, prints each step, then closes after 10 seconds.
+              This opens a visible PowerShell window on the remote desktop, prints each step, then closes after 10 seconds.
             </p>
           </div>
           <button className="btn" onClick={onClose}>
@@ -105,7 +105,7 @@ export function ActionDrawer({ host, onClose }: { host: FriendHost; onClose: () 
         </button>
         {job ? (
           <div className="mt-4">
-            <ProgressBanner active={job.state === "running"} label="Visible Fix running on the friend PC" startedAt={job.startedAt} detail={job.lines.at(-1)} />
+            <ProgressBanner active={job.state === "running"} label="Visible Fix running on the selected PC" startedAt={job.startedAt} detail={job.lines.at(-1)} />
             <div className="mb-2 text-sm text-[var(--muted)]">
               Job {job.state}
               {job.error ? ` — ${job.error}` : ""}

@@ -238,7 +238,7 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
     if (!selected) return;
     const ok = await confirm({
       title: "Clear VNC cache?",
-      message: "This deletes the dormant TightVNC binaries in %TEMP%\\DarkHelpDesk-VNC on the friend PC. The next Connect will re-upload them.",
+      message: "This deletes the dormant TightVNC binaries in %TEMP%\\DarkHelpDesk-VNC on this PC. The next Connect will re-upload them.",
       target: `${selected.name} (${selected.hostname})`,
       confirmLabel: "Clear VNC Cache",
     });
@@ -334,7 +334,7 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold">Remote Desktop</h1>
-          <p className="text-sm text-[var(--muted)]">SSH-tunneled VNC to 127.0.0.1:5900 on the friend PC.</p>
+          <p className="text-sm text-[var(--muted)]">SSH-tunneled VNC to 127.0.0.1:5900 on the selected PC.</p>
         </div>
       </div>
       {tools && !tools.ready ? <div className="panel p-3 text-sm text-[var(--warn)]">{tools.hint}</div> : null}

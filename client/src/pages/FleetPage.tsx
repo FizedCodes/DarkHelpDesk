@@ -11,7 +11,7 @@ import { ProgressBanner } from "../components/ProgressBanner";
 import { useRelay } from "../components/RelayContext";
 import { withHostParam } from "../hostQuery";
 import { screenshotCacheUrl } from "../monitorLayout";
-import { type CachedCapture, type FriendHost, type HostInput, type JobRecord, type MonitorLayout, type ZeroTierMember } from "../types";
+import { hostToInput, type CachedCapture, type FriendHost, type HostInput, type JobRecord, type MonitorLayout, type ZeroTierMember } from "../types";
 
 function formatSeen(value: string | null | undefined): string {
   if (!value) return "Never";
@@ -19,7 +19,7 @@ function formatSeen(value: string | null | undefined): string {
 }
 
 export function FleetPage() {
-  const { hosts, selected, setHost, reloadHosts } = useHosts();
+  const { hosts, visibleHosts, selected, setHost, reloadHosts } = useHosts();
   const { confirm } = useConfirm();
   const { relayEnabled } = useRelay();
   const [error, setError] = useState<string | null>(null);
@@ -41,9 +41,11 @@ export function FleetPage() {
   const [compareHost, setCompareHost] = useState<FriendHost | null>(null);
   const [compareCache, setCompareCache] = useState<{ latest: CachedCapture | null; previous: CachedCapture | null } | null>(null);
   const [shotMeta, setShotMeta] = useState<MonitorLayout[]>([]);
+  const [naOpen, setNaOpen] = useState(false);
 
-  const onlineCount = useMemo(() => hosts.filter((host) => host.status?.online).length, [hosts]);
-  const active = selected ?? hosts[0];
+  const hiddenHosts = useMemo(() => hosts.filter((host) => host.hidden), [hosts]);
+  const onlineCount = useMemo(() => visibleHosts.filter((host) => host.status?.online).length, [visibleHosts]);
+  const active = selected ?? visibleHosts[0];
 
   const saveHost = async (input: HostInput) => {
     if (editing && editing !== "new" && editing.id) {
@@ -52,6 +54,11 @@ export function FleetPage() {
       await api("/api/hosts", { method: "POST", body: JSON.stringify(input) });
     }
     setEditing(null);
+    await reloadHosts();
+  };
+
+  const setHidden = async (host: FriendHost, hidden: boolean) => {
+    await api(`/api/hosts/${host.id}`, { method: "PUT", body: JSON.stringify({ ...hostToInput(host), hidden }) });
     await reloadHosts();
   };
 
@@ -150,7 +157,7 @@ export function FleetPage() {
 
   const addMember = async (member: ZeroTierMember) => {
     if (!member.zerotierIp) return;
-    const hostname = member.name.replace(/[^A-Za-z0-9._-]/g, "-").slice(0, 63) || "friend-pc";
+    const hostname = member.name.replace(/[^A-Za-z0-9._-]/g, "-").slice(0, 63) || "fleet-pc";
     setEditing({
       id: "",
       name: member.name,
@@ -173,7 +180,7 @@ export function FleetPage() {
         <div>
           <h1 className="text-2xl font-semibold">Fleet Overview</h1>
           <p className="text-sm text-[var(--muted)]">
-            {hosts.length} friend PC{hosts.length === 1 ? "" : "s"} · {onlineCount} online
+            {onlineCount}/{visibleHosts.length} online
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -188,7 +195,7 @@ export function FleetPage() {
           </button>
         </div>
       </div>
-      <ProgressBanner active={refreshing} label="Probing SSH reachability for every friend PC" />
+      <ProgressBanner active={refreshing} label="Probing SSH reachability for every PC" />
       <ProgressBanner active={discovering} label="Fetching authorized ZeroTier members" />
       {error ? <p className="mb-3 text-sm text-[var(--danger)]">{error}</p> : null}
 
@@ -245,11 +252,13 @@ export function FleetPage() {
         </div>
       ) : null}
 
-      {hosts.length === 0 ? (
-        <div className="panel p-8 text-center text-[var(--muted)]">No friend PCs yet. Add one to start probing SSH reachability.</div>
+      {visibleHosts.length === 0 ? (
+        <div className="panel p-8 text-center text-[var(--muted)]">
+          {hosts.length === 0 ? "No PCs yet. Add one to start probing SSH reachability." : "All PCs are hidden. Expand N/A to unhide one."}
+        </div>
       ) : (
         <div className="grid gap-4 xl:grid-cols-2">
-          {hosts.map((host) => {
+          {visibleHosts.map((host) => {
             const selectedCard = active?.id === host.id;
             return (
               <article
@@ -281,6 +290,9 @@ export function FleetPage() {
                   <button className="btn" onClick={() => setEditing(host)}>
                     Edit
                   </button>
+                  <button className="btn" onClick={() => void setHidden(host, true)}>
+                    Hide
+                  </button>
                   <button className="btn btn-danger" onClick={() => void removeHost(host)}>
                     Remove
                   </button>
@@ -290,6 +302,34 @@ export function FleetPage() {
           })}
         </div>
       )}
+
+      {hiddenHosts.length > 0 ? (
+        <div className="panel mt-4 p-4">
+          <button className="flex w-full items-center justify-between text-left" onClick={() => setNaOpen((prev) => !prev)}>
+            <span className="font-semibold">N/A</span>
+            <span className="text-sm text-[var(--muted)]">
+              {hiddenHosts.length} hidden · {naOpen ? "Hide list" : "Show list"}
+            </span>
+          </button>
+          {naOpen ? (
+            <div className="mt-3 grid gap-3">
+              {hiddenHosts.map((host) => (
+                <div key={host.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--line)] px-3 py-2">
+                  <div>
+                    <div className="font-medium">{host.name}</div>
+                    <div className="mono text-xs text-[var(--muted)]">
+                      {host.hostname} · {host.zerotierIp}:{host.sshPort}
+                    </div>
+                  </div>
+                  <button className="btn" onClick={() => void setHidden(host, false)}>
+                    Unhide
+                  </button>
+                </div>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
 
       {members ? (
         <div className="panel mt-4 p-4">

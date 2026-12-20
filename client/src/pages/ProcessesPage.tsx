@@ -158,7 +158,7 @@ export function ProcessesPage() {
       <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold">Processes</h1>
-          <p className="text-sm text-[var(--muted)]">Silent, read-only snapshot over SSH. Nothing appears on the friend's screen.</p>
+          <p className="text-sm text-[var(--muted)]">Silent, read-only snapshot over SSH. Nothing appears on the remote screen.</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <select className="input" style={{ width: "auto" }} value={autoMs} onChange={(e) => setAutoMs(Number(e.target.value))} aria-label="Auto-refresh interval">

@@ -29,6 +29,7 @@ export interface FriendHost {
   routeOverride: HostRouteOverride;
   primaryRoute: SshRouteId;
   autoFailover: boolean;
+  hidden?: boolean;
 }
 
 export type RelayModePref = "on" | "off";

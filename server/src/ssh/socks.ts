@@ -101,8 +101,8 @@ export function socks5Connect(
             return;
           }
           const leftover = buffer.subarray(parsed.consumed);
-          if (leftover.length > 0) socket.unshift(leftover);
           finish(null, socket);
+          if (leftover.length > 0) socket.unshift(leftover);
         }
       } catch (err) {
         finish(err instanceof Error ? err : new Socks5Error(String(err)));
