@@ -23,10 +23,13 @@ export interface TunnelRecord {
   status: "active" | "closed";
 }
 
+export const MAX_TUNNEL_FORWARDS = 8;
+
 export interface LiveTunnel extends TunnelRecord {
   server: net.Server;
   conn: Client;
   idleTimer: NodeJS.Timeout;
+  activeForwards: number;
 }
 
 export function isPrivateOrLocalIp(ip: string): boolean {
@@ -75,6 +78,19 @@ export class TunnelManager {
     return this.tunnels.get(id);
   }
 
+  beginForward(id: string): boolean {
+    const tunnel = this.tunnels.get(id);
+    if (!tunnel || tunnel.activeForwards >= MAX_TUNNEL_FORWARDS) return false;
+    tunnel.activeForwards += 1;
+    return true;
+  }
+
+  endForward(id: string): void {
+    const tunnel = this.tunnels.get(id);
+    if (!tunnel) return;
+    tunnel.activeForwards = Math.max(0, tunnel.activeForwards - 1);
+  }
+
   touchById(id: string): void {
     const tunnel = this.tunnels.get(id);
     if (tunnel) this.touch(tunnel);
@@ -95,10 +111,21 @@ export class TunnelManager {
           }
           this.touch(live);
           socket.on("error", () => socket.destroy());
+          if (!this.beginForward(id)) {
+            socket.destroy();
+            return;
+          }
+          let released = false;
+          const release = () => {
+            if (released) return;
+            released = true;
+            this.endForward(id);
+          };
           openForward(resolved.conn, target.targetIp, target.targetPort).then(
             (stream) => {
               if (socket.destroyed) {
                 stream.close();
+                release();
                 return;
               }
               socket.pipe(stream);
@@ -113,11 +140,15 @@ export class TunnelManager {
               };
               socket.on("error", close);
               stream.on("error", close);
-              socket.on("close", closeStream);
+              socket.on("close", () => {
+                closeStream();
+                release();
+              });
               stream.on("close", () => socket.destroy());
             },
             (err: unknown) => {
               console.warn(`[tunnel] ${target.targetIp}:${target.targetPort} via ${host.name}: ${err instanceof Error ? err.message : String(err)}`);
+              release();
               socket.destroy();
             },
           );
@@ -154,6 +185,7 @@ export class TunnelManager {
       server,
       conn: resolved.conn,
       idleTimer: setTimeout(() => void this.close(id), this.idleMs),
+      activeForwards: 0,
     };
     live.idleTimer.unref?.();
     this.tunnels.set(id, live);

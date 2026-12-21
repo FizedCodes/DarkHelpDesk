@@ -250,7 +250,9 @@ async function measureSftpThroughput(conn: Client): Promise<number | null> {
   } catch {
     return null;
   } finally {
-    await execCommand(conn, powershellCommand(`Remove-Item -Force '${remote}' -ErrorAction SilentlyContinue`)).catch(() => undefined);
+    await execCommand(conn, powershellCommand(`Remove-Item -Force '${remote}' -ErrorAction SilentlyContinue`), { timeoutMs: 15_000 }).catch(
+      () => undefined,
+    );
   }
 }
 

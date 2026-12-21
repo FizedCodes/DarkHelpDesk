@@ -91,44 +91,72 @@ export async function proxyRootHttp(
     return;
   }
   tunnels.touchById(tunnelId);
+  if (!tunnels.beginForward(tunnelId)) {
+    res.statusCode = 503;
+    res.end("Too many tunnel connections");
+    return;
+  }
   const targetPath = req.url && req.url.startsWith("/") ? req.url : `/${req.url ?? ""}`;
   const useTls = live.targetPort === 443 || live.targetPort === 8443;
-  const stream = await openForward(live.conn, live.targetIp, live.targetPort);
-  const socket = useTls ? await wrapTls(stream, live.targetIp) : stream;
+  let stream: ClientChannel | undefined;
+  let tlsSocket: tls.TLSSocket | undefined;
+  const cleanup = () => {
+    tlsSocket?.destroy();
+    if (stream) {
+      if (typeof stream.close === "function") stream.close();
+      else stream.destroy();
+    }
+    tunnels.endForward(tunnelId);
+  };
 
-  await new Promise<void>((resolve, reject) => {
-    const headers = filterRequestHeaders(req.headers, live);
-    const requestFn = useTls ? https.request : http.request;
-    const upstream = requestFn(
-      {
-        host: live.targetIp,
-        port: live.targetPort,
-        path: targetPath,
-        method: req.method,
-        headers,
-        createConnection: () => socket as never,
-        rejectUnauthorized: false,
-        servername: live.targetIp,
-      },
-      (upstreamRes) => {
-        const outHeaders = rewriteResponseHeaders(upstreamRes.headers, live);
-        res.writeHead(upstreamRes.statusCode ?? 502, outHeaders);
-        upstreamRes.pipe(res);
-        upstreamRes.on("end", resolve);
-        upstreamRes.on("error", reject);
-      },
-    );
-    upstream.on("error", (err) => {
-      if (!res.headersSent) {
-        res.statusCode = 502;
-        res.end(err.message);
-      } else {
-        res.end();
-      }
-      reject(err);
-    });
-    req.pipe(upstream);
-  }).catch(() => undefined);
+  try {
+    stream = await openForward(live.conn, live.targetIp, live.targetPort);
+    const socket = useTls ? (tlsSocket = await wrapTls(stream, live.targetIp)) : stream;
+
+    await new Promise<void>((resolve, reject) => {
+      const headers = filterRequestHeaders(req.headers, live);
+      const requestFn = useTls ? https.request : http.request;
+      const upstream = requestFn(
+        {
+          host: live.targetIp,
+          port: live.targetPort,
+          path: targetPath,
+          method: req.method,
+          headers,
+          agent: false,
+          createConnection: () => socket as never,
+          rejectUnauthorized: false,
+          servername: live.targetIp,
+        },
+        (upstreamRes) => {
+          const outHeaders = rewriteResponseHeaders(upstreamRes.headers, live);
+          res.writeHead(upstreamRes.statusCode ?? 502, outHeaders);
+          upstreamRes.pipe(res);
+          upstreamRes.on("end", resolve);
+          upstreamRes.on("error", reject);
+        },
+      );
+      upstream.on("error", (err) => {
+        if (!res.headersSent) {
+          res.statusCode = 502;
+          res.end(err.message);
+        } else {
+          res.end();
+        }
+        reject(err);
+      });
+      const abort = () => {
+        if (res.writableEnded) return;
+        upstream.destroy();
+        resolve();
+      };
+      req.on("aborted", abort);
+      res.on("close", abort);
+      req.pipe(upstream);
+    }).catch(() => undefined);
+  } finally {
+    cleanup();
+  }
 }
 
 export async function proxyRootUpgrade(
@@ -144,31 +172,50 @@ export async function proxyRootUpgrade(
     return;
   }
   tunnels.touchById(tunnelId);
-  const stream = await openForward(live.conn, live.targetIp, live.targetPort);
-  const useTls = live.targetPort === 443 || live.targetPort === 8443;
-  const upstream = useTls ? await wrapTls(stream, live.targetIp) : stream;
-  const targetPath = req.url && req.url.startsWith("/") ? req.url : `/${req.url ?? ""}`;
-  const headerLines = [`${req.method ?? "GET"} ${targetPath} HTTP/1.1`];
-  for (const [key, value] of Object.entries(req.headers)) {
-    if (value === undefined) continue;
-    if (key.toLowerCase() === "host") {
-      headerLines.push(`Host: ${live.targetIp}:${live.targetPort}`);
-      continue;
-    }
-    headerLines.push(`${key}: ${Array.isArray(value) ? value.join(", ") : value}`);
-  }
-  upstream.write(`${headerLines.join("\r\n")}\r\n\r\n`);
-  if (head.length > 0) upstream.write(head);
-  socket.pipe(upstream as NodeJS.WritableStream);
-  (upstream as NodeJS.ReadableStream).pipe(socket);
-  const close = () => {
+  if (!tunnels.beginForward(tunnelId)) {
     socket.destroy();
-    if (typeof (upstream as ClientChannel).close === "function") (upstream as ClientChannel).close();
-    else (upstream as Duplex).destroy();
+    return;
+  }
+  let stream: ClientChannel | undefined;
+  let upstream: ClientChannel | tls.TLSSocket | undefined;
+  let released = false;
+  const close = () => {
+    if (released) return;
+    released = true;
+    socket.destroy();
+    if (upstream) {
+      if (typeof (upstream as ClientChannel).close === "function") (upstream as ClientChannel).close();
+      else (upstream as Duplex).destroy();
+    } else if (stream) {
+      stream.close();
+    }
+    tunnels.endForward(tunnelId);
   };
-  socket.on("error", close);
-  upstream.on("error", close);
-  socket.on("close", close);
+  try {
+    stream = await openForward(live.conn, live.targetIp, live.targetPort);
+    const useTls = live.targetPort === 443 || live.targetPort === 8443;
+    upstream = useTls ? await wrapTls(stream, live.targetIp) : stream;
+    const targetPath = req.url && req.url.startsWith("/") ? req.url : `/${req.url ?? ""}`;
+    const headerLines = [`${req.method ?? "GET"} ${targetPath} HTTP/1.1`];
+    for (const [key, value] of Object.entries(req.headers)) {
+      if (value === undefined) continue;
+      if (key.toLowerCase() === "host") {
+        headerLines.push(`Host: ${live.targetIp}:${live.targetPort}`);
+        continue;
+      }
+      headerLines.push(`${key}: ${Array.isArray(value) ? value.join(", ") : value}`);
+    }
+    upstream.write(`${headerLines.join("\r\n")}\r\n\r\n`);
+    if (head.length > 0) upstream.write(head);
+    socket.pipe(upstream as NodeJS.WritableStream);
+    (upstream as NodeJS.ReadableStream).pipe(socket);
+    socket.on("error", close);
+    upstream.on("error", close);
+    socket.on("close", close);
+  } catch (err) {
+    close();
+    throw err;
+  }
 }
 
 function wrapTls(stream: ClientChannel, servername: string): Promise<tls.TLSSocket> {

@@ -1,6 +1,9 @@
 import crypto from "node:crypto";
 import type { FriendHost, JobKind, JobRecord } from "./types.js";
 
+export const MAX_JOB_LINES = 500;
+export const MAX_FINISHED_JOBS = 40;
+
 export class JobStore {
   private readonly jobs = new Map<string, JobRecord>();
   private readonly listeners = new Map<string, Set<(job: JobRecord, line?: string) => void>>();
@@ -42,6 +45,9 @@ export class JobStore {
     const job = this.jobs.get(id);
     if (!job) return;
     job.lines.push(line);
+    if (job.lines.length > MAX_JOB_LINES) {
+      job.lines.splice(0, job.lines.length - MAX_JOB_LINES);
+    }
     this.emit(job, line);
   }
 
@@ -61,6 +67,7 @@ export class JobStore {
     job.finishedAt = new Date().toISOString();
     this.activeByHost.delete(`${job.hostId}:${job.kind}`);
     this.emit(job);
+    this.pruneFinished();
     return job;
   }
 
@@ -80,7 +87,20 @@ export class JobStore {
     this.listeners.set(id, set);
     return () => {
       set.delete(listener);
+      if (set.size === 0) this.listeners.delete(id);
     };
+  }
+
+  private pruneFinished(): void {
+    const finished = [...this.jobs.values()]
+      .filter((job) => job.state !== "running")
+      .sort((a, b) => (a.finishedAt ?? a.startedAt).localeCompare(b.finishedAt ?? b.startedAt));
+    while (finished.length > MAX_FINISHED_JOBS) {
+      const oldest = finished.shift();
+      if (!oldest) break;
+      this.jobs.delete(oldest.id);
+      this.listeners.delete(oldest.id);
+    }
   }
 
   private emit(job: JobRecord, line?: string): void {

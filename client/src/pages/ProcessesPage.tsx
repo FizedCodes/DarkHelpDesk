@@ -50,16 +50,20 @@ export function ProcessesPage() {
   const [autoMs, setAutoMs] = useState(0);
   const [killTarget, setKillTarget] = useState<ProcessInfo | null>(null);
   const inFlight = useRef(false);
+  const loadInFlight = useRef(false);
   const requestSeq = useRef(0);
   const hostId = selected?.id;
 
   const refreshLoad = useCallback(async () => {
-    if (!hostId) return;
+    if (!hostId || loadInFlight.current) return;
+    loadInFlight.current = true;
     try {
       const data = await api<{ load: SystemLoad }>(`/api/hosts/${hostId}/load`);
       setLoad(data.load);
     } catch {
       // Keep the last load sample if a poll fails.
+    } finally {
+      loadInFlight.current = false;
     }
   }, [hostId]);
 

@@ -117,9 +117,18 @@ async function handleConsole(
     send(socket, { type: "progress", stage: 4, total: 4, id: "shell", label: "Shell ready", percent: 100 });
     send(socket, { type: "status", message: `SSH session ready via ${ssh.pathLabel()}` });
 
-    stream.on("data", (chunk: Buffer) => {
+    const highWater = 1_000_000;
+    const lowWater = 256_000;
+    const sendData = (chunk: Buffer) => {
       const data = chunk.toString("utf8");
-      send(socket, { type: "data", data });
+      send(socket, { type: "data", data }, () => {
+        if (stream.isPaused() && socket.bufferedAmount < lowWater) stream.resume();
+      });
+      if (socket.bufferedAmount > highWater) stream.pause();
+      return data;
+    };
+    stream.on("data", (chunk: Buffer) => {
+      const data = sendData(chunk);
       if (mirror) {
         const plain = stripAnsi(data).replace(/\r/g, "");
         for (const line of plain.split("\n")) {
@@ -129,7 +138,7 @@ async function handleConsole(
       }
     });
     stream.stderr.on("data", (chunk: Buffer) => {
-      send(socket, { type: "data", data: chunk.toString("utf8") });
+      sendData(chunk);
     });
     stream.on("close", () => {
       send(socket, { type: "status", message: "Remote shell closed" });
@@ -169,10 +178,12 @@ async function handleConsole(
   }
 }
 
-function send(socket: WebSocket, payload: Record<string, unknown>): void {
+function send(socket: WebSocket, payload: Record<string, unknown>, done?: () => void): void {
   if (socket.readyState === socket.OPEN) {
-    socket.send(JSON.stringify(payload));
+    socket.send(JSON.stringify(payload), done);
+    return;
   }
+  done?.();
 }
 
 function readWsToken(req: IncomingMessage, url: URL): string | undefined {

@@ -128,11 +128,26 @@ export async function withSsh<T>(
   }
 }
 
+interface PooledSsh {
+  hostId: string;
+  conn: Client;
+  route: SshRouteId;
+  refs: number;
+  closed: boolean;
+  idleTimer?: NodeJS.Timeout;
+}
+
+export const SSH_POOL_IDLE_MS = 30_000;
+
 export class SshGateway {
+  private readonly pool = new Map<string, PooledSsh>();
+  private readonly pending = new Map<string, Promise<PooledSsh>>();
+
   constructor(
     private readonly dashboard: DashboardStore,
     private readonly probeTimeoutMs: number,
     private readonly connectTimeoutMs = 15000,
+    private readonly poolIdleMs = SSH_POOL_IDLE_MS,
   ) {}
 
   plan(host: FriendHost) {
@@ -181,12 +196,84 @@ export class SshGateway {
   }
 
   async withSsh<T>(host: FriendHost, fn: (conn: Client, route: SshRouteId) => Promise<T>): Promise<T> {
-    const resolved = await this.connect(host);
+    const pooled = await this.acquire(host);
     try {
-      return await fn(resolved.conn, resolved.route);
+      return await fn(pooled.conn, pooled.route);
     } finally {
-      resolved.conn.end();
+      this.release(pooled);
     }
+  }
+
+  closePool(): void {
+    for (const pooled of this.pool.values()) {
+      if (pooled.idleTimer) clearTimeout(pooled.idleTimer);
+      pooled.closed = true;
+      pooled.conn.end();
+    }
+    this.pool.clear();
+    this.pending.clear();
+  }
+
+  private async acquire(host: FriendHost): Promise<PooledSsh> {
+    const existing = this.pool.get(host.id);
+    if (existing && !existing.closed) {
+      this.hold(existing);
+      return existing;
+    }
+    const inflight = this.pending.get(host.id);
+    if (inflight) {
+      const pooled = await inflight;
+      if (!pooled.closed) {
+        this.hold(pooled);
+        return pooled;
+      }
+    }
+    const creating = this.openPooled(host);
+    this.pending.set(host.id, creating);
+    try {
+      return await creating;
+    } finally {
+      if (this.pending.get(host.id) === creating) this.pending.delete(host.id);
+    }
+  }
+
+  private async openPooled(host: FriendHost): Promise<PooledSsh> {
+    const resolved = await this.connect(host);
+    const pooled: PooledSsh = {
+      hostId: host.id,
+      conn: resolved.conn,
+      route: resolved.route,
+      refs: 1,
+      closed: false,
+    };
+    resolved.conn.on("close", () => {
+      pooled.closed = true;
+      if (pooled.idleTimer) clearTimeout(pooled.idleTimer);
+      if (this.pool.get(host.id) === pooled) this.pool.delete(host.id);
+    });
+    this.pool.set(host.id, pooled);
+    return pooled;
+  }
+
+  private hold(pooled: PooledSsh): void {
+    pooled.refs += 1;
+    if (pooled.idleTimer) {
+      clearTimeout(pooled.idleTimer);
+      pooled.idleTimer = undefined;
+    }
+  }
+
+  private release(pooled: PooledSsh): void {
+    pooled.refs = Math.max(0, pooled.refs - 1);
+    if (pooled.closed || pooled.refs > 0) return;
+    if (pooled.idleTimer) clearTimeout(pooled.idleTimer);
+    pooled.idleTimer = setTimeout(() => {
+      if (pooled.refs > 0 || pooled.closed) return;
+      pooled.closed = true;
+      if (this.pool.get(pooled.hostId) === pooled) this.pool.delete(pooled.hostId);
+      pooled.conn.end();
+    }, this.poolIdleMs);
+    pooled.idleTimer.unref?.();
   }
 }
 
@@ -210,6 +297,9 @@ export interface ExecOptions {
   /** Receives the live channel, e.g. so a caller can cancel it. */
   onChannel?: (stream: ClientChannel) => void;
 }
+
+/** Default cap for remote commands that do not set their own timeout. */
+export const DEFAULT_EXEC_TIMEOUT_MS = 60_000;
 
 function toRemoteCommand(command: string | RemoteCommand): RemoteCommand {
   return typeof command === "string" ? { command } : command;
@@ -258,11 +348,12 @@ function runExec(
         channel = stream;
         stream.on("error", (streamErr: Error) => finish(() => reject(new SshError(streamErr.message))));
         stream.stderr.on("error", () => undefined);
-        if (options.timeoutMs && options.timeoutMs > 0) {
+        const timeoutMs = options.timeoutMs ?? DEFAULT_EXEC_TIMEOUT_MS;
+        if (timeoutMs > 0) {
           timer = setTimeout(() => {
-            finish(() => reject(new SshError(`Remote command timed out after ${options.timeoutMs} ms`)));
+            finish(() => reject(new SshError(`Remote command timed out after ${timeoutMs} ms`)));
             channel?.close();
-          }, options.timeoutMs);
+          }, timeoutMs);
           timer.unref?.();
         }
         attach(stream);

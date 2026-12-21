@@ -52,7 +52,7 @@ async function runSilentScan(
         const formatted = formatLiveLine(host, text);
         jobs.append(job.id, formatted);
         void liveLog.append(formatted);
-      });
+      }, { timeoutMs: 5 * 60_000 });
     });
 
     const scanText = collected.join("\n");

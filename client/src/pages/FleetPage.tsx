@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, archiveRawUrl, openEventSource } from "../api";
 import { ActionDrawer } from "../components/ActionDrawer";
@@ -42,6 +42,13 @@ export function FleetPage() {
   const [compareCache, setCompareCache] = useState<{ latest: CachedCapture | null; previous: CachedCapture | null } | null>(null);
   const [shotMeta, setShotMeta] = useState<MonitorLayout[]>([]);
   const [naOpen, setNaOpen] = useState(false);
+  const scanSource = useRef<EventSource | null>(null);
+
+  useEffect(() => {
+    return () => {
+      scanSource.current?.close();
+    };
+  }, []);
 
   const hiddenHosts = useMemo(() => hosts.filter((host) => host.hidden), [hosts]);
   const onlineCount = useMemo(() => visibleHosts.filter((host) => host.status?.online).length, [visibleHosts]);
@@ -90,10 +97,11 @@ export function FleetPage() {
     setScanRunning(true);
     setScanStarted(new Date().toISOString());
     const data = await api<{ job: JobRecord }>(`/api/hosts/${host.id}/scan`, { method: "POST" });
+    scanSource.current?.close();
     const source = openEventSource(
       `/api/jobs/${data.job.id}/stream`,
       (line) => {
-        setScanLines((prev) => [...prev, line]);
+        setScanLines((prev) => [...prev.slice(-1999), line]);
       },
       (job) => {
         const record = job as JobRecord;
@@ -103,6 +111,7 @@ export function FleetPage() {
         }
       },
     );
+    scanSource.current = source;
   };
 
   const startShots = async (host: FriendHost) => {

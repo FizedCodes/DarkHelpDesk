@@ -39,15 +39,21 @@ export function Layout({
     setDevice(null);
     if (!selected?.status?.online) return;
     let cancelled = false;
+    let inFlight = false;
     const load = () => {
+      if (inFlight) return;
+      inFlight = true;
       void api<{ device: DeviceIdentity }>(`/api/hosts/${selected.id}/device`)
         .then((data) => {
           if (!cancelled) setDevice(data.device);
         })
-        .catch(() => undefined);
+        .catch(() => undefined)
+        .finally(() => {
+          inFlight = false;
+        });
     };
     load();
-    const timer = window.setInterval(load, 20000);
+    const timer = window.setInterval(load, 120000);
     return () => {
       cancelled = true;
       window.clearInterval(timer);

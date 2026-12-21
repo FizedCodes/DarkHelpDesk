@@ -61,8 +61,14 @@ async function handleVnc(
   socket.on("message", (data) => {
     if (stream.writable) stream.write(rawToBuffer(data));
   });
+  const highWater = 1_000_000;
+  const lowWater = 256_000;
   stream.on("data", (chunk: Buffer) => {
-    if (socket.readyState === socket.OPEN) socket.send(chunk);
+    if (socket.readyState !== socket.OPEN) return;
+    socket.send(chunk, () => {
+      if (stream.isPaused() && socket.bufferedAmount < lowWater) stream.resume();
+    });
+    if (socket.bufferedAmount > highWater) stream.pause();
   });
   const closeStream = () => {
     if (typeof stream.close === "function") stream.close();

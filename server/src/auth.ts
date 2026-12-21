@@ -42,6 +42,17 @@ export class AuthService {
     if (token) this.sessions.delete(token);
   }
 
+  sweepExpired(now = Date.now()): number {
+    let removed = 0;
+    for (const [token, session] of this.sessions) {
+      if (session.expiresAt < now) {
+        this.sessions.delete(token);
+        removed += 1;
+      }
+    }
+    return removed;
+  }
+
   isValid(signedToken: string | undefined): boolean {
     if (!this.enabled) return true;
     const token = this.unwrap(signedToken);

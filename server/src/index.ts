@@ -44,6 +44,7 @@ async function main(): Promise<void> {
 
   const shutdown = async () => {
     ctx.probes.stop();
+    ctx.ssh.closePool();
     await ctx.remote.vnc.stopAll();
     await ctx.remote.tunnels.closeAll();
     server.close();

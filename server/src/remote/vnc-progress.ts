@@ -28,6 +28,8 @@ export interface VncProgressState {
   monitors: MonitorBounds[];
 }
 
+const MAX_FINISHED_VNC_PROGRESS = 20;
+
 export class VncProgressStore {
   private readonly jobs = new Map<string, VncProgressState>();
   private readonly listeners = new Map<string, Set<(state: VncProgressState) => void>>();
@@ -78,6 +80,7 @@ export class VncProgressStore {
     job.password = payload.password;
     job.monitors = payload.monitors;
     this.emit(job);
+    this.pruneFinished();
   }
 
   fail(id: string, error: string): void {
@@ -86,13 +89,29 @@ export class VncProgressStore {
     job.status = "failed";
     job.error = error;
     this.emit(job);
+    this.pruneFinished();
   }
 
   subscribe(id: string, listener: (state: VncProgressState) => void): () => void {
     const set = this.listeners.get(id) ?? new Set();
     set.add(listener);
     this.listeners.set(id, set);
-    return () => set.delete(listener);
+    return () => {
+      set.delete(listener);
+      if (set.size === 0) this.listeners.delete(id);
+    };
+  }
+
+  private pruneFinished(): void {
+    const finished = [...this.jobs.values()]
+      .filter((job) => job.status !== "running")
+      .sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+    while (finished.length > MAX_FINISHED_VNC_PROGRESS) {
+      const oldest = finished.shift();
+      if (!oldest) break;
+      this.jobs.delete(oldest.id);
+      this.listeners.delete(oldest.id);
+    }
   }
 
   private emit(state: VncProgressState): void {

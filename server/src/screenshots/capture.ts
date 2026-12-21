@@ -71,14 +71,23 @@ async function runScreenshotCapture(
           .filter((line) => namePattern.test(line) || line.toLowerCase() === "monitors.json");
 
         const sftp = await openSftp(conn);
-        const remoteNames = listed.length > 0 ? listed : (await sftpReaddir(sftp, CAPTURE_DIR)).filter((name) => namePattern.test(name) || name.toLowerCase() === "monitors.json");
-        const imageNames = remoteNames.filter((name) => namePattern.test(name));
-        if (imageNames.length === 0) {
-          throw new Error("No monitor screenshots were produced");
-        }
+        let remoteNames: string[] = [];
+        let imageNames: string[] = [];
+        try {
+          remoteNames =
+            listed.length > 0
+              ? listed
+              : (await sftpReaddir(sftp, CAPTURE_DIR)).filter((name) => namePattern.test(name) || name.toLowerCase() === "monitors.json");
+          imageNames = remoteNames.filter((name) => namePattern.test(name));
+          if (imageNames.length === 0) {
+            throw new Error("No monitor screenshots were produced");
+          }
 
-        for (const name of remoteNames) {
-          await sftpDownload(sftp, `${CAPTURE_DIR}\\${name}`, path.join(session.abs, name));
+          for (const name of remoteNames) {
+            await sftpDownload(sftp, `${CAPTURE_DIR}\\${name}`, path.join(session.abs, name));
+          }
+        } finally {
+          sftp.end();
         }
 
         let metadata: CaptureMetadata | null = null;

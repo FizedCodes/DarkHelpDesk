@@ -1,10 +1,20 @@
 import type { Express } from "express";
-import express from "express";
 import type { AppContext } from "../app.js";
 import { execCommand, execStream, powershellCommand } from "../ssh/client.js";
 import { runNetworkCheck } from "./network.js";
 import { bloatCheckScript, folderScanScript, parseScanLine, parseScanProgress, scanCommand, type SizeScanStore } from "./scan.js";
-import { listingPayload, sftpDelete, sftpList, sftpMkdir, sftpReadFile, sftpRename, sftpStat, sftpWriteFile, withSftp } from "./sftp.js";
+import {
+  listingPayload,
+  MAX_TRANSFER_BYTES,
+  sftpDelete,
+  sftpList,
+  sftpMkdir,
+  sftpPipeFile,
+  sftpRename,
+  sftpStat,
+  sftpWriteFromStream,
+  withSftp,
+} from "./sftp.js";
 import { parsePlacesOutput, PLACES_SCRIPT } from "./places.js";
 import { GATEWAY_SCRIPT, type TunnelManager } from "./tunnels.js";
 import { inspectVncTools, queryRemoteMonitors, type VncSessionManager } from "./vnc.js";
@@ -196,6 +206,7 @@ Write-Output ("Temp=" + $env:TEMP)
 Write-Output 'ProgramData=C:\\ProgramData'
 Write-Output 'Root=C:\\'
 `),
+            { timeoutMs: 20_000 },
           );
           const map: Record<string, string> = { ...fallback };
           for (const line of result.stdout.split(/\r?\n/)) {
@@ -224,30 +235,43 @@ Write-Output 'Root=C:\\'
     try {
       const host = await requireHost(ctx, String(req.params.id));
       const remotePath = normalizeRemotePath(String(req.query.path ?? ""));
-      const data = await ctx.ssh.withSsh(host, (conn) => withSftp(conn, (sftp) => sftpReadFile(sftp, remotePath)));
-      res.setHeader("Content-Type", "application/octet-stream");
-      res.setHeader("Content-Disposition", `attachment; filename="${remotePath.split("\\").pop()}"`);
-      res.send(data);
+      await ctx.ssh.withSsh(host, (conn) =>
+        withSftp(conn, async (sftp) => {
+          const stat = await sftpStat(sftp, remotePath);
+          if (stat.isDirectory) {
+            throw Object.assign(new Error("Cannot download a folder"), { status: 400 });
+          }
+          if (stat.size > MAX_TRANSFER_BYTES) {
+            throw Object.assign(new Error(`Remote file is larger than ${MAX_TRANSFER_BYTES} bytes`), { status: 413 });
+          }
+          res.setHeader("Content-Type", "application/octet-stream");
+          res.setHeader("Content-Disposition", `attachment; filename="${remotePath.split("\\").pop()}"`);
+          res.setHeader("Content-Length", String(stat.size));
+          await sftpPipeFile(sftp, remotePath, res);
+        }),
+      );
     } catch (err) {
       next(err);
     }
   });
 
-  app.put(
-    "/api/hosts/:id/files/upload",
-    express.raw({ type: () => true, limit: "256mb" }),
-    async (req, res, next) => {
-      try {
-        const host = await requireHost(ctx, String(req.params.id));
-        const remotePath = normalizeRemotePath(String(req.query.path ?? ""));
-        const body = Buffer.isBuffer(req.body) ? req.body : Buffer.from([]);
-        await ctx.ssh.withSsh(host, (conn) => withSftp(conn, (sftp) => sftpWriteFile(sftp, remotePath, body)));
-        res.json({ ok: true, path: remotePath, bytes: body.length });
-      } catch (err) {
-        next(err);
+  app.put("/api/hosts/:id/files/upload", async (req, res, next) => {
+    try {
+      const host = await requireHost(ctx, String(req.params.id));
+      const remotePath = normalizeRemotePath(String(req.query.path ?? ""));
+      const declared = Number(req.headers["content-length"] ?? 0);
+      if (Number.isFinite(declared) && declared > MAX_TRANSFER_BYTES) {
+        res.status(413).json({ error: `File is larger than ${MAX_TRANSFER_BYTES} bytes` });
+        return;
       }
-    },
-  );
+      const bytes = await ctx.ssh.withSsh(host, (conn) =>
+        withSftp(conn, (sftp) => sftpWriteFromStream(sftp, remotePath, req, MAX_TRANSFER_BYTES)),
+      );
+      res.json({ ok: true, path: remotePath, bytes });
+    } catch (err) {
+      next(err);
+    }
+  });
 
   app.post("/api/hosts/:id/files/rename", async (req, res, next) => {
     try {
@@ -370,7 +394,7 @@ Write-Output 'Root=C:\\'
     try {
       const host = await requireHost(ctx, String(req.params.id));
       const gateway = await ctx.ssh.withSsh(host, async (conn) => {
-        const result = await execCommand(conn, powershellCommand(GATEWAY_SCRIPT));
+        const result = await execCommand(conn, powershellCommand(GATEWAY_SCRIPT), { timeoutMs: 20_000 });
         return result.stdout.trim() || null;
       });
       res.json({ gateway });
@@ -431,7 +455,7 @@ async function runScan(
         const item = parseScanLine(line, basePath);
         if (item) remote.scans.addItem(scanId, item);
       },
-      { onChannel: (stream) => remote.scans.attach(scanId, conn, stream) },
+      { timeoutMs: 10 * 60_000, onChannel: (stream) => remote.scans.attach(scanId, conn, stream) },
     );
     const current = remote.scans.get(scanId);
     if (current?.status === "running") remote.scans.finish(scanId, "done");

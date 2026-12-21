@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { useConfirm } from "../components/ConfirmDialog";
@@ -69,6 +69,7 @@ export function FilesPage() {
   const [loading, setLoading] = useState(false);
   const [loadStarted, setLoadStarted] = useState<string | null>(null);
   const [scan, setScan] = useState<SizeScan | null>(null);
+  const scanSource = useRef<EventSource | null>(null);
 
   const active = tabs.find((tab) => tab.id === activeId) ?? tabs[0];
   const path = active?.path ?? "C:\\";
@@ -228,13 +229,22 @@ export function FilesPage() {
       body: JSON.stringify(kind === "bloat" ? {} : { path }),
     });
     setScan(data.scan);
+    scanSource.current?.close();
     const source = new EventSource(`/api/files/scan/${data.scan.id}/stream`);
+    scanSource.current = source;
     source.onmessage = (event) => {
       const payload = JSON.parse(event.data) as { scan: SizeScan };
       setScan(payload.scan);
       if (payload.scan.status !== "running") source.close();
     };
+    source.onerror = () => source.close();
   };
+
+  useEffect(() => {
+    return () => {
+      scanSource.current?.close();
+    };
+  }, []);
 
   const pinCurrent = async () => {
     const label = await prompt({

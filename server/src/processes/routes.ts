@@ -20,10 +20,21 @@ export function registerProcessRoutes(app: Express, ctx: AppContext): void {
   app.get("/api/hosts/:id/load", async (req, res, next) => {
     try {
       const host = await requireHost(ctx, String(req.params.id));
-      const load = await ctx.ssh.withSsh(host, async (conn) => {
-        const output = await execCommand(conn, powershellCommand(LOAD_QUERY_SCRIPT), { timeoutMs: 20_000 });
-        return parseLoadOutput(output.stdout);
-      });
+      const existing = ctx.inflight.get(`load:${host.id}`);
+      const load = existing
+        ? await existing
+        : await (() => {
+            const pending = ctx.ssh
+              .withSsh(host, async (conn) => {
+                const output = await execCommand(conn, powershellCommand(LOAD_QUERY_SCRIPT), { timeoutMs: 20_000 });
+                return parseLoadOutput(output.stdout);
+              })
+              .finally(() => {
+                if (ctx.inflight.get(`load:${host.id}`) === pending) ctx.inflight.delete(`load:${host.id}`);
+              });
+            ctx.inflight.set(`load:${host.id}`, pending);
+            return pending;
+          })();
       res.json({ load });
     } catch (err) {
       next(err);

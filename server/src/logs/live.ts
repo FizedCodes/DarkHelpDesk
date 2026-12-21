@@ -1,11 +1,16 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 
+export const LIVE_LOG_MAX_BYTES = 5_000_000;
+
 export class LiveLog {
   private chain: Promise<void> = Promise.resolve();
   private readonly listeners = new Set<(chunk: string) => void>();
 
-  constructor(private readonly logRoot: string) {}
+  constructor(
+    private readonly logRoot: string,
+    private readonly maxBytes = LIVE_LOG_MAX_BYTES,
+  ) {}
 
   filePath(): string {
     return path.join(this.logRoot, "live-session.log");
@@ -29,6 +34,7 @@ export class LiveLog {
     const text = line.endsWith("\n") ? line : `${line}\n`;
     this.chain = this.chain.then(async () => {
       await this.ensure();
+      await this.rotateIfNeeded();
       await fs.appendFile(this.filePath(), text, "utf8");
       for (const listener of this.listeners) listener(text);
     });
@@ -53,6 +59,19 @@ export class LiveLog {
       return buffer.toString("utf8");
     } finally {
       await handle.close();
+    }
+  }
+
+  private async rotateIfNeeded(): Promise<void> {
+    try {
+      const stat = await fs.stat(this.filePath());
+      if (stat.size < this.maxBytes) return;
+      const rotated = `${this.filePath()}.1`;
+      await fs.rm(rotated, { force: true });
+      await fs.rename(this.filePath(), rotated);
+      await fs.writeFile(this.filePath(), "", "utf8");
+    } catch {
+      // Keep appending if rotation fails; the next write can retry.
     }
   }
 }

@@ -12,6 +12,7 @@ import { startSilentScan } from "./diagnostics/runner.js";
 import { ProbeService } from "./hosts/probe.js";
 import { HostStore } from "./hosts/store.js";
 import { JobStore } from "./jobs.js";
+import type { DeviceIdentity } from "./hosts/device.js";
 import { ArchiveStore } from "./logs/archive.js";
 import { LiveLog } from "./logs/live.js";
 import { PathTraversalError } from "./paths.js";
@@ -48,6 +49,8 @@ export interface AppContext {
   remote: RemoteServices;
   screenshots: ScreenshotCache;
   tools: ServerToolsServices;
+  deviceCache: Map<string, { at: number; device: DeviceIdentity }>;
+  inflight: Map<string, Promise<unknown>>;
 }
 
 export async function createContext(env: EnvConfig): Promise<AppContext> {
@@ -89,7 +92,34 @@ export async function createContext(env: EnvConfig): Promise<AppContext> {
       apiToken: current.apiToken || env.zerotierApiToken,
     });
   }
-  return { env, hosts, probes, archives, liveLog, jobs, auth, dashboard, ssh, remote, screenshots, tools };
+  const sweep = setInterval(() => auth.sweepExpired(), 10 * 60_000);
+  sweep.unref?.();
+  return {
+    env,
+    hosts,
+    probes,
+    archives,
+    liveLog,
+    jobs,
+    auth,
+    dashboard,
+    ssh,
+    remote,
+    screenshots,
+    tools,
+    deviceCache: new Map(),
+    inflight: new Map(),
+  };
+}
+
+async function coalesce<T>(ctx: AppContext, key: string, fn: () => Promise<T>): Promise<T> {
+  const existing = ctx.inflight.get(key);
+  if (existing) return existing as Promise<T>;
+  const pending = fn().finally(() => {
+    if (ctx.inflight.get(key) === pending) ctx.inflight.delete(key);
+  });
+  ctx.inflight.set(key, pending);
+  return pending;
 }
 
 export function createApp(ctx: AppContext): express.Express {
@@ -414,14 +444,14 @@ export function createApp(ctx: AppContext): express.Express {
     for (const line of job.lines) {
       writeSse(res, { type: "line", line });
     }
-    writeSse(res, { type: "job", job });
+    writeSse(res, { type: "job", job: publicJob(job) });
     if (job.state !== "running") {
       res.end();
       return;
     }
     const unsubscribe = ctx.jobs.subscribe(job.id, (next, line) => {
       if (line) writeSse(res, { type: "line", line });
-      writeSse(res, { type: "job", job: next });
+      writeSse(res, { type: "job", job: publicJob(next) });
       if (next.state !== "running") {
         unsubscribe();
         res.end();
@@ -508,10 +538,18 @@ export function createApp(ctx: AppContext): express.Express {
   app.get("/api/hosts/:id/device", async (req, res, next) => {
     try {
       const host = await requireHost(ctx, req.params.id);
-      const device = await ctx.ssh.withSsh(host, async (conn) => {
-        const output = await execCommand(conn, powershellCommand(DEVICE_QUERY_SCRIPT), { timeoutMs: 20_000 });
-        return parseDeviceOutput(output.stdout);
-      });
+      const cached = ctx.deviceCache.get(host.id);
+      if (cached && Date.now() - cached.at < 60_000) {
+        res.json({ device: cached.device });
+        return;
+      }
+      const device = await coalesce(ctx, `device:${host.id}`, () =>
+        ctx.ssh.withSsh(host, async (conn) => {
+          const output = await execCommand(conn, powershellCommand(DEVICE_QUERY_SCRIPT), { timeoutMs: 20_000 });
+          return parseDeviceOutput(output.stdout);
+        }),
+      );
+      ctx.deviceCache.set(host.id, { at: Date.now(), device });
       res.json({ device });
     } catch (err) {
       next(err);
@@ -611,6 +649,11 @@ function openSse(res: Response): void {
 
 function writeSse(res: Response, payload: unknown): void {
   res.write(`data: ${JSON.stringify(payload)}\n\n`);
+}
+
+function publicJob<T extends { lines: string[] }>(job: T): Omit<T, "lines"> {
+  const { lines: _lines, ...rest } = job;
+  return rest;
 }
 
 function ctxAuthValid(auth: AuthService, req: IncomingMessage): boolean {

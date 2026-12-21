@@ -145,6 +145,8 @@ export function parseScanProgress(line: string): { total?: number; scanned?: num
   return null;
 }
 
+const MAX_FINISHED_SCANS = 20;
+
 export class SizeScanStore {
   private readonly scans = new Map<string, SizeScanState>();
   private readonly channels = new Map<string, { conn: Client; stream?: ClientChannel }>();
@@ -207,6 +209,7 @@ export class SizeScanStore {
     }
     this.channels.delete(id);
     this.emit(scan);
+    this.pruneFinished();
   }
 
   cancel(id: string): SizeScanState | undefined {
@@ -219,6 +222,7 @@ export class SizeScanStore {
       this.emit(scan);
     }
     this.channels.delete(id);
+    this.pruneFinished();
     return scan;
   }
 
@@ -226,7 +230,23 @@ export class SizeScanStore {
     const set = this.listeners.get(id) ?? new Set();
     set.add(listener);
     this.listeners.set(id, set);
-    return () => set.delete(listener);
+    return () => {
+      set.delete(listener);
+      if (set.size === 0) this.listeners.delete(id);
+    };
+  }
+
+  private pruneFinished(): void {
+    const finished = [...this.scans.values()]
+      .filter((scan) => scan.status !== "running")
+      .sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+    while (finished.length > MAX_FINISHED_SCANS) {
+      const oldest = finished.shift();
+      if (!oldest) break;
+      this.scans.delete(oldest.id);
+      this.listeners.delete(oldest.id);
+      this.channels.delete(oldest.id);
+    }
   }
 
   private emit(scan: SizeScanState): void {
