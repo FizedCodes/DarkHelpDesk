@@ -57,9 +57,21 @@ async function handleWebrtc(
   try {
     stream = await openLoopbackForward(session.conn, WEBRTC_PORT);
   } catch (err) {
-    socket.close(1011, truncateReason(err instanceof Error ? err.message : "Unable to open WebRTC tunnel"));
-    await sessions.stop(session.id).catch(() => undefined);
-    return;
+    const first = err instanceof Error ? err.message : String(err);
+    console.warn(`[webrtc] tunnel open failed session=${sessionId}: ${first}`);
+    const recovered = await sessions.recoverConnection(sessionId);
+    if (!recovered) {
+      socket.close(1011, truncateReason(first || "Unable to open WebRTC tunnel"));
+      return;
+    }
+    try {
+      stream = await openLoopbackForward(recovered.conn, WEBRTC_PORT);
+    } catch (retryErr) {
+      const reason = retryErr instanceof Error ? retryErr.message : String(retryErr);
+      console.warn(`[webrtc] tunnel reopen failed session=${sessionId}: ${reason}`);
+      socket.close(1011, truncateReason(reason || "Unable to open WebRTC tunnel"));
+      return;
+    }
   }
 
   sessions.markAttached(session.id);
@@ -198,7 +210,8 @@ async function handleWebrtc(
   }, WS_FALLBACK_MS);
   fallbackTimer.unref?.();
 
-  const close = () => {
+  const close = (reason: string) => {
+    console.warn(`[webrtc] bridge close session=${sessionId}: ${reason}`);
     clearTimeout(fallbackTimer);
     try {
       channel?.close();
@@ -208,14 +221,14 @@ async function handleWebrtc(
     void pc.close();
     if (typeof stream.close === "function") stream.close();
     else stream.destroy();
-    void sessions.stop(session.id).catch(() => undefined);
   };
-  socket.on("close", close);
-  socket.on("error", close);
+  socket.on("close", () => close("viewer socket closed"));
+  socket.on("error", (err: Error) => close(`viewer socket error: ${err.message}`));
   stream.on("close", () => {
+    console.warn(`[webrtc] tunnel closed session=${sessionId}`);
     if (socket.readyState === socket.OPEN) socket.close();
   });
-  stream.on("error", close);
+  stream.on("error", (err: Error) => close(`tunnel error: ${err.message}`));
 
   sendBrowser({ type: "hello", sessionId, engine: "webrtc", micDefault: false });
 }

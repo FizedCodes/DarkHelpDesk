@@ -137,6 +137,8 @@ describe("live H.264, 48 kHz audio, outputs, and canvas alignment", () => {
     expect(mixerUi).toContain("Desktop Audio Volume");
     expect(mixerUi).toContain("All System Audio (Auto)");
     expect(mixerUi).toContain("Auto (Windows Default Mic)");
+    expect(mixerUi).toContain("Boost mic (up to 300%)");
+    expect(mixerUi).toContain("session.hidePid");
     expect(mixerUi).toContain("session.output");
     expect(mixerUi).not.toContain("friend PC");
     expect(page).toContain("Stalled · Reconnecting...");

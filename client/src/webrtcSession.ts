@@ -340,6 +340,7 @@ export async function attachWebrtcViewer(options: {
   socket.onclose = () => {
     if (closed) return;
     if (!live) options.onError("WebRTC signaling closed before the viewer connected");
+    else if (options.onStall) options.onStall();
     else options.onDisconnect();
   };
 

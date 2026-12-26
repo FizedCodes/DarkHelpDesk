@@ -239,9 +239,10 @@ func (s *Server) handleMessage(writer *packetWriter, pc *webrtc.PeerConnection, 
 			s.reportMixerError(writer, "mic switch device="+msg.MicDevice, err)
 			return
 		}
-		diag.Printf("mic capture=%v device=%s", msg.CaptureMic, msg.MicDevice)
+		diag.Printf("mic capture=%v device=%s boost=%v volume=%d", msg.CaptureMic, msg.MicDevice, msg.MicBoost, msg.MicVolume)
 		s.mixer.ClearError()
-		s.mixer.SetMic(msg.CaptureMic, msg.MicVolume, msg.MicDevice)
+		s.mixer.SetMicBoost(msg.CaptureMic, msg.MicVolume, msg.MicDevice, msg.MicBoost)
+		s.audio.SetMicBoost(msg.MicBoost)
 	case "mixer-refresh":
 		s.refreshMixer()
 		s.writeMixer(writer)
@@ -379,6 +380,7 @@ func (s *Server) pumpAudio(writer *packetWriter, done <-chan struct{}) {
 			return
 		case <-ticker.C:
 			snap := s.mixer.Snapshot()
+			s.audio.SetMicBoost(snap.MicBoost)
 			pcm, err := s.audio.ReadPCM(snap.CaptureMic, snap.MicDevice, snap.MicVolume, snap.Master, snap.Muted)
 			if err != nil {
 				pcm = nil
@@ -403,7 +405,7 @@ func (s *Server) pumpAudio(writer *packetWriter, done <-chan struct{}) {
 }
 
 func (s *Server) pumpMixer(writer *packetWriter, done <-chan struct{}) {
-	refresh := time.NewTicker(2 * time.Second)
+	refresh := time.NewTicker(1 * time.Second)
 	defer refresh.Stop()
 	for {
 		select {
@@ -440,13 +442,14 @@ func (s *Server) refreshMixer() {
 		return
 	}
 	s.mixer.ReplaceDevices(sessions, mics, s.audio.Outputs())
+	s.mixer.SetDetectedMic(s.audio.DetectedMic())
 }
 
 func (s *Server) writeMixer(writer *packetWriter) {
 	snap := s.mixer.Snapshot()
 	sessions := make([]protocol.AudioSession, 0, len(snap.Sessions))
 	for _, item := range snap.Sessions {
-		sessions = append(sessions, protocol.AudioSession{PID: item.PID, Name: item.Name, Volume: item.Volume, Muted: item.Muted, Output: item.Output})
+		sessions = append(sessions, protocol.AudioSession{PID: item.PID, Name: item.Name, Volume: item.Volume, Muted: item.Muted, Output: item.Output, HidePID: mixer.IsSyntheticPID(item.PID)})
 	}
 	mics := make([]protocol.MicDevice, 0, len(snap.Mics))
 	for _, item := range snap.Mics {
@@ -464,6 +467,8 @@ func (s *Server) writeMixer(writer *packetWriter) {
 		CaptureMic:   snap.CaptureMic,
 		MicVolume:    snap.MicVolume,
 		MicDevice:    snap.MicDevice,
+		MicBoost:     snap.MicBoost,
+		DetectedMic:  snap.DetectedMic,
 		OutputDevice: snap.OutputDevice,
 		Error:        snap.Error,
 	})

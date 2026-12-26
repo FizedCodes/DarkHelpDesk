@@ -145,6 +145,26 @@ type errString string
 
 func (e errString) Error() string { return string(e) }
 
+func TestMicBoostSoftClipKnee(t *testing.T) {
+	if MicGain(250, false) != 1 {
+		t.Fatalf("boost off must clamp to 100%%, got %v", MicGain(250, false))
+	}
+	if MicGain(250, true) != 2.5 {
+		t.Fatalf("boost gain=%v", MicGain(250, true))
+	}
+	boosted := ApplyMicGain([]int16{20000, -20000}, 300, true)
+	if boosted[0] <= 20000 || boosted[0] > 32767 {
+		t.Fatalf("300%% boost should raise then soft-limit: %d", boosted[0])
+	}
+	if boosted[0] == 32767 && boosted[1] == -32768 {
+		t.Fatal("tanh knee should avoid hard digital clipping at 300%")
+	}
+	mixed := MixStereo([]int16{1000, 1000}, []int16{20000, -20000}, MicGain(300, true))
+	if mixed[0] > 32767 || mixed[0] < 20000 {
+		t.Fatalf("boosted mix=%d", mixed[0])
+	}
+}
+
 func TestSilentWasapiBufferIsZeros(t *testing.T) {
 	dirty := []byte{1, 2, 3, 4, 5, 6, 7, 8}
 	got := CaptureBytes(dirty, 2, Format{SampleRate: 48000, Channels: 2, Bits: 16}, 0x2)

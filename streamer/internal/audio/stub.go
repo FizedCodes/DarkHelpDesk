@@ -20,6 +20,8 @@ func (s *stubCapturer) Outputs() []mixer.Mic {
 func (s *stubCapturer) SetOutput(string) error      { return nil }
 func (s *stubCapturer) SetMicDevice(string) error   { return nil }
 func (s *stubCapturer) SetApp(int, int, bool) error { return nil }
+func (s *stubCapturer) SetMicBoost(bool)            {}
+func (s *stubCapturer) DetectedMic() string         { return "Default Microphone" }
 
 func (s *stubCapturer) ReadPCM(captureMic bool, _ string, micVolume int, master int, muted bool) ([]int16, error) {
 	s.tick++

@@ -8,6 +8,8 @@ type Capturer interface {
 	SetOutput(deviceID string) error
 	SetMicDevice(deviceID string) error
 	SetApp(pid int, volume int, muted bool) error
+	SetMicBoost(boost bool)
+	DetectedMic() string
 	ReadPCM(captureMic bool, micDevice string, micVolume int, master int, muted bool) ([]int16, error)
 	Close()
 }

@@ -26,6 +26,38 @@ func TestCOMInitAcceptsSOKAndSFalse(t *testing.T) {
 	}
 }
 
+type solidEncoder struct{}
+
+func (solidEncoder) Encode(width, height int, _ []byte, _ int) (Encoded, error) {
+	return Encoded{Codec: "h264", Bytes: []byte{0, 0, 0, 1, 0x65}, Width: width, Height: height}, nil
+}
+func (solidEncoder) RequestKeyframe() {}
+func (solidEncoder) Codec() string    { return "h264" }
+func (solidEncoder) Close()           {}
+
+func TestHardwareTimeoutFallsBackToSoftwareH264(t *testing.T) {
+	enc := &fallbackEncoder{
+		hardware:     failingEncoder{err: errString("timed out waiting for MFT event 601")},
+		softwareH264: solidEncoder{},
+		software:     jpegEncoder{},
+	}
+	bgra := make([]byte, 8*8*4)
+	var out Encoded
+	var err error
+	for i := 0; i < hardwareFallbackAfter; i++ {
+		out, err = enc.Encode(8, 8, bgra, 6)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out.JPEG || out.Codec != "h264" || len(out.Bytes) == 0 {
+		t.Fatalf("expected software H.264 after hardware timeouts: %+v", out)
+	}
+	if enc.Codec() != "h264" || !enc.usingSoftware {
+		t.Fatalf("codec=%s software=%v", enc.Codec(), enc.usingSoftware)
+	}
+}
+
 func TestTransientH264FailureDoesNotFlipToJPEG(t *testing.T) {
 	enc := &fallbackEncoder{hardware: failingEncoder{err: errString("ProcessInput 0x800401F0")}, software: jpegEncoder{}}
 	bgra := make([]byte, 8*8*4)

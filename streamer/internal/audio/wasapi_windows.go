@@ -7,6 +7,7 @@ import (
 	"os"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"darkhelpdesk/streamer/internal/diag"
@@ -35,6 +36,10 @@ type wasapiCapturer struct {
 	devicesDirty bool
 	lastMicID    string
 	lastOutID    string
+	detectedMic  string
+	micBoost     bool
+	lastMeterAt  int64
+	micDetect    MicDetectState
 }
 
 type silentCapturer struct{}
@@ -48,6 +53,8 @@ func (silentCapturer) Outputs() []mixer.Mic {
 func (silentCapturer) SetOutput(string) error      { return nil }
 func (silentCapturer) SetMicDevice(string) error   { return nil }
 func (silentCapturer) SetApp(int, int, bool) error { return nil }
+func (silentCapturer) SetMicBoost(bool)            {}
+func (silentCapturer) DetectedMic() string         { return "" }
 func (silentCapturer) ReadPCM(bool, string, int, int, bool) ([]int16, error) {
 	return make([]int16, CanonicalRate/50*CanonicalChannels), nil
 }
@@ -148,6 +155,15 @@ func (c *wasapiCapturer) openAutoLoopback() error {
 		return err
 	}
 	c.closeLoopback()
+	if len(mix) == 1 && mix[0] != nil {
+		c.loopback = mix[0].client
+		c.capture = mix[0].capture
+		c.loopFormat = mix[0].format
+		c.loopFIFO.Reset()
+		c.outputID = "auto"
+		diag.Printf("audio mode=default-endpoint fallback")
+		return nil
+	}
 	c.autoMix = mix
 	c.loopFIFO.Reset()
 	c.outputID = "auto"
@@ -156,7 +172,14 @@ func (c *wasapiCapturer) openAutoLoopback() error {
 }
 
 func (c *wasapiCapturer) openActiveEndpointMix() ([]*loopClient, error) {
-	outputs := c.listOutputs()
+	outputs := SelectFallbackOutputs(c.listOutputs())
+	if len(outputs) == 0 {
+		client, err := c.openLoopClient("default")
+		if err != nil {
+			return nil, err
+		}
+		return []*loopClient{client}, nil
+	}
 	mix := make([]*loopClient, 0, len(outputs))
 	var firstErr error
 	for _, output := range outputs {
@@ -687,10 +710,25 @@ func (c *wasapiCapturer) setAppOn(deviceID string, pid int, volume int, muted bo
 	return nil
 }
 
+func (c *wasapiCapturer) DetectedMic() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.detectedMic
+}
+
+func (c *wasapiCapturer) SetMicBoost(boost bool) {
+	c.mu.Lock()
+	c.micBoost = boost
+	c.mu.Unlock()
+}
+
 func (c *wasapiCapturer) ReadPCM(captureMic bool, micDevice string, micVolume int, master int, muted bool) ([]int16, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.followDefaultDevices(micDevice)
+	if captureMic {
+		c.followActiveMic(micDevice)
+	}
 	var canonical []int16
 	if len(c.autoMix) > 0 {
 		parts := make([][]int16, 0, len(c.autoMix))
@@ -728,7 +766,7 @@ func (c *wasapiCapturer) ReadPCM(captureMic bool, micDevice string, micVolume in
 	}
 	c.micFIFO.Push(DecodeToCanonical(micRaw, c.micFormat))
 	mic := c.micFIFO.TakeFrames(CanonicalChunkFrames)
-	return MixStereo(canonical, mic, float32(micVolume)/100), nil
+	return MixStereo(canonical, mic, MicGain(micVolume, c.micBoost || micVolume > 100)), nil
 }
 
 func readClient(capture *wca.IAudioCaptureClient, format Format) ([]byte, error) {
@@ -827,6 +865,75 @@ func propVariantString(value wca.PROPVARIANT) string {
 		return ""
 	}
 	return windows.UTF16PtrToString((*uint16)(unsafe.Pointer(ptr)))
+}
+
+func (c *wasapiCapturer) followActiveMic(micDevice string) {
+	if micDevice != "" && micDevice != "auto" {
+		c.detectedMic = ""
+		c.micDetect = MicDetectState{}
+		return
+	}
+	now := time.Now().UnixMilli()
+	if c.lastMeterAt != 0 && now-c.lastMeterAt < 1000 {
+		return
+	}
+	c.lastMeterAt = now
+	peaks := c.capturePeaks()
+	currentPeak := float32(0)
+	for _, peak := range peaks {
+		if peak.ID == c.lastMicID {
+			currentPeak = peak.Peak
+			if c.detectedMic == "" {
+				c.detectedMic = peak.Name
+			}
+			break
+		}
+	}
+	nextID, nextName, state := SelectActiveMic(c.lastMicID, currentPeak, peaks, c.micDetect)
+	c.micDetect = state
+	if nextID == "" {
+		return
+	}
+	if err := c.openMic(nextID); err != nil {
+		diag.Errorf("auto mic switch failed device=%s: %v", nextID, err)
+		return
+	}
+	c.detectedMic = nextName
+	diag.Printf("auto mic switched device=%s name=%s", nextID, nextName)
+}
+
+func (c *wasapiCapturer) capturePeaks() []MicPeak {
+	mics, err := c.listMics()
+	if err != nil {
+		return nil
+	}
+	out := make([]MicPeak, 0, len(mics))
+	for _, mic := range mics {
+		peak, err := c.endpointPeak(mic.ID)
+		if err != nil {
+			continue
+		}
+		out = append(out, MicPeak{ID: mic.ID, Name: mic.Name, Peak: peak})
+	}
+	return out
+}
+
+func (c *wasapiCapturer) endpointPeak(deviceID string) (float32, error) {
+	device, err := c.findCaptureDevice(deviceID)
+	if err != nil {
+		return 0, err
+	}
+	defer device.Release()
+	var meter *wca.IAudioMeterInformation
+	if err := device.Activate(wca.IID_IAudioMeterInformation, wca.CLSCTX_ALL, nil, &meter); err != nil {
+		return 0, err
+	}
+	defer meter.Release()
+	var peak float32
+	if err := meter.GetPeakValue(&peak); err != nil {
+		return 0, err
+	}
+	return peak, nil
 }
 
 func (c *wasapiCapturer) Close() {

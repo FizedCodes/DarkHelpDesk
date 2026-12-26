@@ -58,6 +58,7 @@ export interface MixerDeltaState {
   muted: boolean;
   captureMic: boolean;
   micVolume: number;
+  micBoost?: boolean;
   micDevice: string;
   outputDevice: string;
   sessions: MixerDeltaSession[];
@@ -68,12 +69,18 @@ export function mixerDeltaMessages(prev: MixerDeltaState, next: MixerDeltaState)
   if (next.master !== prev.master || next.muted !== prev.muted) {
     messages.push({ type: "mixer-master", master: next.master, muted: next.muted });
   }
-  if (next.captureMic !== prev.captureMic || next.micVolume !== prev.micVolume || next.micDevice !== prev.micDevice) {
+  if (
+    next.captureMic !== prev.captureMic ||
+    next.micVolume !== prev.micVolume ||
+    next.micDevice !== prev.micDevice ||
+    Boolean(next.micBoost) !== Boolean(prev.micBoost)
+  ) {
     messages.push({
       type: "mixer-mic",
       captureMic: next.captureMic,
       micVolume: next.micVolume,
       micDevice: next.micDevice,
+      micBoost: Boolean(next.micBoost),
     });
   }
   if (next.outputDevice !== prev.outputDevice) {

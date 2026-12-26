@@ -33,6 +33,8 @@ type Message struct {
 	CaptureMic   bool            `json:"captureMic,omitempty"`
 	MicDevice    string          `json:"micDevice,omitempty"`
 	MicVolume    int             `json:"micVolume,omitempty"`
+	MicBoost     bool            `json:"micBoost,omitempty"`
+	DetectedMic  string          `json:"detectedMic,omitempty"`
 	OutputDevice string          `json:"outputDevice,omitempty"`
 	Master       *int            `json:"master,omitempty"`
 	Muted        *bool           `json:"muted,omitempty"`
@@ -56,11 +58,12 @@ type Message struct {
 }
 
 type AudioSession struct {
-	PID    int    `json:"pid"`
-	Name   string `json:"name"`
-	Volume int    `json:"volume"`
-	Muted  bool   `json:"muted"`
-	Output string `json:"output,omitempty"`
+	PID     int    `json:"pid"`
+	Name    string `json:"name"`
+	Volume  int    `json:"volume"`
+	Muted   bool   `json:"muted"`
+	Output  string `json:"output,omitempty"`
+	HidePID bool   `json:"hidePid,omitempty"`
 }
 
 type MicDevice struct {

@@ -72,8 +72,8 @@ export function connectSsh(target: SshTarget, privateKey: Buffer, timeoutMs = 15
     username: target.username,
     privateKey,
     readyTimeout: timeoutMs,
-    keepaliveInterval: options.keepaliveInterval ?? 10000,
-    keepaliveCountMax: options.keepaliveCountMax ?? 3,
+    keepaliveInterval: options.keepaliveInterval ?? SSH_KEEPALIVE_INTERVAL_MS,
+    keepaliveCountMax: options.keepaliveCountMax ?? SSH_KEEPALIVE_COUNT_MAX,
     sock: options.sock,
     algorithms: {
       kex: sshKexAlgorithms(),
@@ -138,6 +138,8 @@ interface PooledSsh {
 }
 
 export const SSH_POOL_IDLE_MS = 30_000;
+export const SSH_KEEPALIVE_INTERVAL_MS = 10_000;
+export const SSH_KEEPALIVE_COUNT_MAX = 6;
 
 export class SshGateway {
   private readonly pool = new Map<string, PooledSsh>();
@@ -595,7 +597,7 @@ export async function connectAttempt(
       { host: attempt.endpoint.host, port: attempt.endpoint.port, username },
       privateKey,
       timeoutMs,
-      { sock, onProgress },
+      { sock, onProgress, keepaliveInterval: SSH_KEEPALIVE_INTERVAL_MS, keepaliveCountMax: SSH_KEEPALIVE_COUNT_MAX },
     );
   } catch (err) {
     sock?.destroy();

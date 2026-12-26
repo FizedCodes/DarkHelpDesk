@@ -24,6 +24,8 @@ func (f failMixerAudio) Outputs() []mixer.Mic {
 func (f failMixerAudio) SetOutput(string) error      { return f.outputErr }
 func (f failMixerAudio) SetMicDevice(string) error   { return f.micErr }
 func (f failMixerAudio) SetApp(int, int, bool) error { return nil }
+func (f failMixerAudio) SetMicBoost(bool)            {}
+func (f failMixerAudio) DetectedMic() string         { return "" }
 func (f failMixerAudio) ReadPCM(bool, string, int, int, bool) ([]int16, error) {
 	return make([]int16, 8), nil
 }

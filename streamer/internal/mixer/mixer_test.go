@@ -17,13 +17,17 @@ func TestPerAppVolumeAndMicToggle(t *testing.T) {
 	state := New()
 	state.ReplaceSessions([]Session{{PID: 42, Name: "chrome", Volume: 80}}, []Mic{{ID: "mic-1", Name: "Headset"}})
 	state.SetApp(42, 25, true)
-	state.SetMic(true, 60, "mic-1")
+	state.SetMicBoost(true, 250, "mic-1", true)
 	snap := state.Snapshot()
 	if snap.Sessions[0].Volume != 25 || !snap.Sessions[0].Muted {
 		t.Fatalf("app mixer did not update: %+v", snap.Sessions[0])
 	}
-	if !snap.CaptureMic || snap.MicVolume != 60 || snap.MicDevice != "mic-1" {
+	if !snap.CaptureMic || snap.MicVolume != 250 || snap.MicDevice != "mic-1" || !snap.MicBoost {
 		t.Fatalf("mic state: %+v", snap)
+	}
+	state.SetMicBoost(true, 250, "mic-1", false)
+	if state.Snapshot().MicVolume != 100 {
+		t.Fatalf("boost off should clamp volume to 100, got %d", state.Snapshot().MicVolume)
 	}
 	state.SetMic(false, 60, "mic-1")
 	if state.Snapshot().CaptureMic {

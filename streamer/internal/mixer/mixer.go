@@ -22,6 +22,8 @@ type State struct {
 	CaptureMic   bool
 	MicVolume    int
 	MicDevice    string
+	MicBoost     bool
+	DetectedMic  string
 	OutputDevice string
 	Sessions     []Session
 	Mics         []Mic
@@ -42,6 +44,8 @@ func (s *State) Snapshot() State {
 		CaptureMic:   s.CaptureMic,
 		MicVolume:    s.MicVolume,
 		MicDevice:    s.MicDevice,
+		MicBoost:     s.MicBoost,
+		DetectedMic:  s.DetectedMic,
 		OutputDevice: s.OutputDevice,
 		Sessions:     append([]Session(nil), s.Sessions...),
 		Mics:         append([]Mic(nil), s.Mics...),
@@ -60,14 +64,30 @@ func (s *State) SetMaster(volume int, muted bool) {
 
 func (s *State) SetMic(enabled bool, volume int, device string) {
 	s.mu.Lock()
+	boost := s.MicBoost
+	s.mu.Unlock()
+	s.SetMicBoost(enabled, volume, device, boost)
+}
+
+func (s *State) SetMicBoost(enabled bool, volume int, device string, boost bool) {
+	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.CaptureMic = enabled
+	s.MicBoost = boost
 	if volume > 0 {
-		s.MicVolume = clamp(volume)
+		s.MicVolume = clampMic(volume, boost)
+	} else if !boost && s.MicVolume > 100 {
+		s.MicVolume = 100
 	}
 	if device != "" {
 		s.MicDevice = device
 	}
+}
+
+func (s *State) SetDetectedMic(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.DetectedMic = name
 }
 
 func (s *State) SetOutput(deviceID string) {
@@ -116,11 +136,19 @@ func (s *State) ReplaceDevices(sessions []Session, mics []Mic, outputs []Mic) {
 }
 
 func clamp(v int) int {
+	return clampMic(v, false)
+}
+
+func clampMic(v int, boost bool) int {
 	if v < 0 {
 		return 0
 	}
-	if v > 100 {
-		return 100
+	limit := 100
+	if boost {
+		limit = 300
+	}
+	if v > limit {
+		return limit
 	}
 	return v
 }

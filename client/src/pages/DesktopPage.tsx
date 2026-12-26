@@ -77,6 +77,7 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
   const [liveStats, setLiveStats] = useState<{ fps: number; mbps: number; codec?: string } | null>(null);
   const [audioSuspended, setAudioSuspended] = useState(false);
   const liveRef = useRef(false);
+  const reconnectsRef = useRef(0);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [status, setStatus] = useState<SessionStatus>("Idle");
   const [viewOnly, setViewOnly] = useState(true);
@@ -158,6 +159,7 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
     setConnecting(false);
     setTransport(null);
     liveRef.current = false;
+    reconnectsRef.current = 0;
     setStatus((prev) => (prev === "Idle" ? "Idle" : "Disconnected"));
   };
 
@@ -244,42 +246,76 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
               const session = payload.progress.sessionId;
               const canvas = canvasRef.current;
               if (!session || !canvas) return;
-              webrtcRef.current?.close();
-              webrtcRef.current = null;
-              void attachWebrtcViewer({
-                sessionId: session,
-                canvas,
-                viewOnly,
-                onLive: () => {
-                  liveRef.current = true;
-                  setStatus("Live");
-                  setConnecting(false);
-                  setSessionError(null);
-                },
-                onDisconnect: () => {
-                  liveRef.current = false;
-                  setStatus("Disconnected");
-                },
-                onStall: () => {
-                  liveRef.current = false;
-                  setStatus("Disconnected");
-                  setLiveStats({ fps: 0, mbps: 0, codec: "H.264" });
-                },
-                onTransport: (mode) => setTransport(mode),
-                onStats: (stats) => setLiveStats(stats),
-                onMixer: applyMixerPayload,
-                onMixerError: (message) => setMixer((prev) => ({ ...prev, error: message })),
-                onError: (message) => failSession(message),
-                quality,
-                monitor,
-                master: mixer.master,
-                muted: mixer.muted,
-              }).then((handle) => {
-                webrtcRef.current = handle;
-              }).catch(() => {
+              if (reconnectsRef.current >= 5) {
                 liveRef.current = false;
                 setStatus("Disconnected");
-              });
+                return;
+              }
+              reconnectsRef.current += 1;
+              webrtcRef.current?.close();
+              webrtcRef.current = null;
+              const retry = () => {
+                void attachWebrtcViewer({
+                  sessionId: session,
+                  canvas,
+                  viewOnly,
+                  onLive: () => {
+                    liveRef.current = true;
+                    reconnectsRef.current = 0;
+                    setStatus("Live");
+                    setConnecting(false);
+                    setSessionError(null);
+                  },
+                  onDisconnect: () => {
+                    if (reconnectsRef.current < 5) {
+                      reconnectsRef.current += 1;
+                      setStatus("Stalled");
+                      retry();
+                      return;
+                    }
+                    liveRef.current = false;
+                    setStatus("Disconnected");
+                  },
+                  onStall: () => {
+                    if (reconnectsRef.current < 5) {
+                      reconnectsRef.current += 1;
+                      setStatus("Stalled");
+                      retry();
+                      return;
+                    }
+                    liveRef.current = false;
+                    setStatus("Disconnected");
+                    setLiveStats({ fps: 0, mbps: 0, codec: "H.264" });
+                  },
+                  onTransport: (mode) => setTransport(mode),
+                  onStats: (stats) => setLiveStats(stats),
+                  onMixer: applyMixerPayload,
+                  onMixerError: (message) => setMixer((prev) => ({ ...prev, error: message })),
+                  onError: () => {
+                    if (reconnectsRef.current < 5) {
+                      reconnectsRef.current += 1;
+                      setStatus("Stalled");
+                      retry();
+                      return;
+                    }
+                    liveRef.current = false;
+                    setStatus("Disconnected");
+                  },
+                  quality,
+                  monitor,
+                  master: mixer.master,
+                  muted: mixer.muted,
+                }).then((handle) => {
+                  webrtcRef.current = handle;
+                }).catch(() => {
+                  if (reconnectsRef.current < 5) retry();
+                  else {
+                    liveRef.current = false;
+                    setStatus("Disconnected");
+                  }
+                });
+              };
+              retry();
             },
             onTransport: (mode) => setTransport(mode),
             onStats: (stats) => setLiveStats(stats),
@@ -419,6 +455,8 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
       captureMic?: boolean;
       micVolume?: number;
       micDevice?: string;
+      micBoost?: boolean;
+      detectedMic?: string;
       outputDevice?: string;
       error?: string;
     };
@@ -433,6 +471,8 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
         captureMic: mixerControlHeld(holds, "captureMic", now) ? prev.captureMic : (payloadMixer.captureMic ?? prev.captureMic),
         micVolume: mixerControlHeld(holds, "micVolume", now) ? prev.micVolume : (payloadMixer.micVolume ?? prev.micVolume),
         micDevice: mixerControlHeld(holds, "micDevice", now) ? prev.micDevice : (payloadMixer.micDevice ?? prev.micDevice),
+        micBoost: mixerControlHeld(holds, "micBoost", now) ? prev.micBoost : (payloadMixer.micBoost ?? prev.micBoost),
+        detectedMic: payloadMixer.detectedMic ?? prev.detectedMic,
         outputDevice: mixerControlHeld(holds, "outputDevice", now) ? prev.outputDevice : (payloadMixer.outputDevice ?? prev.outputDevice),
         master: mixerControlHeld(holds, "master", now) ? prev.master : prev.master,
         muted: mixerControlHeld(holds, "muted", now) ? prev.muted : prev.muted,
@@ -447,6 +487,7 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
     if (next.muted !== mixer.muted) keys.push("muted");
     if (next.captureMic !== mixer.captureMic) keys.push("captureMic");
     if (next.micVolume !== mixer.micVolume) keys.push("micVolume");
+    if (next.micBoost !== mixer.micBoost) keys.push("micBoost");
     if (next.micDevice !== mixer.micDevice) keys.push("micDevice");
     if (next.outputDevice !== mixer.outputDevice) keys.push("outputDevice");
     if (JSON.stringify(next.sessions) !== JSON.stringify(mixer.sessions)) keys.push("sessions");

@@ -90,6 +90,7 @@ describe("WebRTC viewer handshake", () => {
       get: (id: string) => (id === "sess-1" ? { id, conn: {} } : undefined),
       markAttached: () => undefined,
       stop: async () => undefined,
+      recoverConnection: async () => undefined,
     };
     attachWebrtcBridge(wss, auth, sessions as never);
     server.on("upgrade", (req, socket, head) => {

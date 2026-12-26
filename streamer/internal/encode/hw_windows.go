@@ -29,17 +29,19 @@ const (
 )
 
 type mfEncoder struct {
-	mu         sync.Mutex
-	transform  uintptr
-	width      int
-	height     int
-	bitrate    int
-	frames     int
-	forceKey   bool
-	sampleTime int64
-	started    int64
-	async      bool
-	events     uintptr
+	mu                sync.Mutex
+	transform         uintptr
+	width             int
+	height            int
+	bitrate           int
+	frames            int
+	forceKey          bool
+	sampleTime        int64
+	started           int64
+	async             bool
+	events            uintptr
+	needInputTimeouts int
+	hardware          bool
 }
 
 type mftOutputStreamInfo struct {
@@ -57,6 +59,24 @@ type mftOutputDataBuffer struct {
 
 func openHardware() (Encoder, error) {
 	return startEncoderThread(openHardwareOnThread)
+}
+
+func openSoftwareH264Encoder() (Encoder, error) {
+	return startEncoderThread(func() (Encoder, error) {
+		if err := mfStartup(); err != nil {
+			return nil, err
+		}
+		enc := &mfEncoder{}
+		transform, err := activateSoftwareH264()
+		if err != nil {
+			mfShutdown()
+			return nil, err
+		}
+		enc.transform = transform
+		enc.async = transformIsAsync(transform)
+		diag.Printf("H.264 encoder selected: software CMSH264EncoderMFT async=%v", enc.async)
+		return enc, nil
+	})
 }
 
 func openHardwareOnThread() (Encoder, error) {
@@ -101,6 +121,7 @@ func (e *mfEncoder) openTransform() error {
 			}
 		}
 	}
+	e.hardware = hardware
 	if hardware {
 		diag.Printf("H.264 encoder selected: hardware async=%v", e.async)
 	} else {
@@ -137,6 +158,17 @@ func (e *mfEncoder) Encode(width, height int, bgra []byte, quality int) (Encoded
 		_ = codecSetBool(e.transform, guidAVEncVideoForceKeyFrame, true)
 	}
 	annex, err := e.encodeNV12(nv12, key)
+	if err != nil && e.hardware && e.async && isNeedInputTimeout(err) {
+		e.needInputTimeouts++
+		if e.needInputTimeouts >= 2 {
+			if switchErr := e.switchToSoftware(width, height, bitrate); switchErr != nil {
+				return Encoded{}, err
+			}
+			annex, err = e.encodeNV12(nv12, key)
+		}
+	} else if err == nil {
+		e.needInputTimeouts = 0
+	}
 	if err == errNeedMoreInput || (err == nil && len(annex) == 0) {
 		if key {
 			e.forceKey = true
@@ -180,16 +212,24 @@ func (e *mfEncoder) Close() {
 }
 
 func (e *mfEncoder) configure(width, height, bitrate int) error {
-	if e.events != 0 {
-		release(e.events)
-		e.events = 0
-	}
-	if e.transform != 0 {
+	if e.transform == 0 {
+		if e.events != 0 {
+			release(e.events)
+			e.events = 0
+		}
+		if err := e.openTransform(); err != nil {
+			return err
+		}
+	} else if e.width != 0 || e.height != 0 {
+		if e.events != 0 {
+			release(e.events)
+			e.events = 0
+		}
 		release(e.transform)
 		e.transform = 0
-	}
-	if err := e.openTransform(); err != nil {
-		return err
+		if err := e.openTransform(); err != nil {
+			return err
+		}
 	}
 	outType, err := mfCreateMediaType()
 	if err != nil {
@@ -226,10 +266,47 @@ func (e *mfEncoder) configure(width, height, bitrate int) error {
 	}
 	_ = codecSetBool(e.transform, guidAVEncCommonLowLatency, true)
 	_ = codecSetUint(e.transform, guidAVEncCommonMeanBitRate, uint32(bitrate))
-	comCall(e.transform, 23, mftMessageNotifyBeginStreaming, 0)
-	comCall(e.transform, 23, mftMessageNotifyStartOfStream, 0)
+	if hr := comCall(e.transform, 23, mftMessageNotifyBeginStreaming, 0); hr != 0 {
+		diag.Errorf("%s", diag.HRESULT("NOTIFY_BEGIN_STREAMING", hr))
+	}
+	if hr := comCall(e.transform, 23, mftMessageNotifyStartOfStream, 0); hr != 0 {
+		diag.Errorf("%s", diag.HRESULT("NOTIFY_START_OF_STREAM", hr))
+	}
+	if e.async {
+		_ = e.eventGenerator()
+		if err := e.waitAsyncEvent(meTransformNeedInput, 500); err != nil {
+			diag.Errorf("async MFT did not emit METransformNeedInput after START_OF_STREAM: %v", err)
+		}
+	}
 	e.width, e.height, e.bitrate, e.frames, e.sampleTime = width, height, bitrate, 0, 0
+	e.needInputTimeouts = 0
 	return nil
+}
+
+func isNeedInputTimeout(err error) bool {
+	return err != nil && (err.Error() == "timed out waiting for MFT event 601" || err.Error() == "h264 encode failed: timed out waiting for MFT event 601")
+}
+
+func (e *mfEncoder) switchToSoftware(width, height, bitrate int) error {
+	diag.Errorf("falling back from hardware H.264 to software H.264")
+	if e.events != 0 {
+		release(e.events)
+		e.events = 0
+	}
+	if e.transform != 0 {
+		release(e.transform)
+		e.transform = 0
+	}
+	transform, err := activateSoftwareH264()
+	if err != nil {
+		return err
+	}
+	e.transform = transform
+	e.async = transformIsAsync(transform)
+	e.hardware = false
+	e.needInputTimeouts = 0
+	e.width, e.height, e.bitrate = 0, 0, 0
+	return e.configure(width, height, bitrate)
 }
 
 func (e *mfEncoder) encodeNV12(nv12 []byte, key bool) ([]byte, error) {

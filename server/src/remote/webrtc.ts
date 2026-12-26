@@ -137,9 +137,7 @@ export class WebrtcSessionManager {
           attached: false,
         };
         this.sessions.set(session.id, session);
-        resolved.conn.once("close", () => {
-          if (this.sessions.has(session.id)) void this.stop(session.id);
-        });
+        this.watchConnection(session);
         session.attachTimer = setTimeout(() => {
           if (!session.attached) void this.stop(session.id);
         }, this.attachTimeoutMs);
@@ -157,6 +155,40 @@ export class WebrtcSessionManager {
       }
     }
     throw lastError instanceof Error ? lastError : new Error("Failed to start portable WebRTC streamer");
+  }
+
+  async recoverConnection(sessionId: string): Promise<WebrtcSession | undefined> {
+    const session = this.sessions.get(sessionId);
+    if (!session) return undefined;
+    try {
+      const resolved = await this.ssh.connect(session.host);
+      const previous = session.conn;
+      session.conn = resolved.conn;
+      this.watchConnection(session);
+      try {
+        previous.end();
+      } catch {
+        // The previous tunnel is already gone.
+      }
+      console.warn(`[webrtc] ssh reconnected session=${session.id} host=${session.hostId}`);
+      return session;
+    } catch (err) {
+      console.warn(`[webrtc] ssh reconnect failed session=${session.id}: ${err instanceof Error ? err.message : String(err)}`);
+      return undefined;
+    }
+  }
+
+  private watchConnection(session: LiveWebrtcSession): void {
+    session.conn.once("close", () => {
+      if (!this.sessions.has(session.id)) return;
+      console.warn(`[webrtc] ssh closed session=${session.id} host=${session.hostId}`);
+      void this.recoverConnection(session.id).then((recovered) => {
+        if (!recovered && this.sessions.has(session.id)) void this.stop(session.id);
+      });
+    });
+    session.conn.on("error", (err: Error) => {
+      console.warn(`[webrtc] ssh error session=${session.id}: ${err.message}`);
+    });
   }
 
   async stop(sessionId: string): Promise<void> {

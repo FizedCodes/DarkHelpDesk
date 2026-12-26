@@ -160,7 +160,32 @@ func ApplyDesktopGain(desktop []int16, volume int, muted bool) []int16 {
 
 // MixDesktopAndMic applies desktop volume/mute first, then mixes the capture mic.
 func MixDesktopAndMic(desktop, mic []int16, master int, muted bool, micVolume int) []int16 {
-	return MixStereo(ApplyDesktopGain(desktop, master, muted), mic, float32(micVolume)/100)
+	return MixStereo(ApplyDesktopGain(desktop, master, muted), mic, MicGain(micVolume, micVolume > 100))
+}
+
+// MicGain maps mixer percent onto linear gain. Boost allows up to 300%.
+func MicGain(volume int, boost bool) float32 {
+	if volume < 0 {
+		volume = 0
+	}
+	limit := 100
+	if boost {
+		limit = 300
+	}
+	if volume > limit {
+		volume = limit
+	}
+	return float32(volume) / 100
+}
+
+// ApplyMicGain scales mic samples and soft-limits boosted peaks with a tanh knee above 0.85.
+func ApplyMicGain(mic []int16, volume int, boost bool) []int16 {
+	gain := MicGain(volume, boost)
+	out := make([]int16, len(mic))
+	for i, sample := range mic {
+		out[i] = softClipKnee(float64(sample) * float64(gain))
+	}
+	return out
 }
 
 // MixCanonical sums already-resampled 48 kHz stereo buffers with soft clipping.
@@ -199,11 +224,38 @@ func MixStereo(desktop, mic []int16, micGain float32) []int16 {
 	n -= n % 2
 	out := make([]int16, len(desktop))
 	copy(out, desktop)
+	clip := softClip
+	if micGain > 1 {
+		clip = softClipKnee
+	}
 	for i := 0; i < n; i++ {
 		mixed := float64(desktop[i]) + float64(mic[i])*float64(micGain)
-		out[i] = softClip(mixed)
+		out[i] = clip(mixed)
 	}
 	return out
+}
+
+func softClipKnee(sample float64) int16 {
+	const limit = 32767.0
+	x := sample / limit
+	ax := math.Abs(x)
+	if ax > 0.85 {
+		sign := 1.0
+		if x < 0 {
+			sign = -1
+		}
+		over := (ax - 0.85) / 0.15
+		ax = 0.85 + 0.15*math.Tanh(over)
+		x = sign * ax
+	}
+	sample = x * limit
+	if sample > 32767 {
+		sample = 32767
+	}
+	if sample < -32768 {
+		sample = -32768
+	}
+	return int16(sample)
 }
 
 func softClip(sample float64) int16 {

@@ -4,6 +4,7 @@ export interface MixerSession {
   volume: number;
   muted: boolean;
   output?: string;
+  hidePid?: boolean;
 }
 
 export interface MixerMic {
@@ -16,7 +17,9 @@ export interface MixerState {
   muted: boolean;
   captureMic: boolean;
   micVolume: number;
+  micBoost: boolean;
   micDevice: string;
+  detectedMic?: string;
   outputDevice: string;
   sessions: MixerSession[];
   mics: MixerMic[];
@@ -29,6 +32,7 @@ export const DEFAULT_MIXER: MixerState = {
   muted: false,
   captureMic: false,
   micVolume: 80,
+  micBoost: false,
   micDevice: "auto",
   outputDevice: "auto",
   sessions: [],
@@ -108,7 +112,10 @@ export function AudioMixer({
               <div className="mb-1 flex items-center justify-between gap-2 text-sm">
                 <span>
                   <span>
-                    {session.name} <span className="text-[var(--muted)]">PID {session.pid}</span>
+                    {session.name}{" "}
+                    {session.hidePid || session.pid >= 1_000_000_000 ? null : (
+                      <span className="text-[var(--muted)]">PID {session.pid}</span>
+                    )}
                   </span>
                   {session.output ? <div className="text-[10px] text-[var(--muted)]">{session.output}</div> : null}
                 </span>
@@ -160,11 +167,26 @@ export function AudioMixer({
           className="mt-1 w-full"
           type="range"
           min={0}
-          max={100}
+          max={state.micBoost ? 300 : 100}
           value={state.micVolume}
           disabled={!state.captureMic}
           onChange={(e) => onChange({ ...state, micVolume: Number(e.target.value) })}
         />
+      </label>
+      <label className="mb-3 flex items-center gap-2 text-sm">
+        <input
+          type="checkbox"
+          checked={state.micBoost}
+          disabled={!state.captureMic}
+          onChange={(e) =>
+            onChange({
+              ...state,
+              micBoost: e.target.checked,
+              micVolume: e.target.checked ? state.micVolume : Math.min(state.micVolume, 100),
+            })
+          }
+        />
+        Boost mic (up to 300%)
       </label>
       <label className="block text-sm text-[var(--muted)]">
         Mic Device
@@ -174,7 +196,9 @@ export function AudioMixer({
           disabled={!state.captureMic}
           onChange={(e) => onChange({ ...state, micDevice: e.target.value })}
         >
-          <option value="auto">Auto (Windows Default Mic)</option>
+          <option value="auto">
+            {state.micDevice === "auto" && state.detectedMic ? `Auto · ${state.detectedMic}` : "Auto (Windows Default Mic)"}
+          </option>
           <option value="default">Default Microphone</option>
           {state.mics.map((mic) => (
             <option key={mic.id} value={mic.id}>

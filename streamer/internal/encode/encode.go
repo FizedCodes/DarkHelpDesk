@@ -30,7 +30,11 @@ type Encoder interface {
 func Open() Encoder {
 	if enc, err := openHardware(); err == nil && enc != nil {
 		diag.Printf("opened H.264 encoder codec=%s", enc.Codec())
-		return &fallbackEncoder{hardware: enc, software: jpegEncoder{}}
+		sw, swErr := openSoftwareH264Encoder()
+		if swErr != nil {
+			diag.Printf("software H.264 encoder unavailable: %v", swErr)
+		}
+		return &fallbackEncoder{hardware: enc, softwareH264: sw, software: jpegEncoder{}}
 	} else if err != nil {
 		diag.Printf("H.264 encoder unavailable, using JPEG: %v", err)
 	}
@@ -40,21 +44,32 @@ func Open() Encoder {
 func JPEG() Encoder { return jpegEncoder{} }
 
 const jpegFallbackAfter = 8
+const hardwareFallbackAfter = 2
 
 type fallbackEncoder struct {
-	mu        sync.Mutex
-	hardware  Encoder
-	software  jpegEncoder
-	fails     int
-	reason    string
-	usingJPEG bool
+	mu            sync.Mutex
+	hardware      Encoder
+	softwareH264  Encoder
+	software      jpegEncoder
+	fails         int
+	reason        string
+	usingSoftware bool
+	usingJPEG     bool
+}
+
+func (e *fallbackEncoder) activeH264() Encoder {
+	if e.usingSoftware && e.softwareH264 != nil {
+		return e.softwareH264
+	}
+	return e.hardware
 }
 
 func (e *fallbackEncoder) Encode(width, height int, bgra []byte, quality int) (Encoded, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.hardware != nil && !e.usingJPEG {
-		out, err := e.hardware.Encode(width, height, bgra, quality)
+	encoder := e.activeH264()
+	if encoder != nil && !e.usingJPEG {
+		out, err := encoder.Encode(width, height, bgra, quality)
 		if err == nil && out.Buffering {
 			e.fails = 0
 			return out, nil
@@ -75,8 +90,14 @@ func (e *fallbackEncoder) Encode(width, height int, bgra []byte, quality int) (E
 			e.reason = "h264 encoder returned an empty frame"
 		}
 		diag.Errorf("h264 encode failed consecutive=%d: %s", e.fails, e.reason)
+		if !e.usingSoftware && e.softwareH264 != nil && ConsecutiveHardwareFallback(e.fails, hardwareFallbackAfter) {
+			diag.Errorf("falling back from hardware H.264 to software H.264: %s", e.reason)
+			e.usingSoftware = true
+			e.fails = 0
+			return e.softwareH264.Encode(width, height, bgra, quality)
+		}
 		if !ConsecutiveJPEGFallback(e.fails, jpegFallbackAfter) {
-			return Encoded{Codec: e.hardware.Codec(), Buffering: true, Width: width, Height: height}, nil
+			return Encoded{Codec: encoder.Codec(), Buffering: true, Width: width, Height: height}, nil
 		}
 		e.usingJPEG = true
 		diag.Errorf("falling back to JPEG after %d consecutive H.264 failures: %s", e.fails, e.reason)
@@ -85,16 +106,19 @@ func (e *fallbackEncoder) Encode(width, height int, bgra []byte, quality int) (E
 }
 
 func (e *fallbackEncoder) RequestKeyframe() {
-	if e.hardware != nil {
-		e.hardware.RequestKeyframe()
+	e.mu.Lock()
+	encoder := e.activeH264()
+	e.mu.Unlock()
+	if encoder != nil {
+		encoder.RequestKeyframe()
 	}
 }
 
 func (e *fallbackEncoder) Codec() string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.hardware != nil && !e.usingJPEG {
-		return e.hardware.Codec()
+	if encoder := e.activeH264(); encoder != nil && !e.usingJPEG {
+		return encoder.Codec()
 	}
 	return "jpeg"
 }
@@ -108,6 +132,9 @@ func (e *fallbackEncoder) Reason() string {
 func (e *fallbackEncoder) Close() {
 	if e.hardware != nil {
 		e.hardware.Close()
+	}
+	if e.softwareH264 != nil && e.softwareH264 != e.hardware {
+		e.softwareH264.Close()
 	}
 }
 

@@ -110,6 +110,16 @@ func (t *threadCapturer) SetApp(pid int, volume int, muted bool) error {
 	return err
 }
 
+func (t *threadCapturer) SetMicBoost(boost bool) {
+	t.dispatch(t.other, func() { t.inner.SetMicBoost(boost) })
+}
+
+func (t *threadCapturer) DetectedMic() string {
+	var name string
+	t.dispatch(t.other, func() { name = t.inner.DetectedMic() })
+	return name
+}
+
 func (t *threadCapturer) ReadPCM(captureMic bool, micDevice string, micVolume int, master int, muted bool) ([]int16, error) {
 	var pcm []int16
 	var err error

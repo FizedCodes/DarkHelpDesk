@@ -87,6 +87,14 @@ func HiddenMixerProcess(pid int, imagePath string, selfPID int, systemSounds boo
 	return false
 }
 
+// SyntheticPIDMin is the first fake mixer id used when WASAPI cannot report a PID.
+const SyntheticPIDMin = 1_000_000_000
+
+// IsSyntheticPID reports grouped fallback ids that should stay hidden in the UI.
+func IsSyntheticPID(pid int) bool {
+	return pid >= SyntheticPIDMin
+}
+
 // SessionPID returns a stable mixer id. When WASAPI cannot report a PID, a
 // synthetic positive id is derived from the process name so the UI can still
 // key and group the row.
@@ -100,7 +108,7 @@ func SessionPID(pid int, name string) int {
 	}
 	sum := fnv.New32a()
 	_, _ = sum.Write([]byte(key))
-	id := int(sum.Sum32()%1_000_000_000) + 1_000_000_000
+	id := int(sum.Sum32()%1_000_000_000) + SyntheticPIDMin
 	if id == os.Getpid() {
 		id++
 	}
@@ -193,7 +201,7 @@ func DedupSessions(sessions []Session) []Session {
 		if betterName(session.Name, existing.Name) {
 			existing.Name = session.Name
 		}
-		if session.PID > 0 && session.PID < 1_000_000_000 && existing.PID >= 1_000_000_000 {
+		if session.PID > 0 && !IsSyntheticPID(session.PID) && IsSyntheticPID(existing.PID) {
 			existing.PID = session.PID
 		}
 		if session.Volume > 0 {

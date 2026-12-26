@@ -12,3 +12,11 @@ func ConsecutiveJPEGFallback(fails, threshold int) bool {
 	}
 	return fails >= threshold
 }
+
+// ConsecutiveHardwareFallback reports whether hardware H.264 should yield to software H.264.
+func ConsecutiveHardwareFallback(fails, threshold int) bool {
+	if threshold <= 0 {
+		threshold = hardwareFallbackAfter
+	}
+	return fails >= threshold
+}

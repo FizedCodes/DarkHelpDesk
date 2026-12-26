@@ -24,6 +24,7 @@ const (
 var (
 	iidActivateCompletion = ole.NewGUID("{41D949AB-9862-444A-80F6-C261334DA5EB}")
 	iidIUnknown           = ole.NewGUID("{00000000-0000-0000-C000-000000000046}")
+	iidIAgileObject       = ole.NewGUID("{94EA2B94-E9CC-49E0-C0FF-EE64CA8F5B90}")
 )
 
 type activateParams struct {
@@ -40,7 +41,6 @@ type propVariantBlob struct {
 	CbSize    uint32
 	_         uint32
 	PBlobData uintptr
-	_         uintptr
 }
 
 type completionHandler struct {
@@ -161,7 +161,7 @@ func completionQueryInterface(this uintptr, riid uintptr, out uintptr) uintptr {
 		return 0x80004003
 	}
 	guid := (*ole.GUID)(unsafe.Pointer(riid))
-	if ole.IsEqualGUID(guid, iidIUnknown) || ole.IsEqualGUID(guid, iidActivateCompletion) {
+	if ole.IsEqualGUID(guid, iidIUnknown) || ole.IsEqualGUID(guid, iidActivateCompletion) || ole.IsEqualGUID(guid, iidIAgileObject) {
 		*(*uintptr)(unsafe.Pointer(out)) = this
 		completionAddRef(this)
 		return sOK
