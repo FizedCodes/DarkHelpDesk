@@ -9,6 +9,7 @@ import { Lightbox } from "../components/Lightbox";
 import { ProgressBanner } from "../components/ProgressBanner";
 import { useRelay } from "../components/RelayContext";
 import { attachWebrtcViewer, type WebrtcViewerHandle } from "../webrtcSession";
+import { remoteDesktopProgressDetail } from "../webrtcTransport";
 import { withHostParam } from "../hostQuery";
 import {
   formatHotkey,
@@ -69,6 +70,8 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
   const [sessionError, setSessionError] = useState<string | null>(null);
   const [mixerOpen, setMixerOpen] = useState(false);
   const [mixer, setMixer] = useState<MixerState>(DEFAULT_MIXER);
+  const [transport, setTransport] = useState<"webrtc" | "ws" | null>(null);
+  const liveRef = useRef(false);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [status, setStatus] = useState<SessionStatus>("Idle");
   const [viewOnly, setViewOnly] = useState(true);
@@ -139,6 +142,8 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
     }
     setSessionId(null);
     setConnecting(false);
+    setTransport(null);
+    liveRef.current = false;
     setStatus((prev) => (prev === "Idle" ? "Idle" : "Disconnected"));
   };
 
@@ -198,19 +203,28 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
           setSessionId(payload.progress.sessionId);
           if (payload.progress.monitors.length > 0) setMonitors(sortMonitorsByPhysical(payload.progress.monitors));
           setPreview(false);
+          setProgress((prev) => (prev ? { ...prev, stage: "viewer", label: "Connecting WebRTC viewer", percent: 100 } : prev));
+          let viewerFailed = false;
           void attachWebrtcViewer({
             sessionId: payload.progress.sessionId,
             canvas: canvasRef.current!,
             viewOnly,
             onLive: () => {
+              liveRef.current = true;
               setStatus("Live");
               setConnecting(false);
               setSessionError(null);
             },
             onDisconnect: () => {
-              setStatus("Disconnected");
               setConnecting(false);
+              if (!liveRef.current) {
+                failSession("WebRTC viewer disconnected before video started");
+                return;
+              }
+              liveRef.current = false;
+              setStatus("Disconnected");
             },
+            onTransport: (mode) => setTransport(mode),
             onMixer: (raw) => {
               const payloadMixer = raw as {
                 sessions?: MixerState["sessions"];
@@ -228,8 +242,18 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
                 micDevice: payloadMixer.micDevice ?? prev.micDevice,
               }));
             },
-            onError: (message) => failSession(message),
+            onError: (message) => {
+              viewerFailed = true;
+              webrtcRef.current?.close();
+              webrtcRef.current = null;
+              failSession(message);
+            },
           }).then((handle) => {
+            if (viewerFailed) {
+              handle.close();
+              resolve();
+              return;
+            }
             webrtcRef.current = handle;
             resolve();
           }, reject);
@@ -495,7 +519,7 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
         label={progress?.label ?? "Starting Remote Desktop"}
         percent={progress?.percent}
         startedAt={progress?.startedAt}
-        detail="Checking VNC tools → Using cached VNC binaries or uploading → Starting temporary VNC service → Opening SSH tunnel → Connecting VNC viewer"
+        detail={remoteDesktopProgressDetail(engine)}
       />
       <div className="flex flex-wrap items-center gap-2">
         <div className="engine-toggle" role="group" aria-label="Remote Desktop engine">
@@ -574,7 +598,15 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
           </select>
         </label>
         <span className={`status-pill ${live ? "status-pill-live" : showPreview ? "status-pill-preview" : `status-pill-${status.toLowerCase()}`}`}>
-          {live ? `Live ${engine === "webrtc" ? "WebRTC" : "VNC"} Connected` : showPreview ? "Preview · Disconnected" : status === "Connecting" ? "● Connecting" : status === "Disconnected" ? "● Disconnected" : "Idle"}
+          {live
+            ? `Live ${engine === "webrtc" ? (transport === "ws" ? "WebRTC (WS relay)" : "WebRTC") : "VNC"} Connected`
+            : showPreview
+              ? "Preview · Disconnected"
+              : status === "Connecting"
+                ? "● Connecting"
+                : status === "Disconnected"
+                  ? "● Disconnected"
+                  : "Idle"}
         </span>
       </div>
       <div className="flex flex-wrap items-center gap-2">

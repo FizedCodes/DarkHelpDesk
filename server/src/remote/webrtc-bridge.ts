@@ -6,6 +6,13 @@ import { RTCPeerConnection, type RTCDataChannel } from "werift";
 import type { AuthService } from "../auth.js";
 import { openLoopbackForward } from "../ssh/client.js";
 import { encodeJson, PacketReader, PacketType, WEBRTC_PORT, type StreamerMessage } from "./webrtc-protocol.js";
+import {
+  ChunkAssembler,
+  MediaKind,
+  WS_FALLBACK_MS,
+  chunkMessage,
+  shouldFallbackToWebSocket,
+} from "./webrtc-transport.js";
 import type { WebrtcSessionManager } from "./webrtc.js";
 
 export function createWebrtcWss(): WebSocketServer {
@@ -57,37 +64,94 @@ async function handleWebrtc(
 
   sessions.markAttached(session.id);
   const pc = new RTCPeerConnection({ iceServers: [] });
-  const channel = pc.createDataChannel("desktop");
   const reader = new PacketReader();
-  let ready = false;
+  const assembler = new ChunkAssembler();
+  let channel: RTCDataChannel | null = null;
+  let dataChannelOpen = false;
+  let wsRelay = false;
+  let nextMessageId = 1;
+  const startedAt = Date.now();
 
   const sendBrowser = (payload: unknown) => {
     if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(payload));
   };
 
+  const enableWsRelay = () => {
+    if (wsRelay) return;
+    wsRelay = true;
+    sendBrowser({ type: "transport", mode: "ws" });
+  };
+
+  const sendMedia = (kind: number, payload: Buffer) => {
+    const chunks = chunkMessage(kind, payload, nextMessageId++);
+    for (const chunk of chunks) {
+      if (dataChannelOpen && channel?.readyState === "open") {
+        channel.send(chunk);
+      } else if (wsRelay && socket.readyState === socket.OPEN) {
+        socket.send(chunk);
+      }
+    }
+  };
+
+  const bindChannel = (next: RTCDataChannel) => {
+    channel = next;
+    next.onopen = () => {
+      dataChannelOpen = true;
+      sendMedia(MediaKind.json, Buffer.from(JSON.stringify({ type: "ready", engine: "webrtc" }), "utf8"));
+    };
+    next.onmessage = (event) => {
+      handleBrowserControl(event.data);
+    };
+  };
+
+  const handleBrowserControl = (data: unknown) => {
+    const text = typeof data === "string" ? data : Buffer.isBuffer(data) ? data.toString("utf8") : "";
+    if (!text) return;
+    try {
+      const msg = JSON.parse(text) as StreamerMessage & { mode?: string };
+      if (msg.type === "transport" && msg.mode === "ws") {
+        enableWsRelay();
+        return;
+      }
+      if (msg.type === "offer" || msg.type === "ice" || msg.type === "answer") return;
+      writeStreamer(msg);
+    } catch {
+      const assembled = Buffer.isBuffer(data) ? assembler.push(data) : null;
+      if (assembled?.kind === MediaKind.json) {
+        try {
+          writeStreamer(JSON.parse(assembled.payload.toString("utf8")) as StreamerMessage);
+        } catch {
+          // Ignore malformed control messages.
+        }
+      }
+    }
+  };
+
+  pc.ondatachannel = (event) => {
+    bindChannel(event.channel);
+  };
+
   pc.onicecandidate = (event) => {
     if (event.candidate) sendBrowser({ type: "ice", candidate: event.candidate });
   };
-
-  const sendChannel = (data: string | Buffer) => {
-    if (channel.readyState === "open") channel.send(data);
-  };
-
-  channel.onopen = () => {
-    ready = true;
-    sendChannel(JSON.stringify({ type: "ready", engine: "webrtc" }));
+  pc.oniceconnectionstatechange = () => {
+    if (shouldFallbackToWebSocket({ dataChannelOpen, elapsedMs: Date.now() - startedAt, iceState: pc.iceConnectionState })) {
+      enableWsRelay();
+    }
   };
 
   stream.on("data", (chunk: Buffer) => {
     try {
+      if (!dataChannelOpen && !wsRelay && Date.now() - startedAt >= WS_FALLBACK_MS) enableWsRelay();
       for (const packet of reader.push(chunk)) {
         if (packet.kind === PacketType.json) {
           const msg = JSON.parse(packet.payload.toString("utf8")) as StreamerMessage;
-          sendChannel(JSON.stringify(msg));
+          sendMedia(MediaKind.json, Buffer.from(JSON.stringify(msg), "utf8"));
+          if (wsRelay) sendBrowser(msg);
         } else if (packet.kind === PacketType.jpeg || packet.kind === PacketType.video) {
-          sendChannel(packet.payload);
+          sendMedia(MediaKind.jpeg, packet.payload);
         } else if (packet.kind === PacketType.audio) {
-          sendChannel(Buffer.concat([Buffer.from([packet.kind]), packet.payload]));
+          sendMedia(MediaKind.audio, packet.payload);
         }
       }
     } catch (err) {
@@ -99,26 +163,43 @@ async function handleWebrtc(
     if (stream.writable) stream.write(encodeJson(message));
   };
 
-  channel.onmessage = (event) => {
-    const data = event.data;
-    if (typeof data !== "string") return;
-    try {
-      const msg = JSON.parse(data) as StreamerMessage;
-      writeStreamer(msg);
-    } catch {
-      // Ignore malformed control messages.
-    }
-  };
-
   socket.on("message", (raw) => {
-    void handleSignal(pc, raw, sendBrowser).catch((err: unknown) => {
-      sendBrowser({ type: "error", error: err instanceof Error ? err.message : String(err) });
-    });
+    const buffer = rawToBuffer(raw);
+    const text = buffer.toString("utf8");
+    if (text.startsWith("{")) {
+      try {
+        const msg = JSON.parse(text) as { type?: string; mode?: string };
+        if (msg.type === "transport" && msg.mode === "ws") {
+          enableWsRelay();
+          return;
+        }
+        if (msg.type === "offer" || msg.type === "ice" || msg.type === "answer") {
+          void handleSignal(pc, raw, sendBrowser).catch((err: unknown) => {
+            sendBrowser({ type: "error", error: err instanceof Error ? err.message : String(err) });
+          });
+          return;
+        }
+        handleBrowserControl(text);
+        return;
+      } catch (err) {
+        sendBrowser({ type: "error", error: err instanceof Error ? err.message : String(err) });
+        return;
+      }
+    }
+    handleBrowserControl(buffer);
   });
 
+  const fallbackTimer = setTimeout(() => {
+    if (shouldFallbackToWebSocket({ dataChannelOpen, elapsedMs: Date.now() - startedAt, iceState: pc.iceConnectionState })) {
+      enableWsRelay();
+    }
+  }, WS_FALLBACK_MS);
+  fallbackTimer.unref?.();
+
   const close = () => {
+    clearTimeout(fallbackTimer);
     try {
-      channel.close();
+      channel?.close();
     } catch {
       // ignore
     }
@@ -135,7 +216,6 @@ async function handleWebrtc(
   stream.on("error", close);
 
   sendBrowser({ type: "hello", sessionId, engine: "webrtc", micDefault: false });
-  void ready;
 }
 
 async function handleSignal(

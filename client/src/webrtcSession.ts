@@ -1,3 +1,12 @@
+import {
+  ChunkAssembler,
+  MediaKind,
+  VIEWER_TIMEOUT_MS,
+  WS_FALLBACK_MS,
+  shouldFallbackToWebSocket,
+  viewerConnectTimedOut,
+} from "./webrtcTransport";
+
 export interface WebrtcViewerHandle {
   close: () => void;
   send: (payload: unknown) => void;
@@ -11,51 +20,107 @@ export async function attachWebrtcViewer(options: {
   onDisconnect: () => void;
   onMixer: (payload: unknown) => void;
   onError: (message: string) => void;
+  onTransport?: (mode: "webrtc" | "ws") => void;
 }): Promise<WebrtcViewerHandle> {
   const proto = window.location.protocol === "https:" ? "wss" : "ws";
   const socket = new WebSocket(`${proto}://${window.location.host}/ws/webrtc?sessionId=${encodeURIComponent(options.sessionId)}`);
+  socket.binaryType = "arraybuffer";
   const pc = new RTCPeerConnection();
-  let channel: RTCDataChannel | null = null;
+  const channel = pc.createDataChannel("desktop");
+  channel.binaryType = "arraybuffer";
+  const assembler = new ChunkAssembler();
   let audioCtx: AudioContext | null = null;
+  let live = false;
+  let closed = false;
+  let transport: "webrtc" | "ws" = "webrtc";
+  const startedAt = Date.now();
+
+  const markLive = (mode: "webrtc" | "ws") => {
+    if (closed) return;
+    transport = mode;
+    options.onTransport?.(mode);
+    if (!live) {
+      live = true;
+      options.onLive();
+    }
+  };
 
   const sendSignal = (payload: unknown) => {
     if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(payload));
   };
 
+  const sendControl = (payload: unknown) => {
+    const text = JSON.stringify(payload);
+    if (transport === "ws" || channel.readyState !== "open") {
+      if (socket.readyState === WebSocket.OPEN) socket.send(text);
+      return;
+    }
+    channel.send(text);
+  };
+
+  const enableWsFallback = () => {
+    if (closed || channel.readyState === "open") return;
+    transport = "ws";
+    options.onTransport?.("ws");
+    sendSignal({ type: "transport", mode: "ws" });
+  };
+
+  const handleMedia = (raw: ArrayBuffer | Uint8Array) => {
+    const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+    const frame = assembler.push(bytes);
+    if (!frame) return;
+    if (frame.kind === MediaKind.json) {
+      try {
+        const payload = JSON.parse(new TextDecoder().decode(frame.payload)) as { type?: string };
+        if (payload.type === "mixer") options.onMixer(payload);
+      } catch {
+        // Ignore malformed mixer payloads.
+      }
+      return;
+    }
+    if (frame.kind === MediaKind.audio) {
+      playPcmu(frame.payload);
+      return;
+    }
+    drawJpeg(options.canvas, frame.payload);
+    if (!live) markLive(transport);
+  };
+
+  channel.onopen = () => markLive("webrtc");
+  channel.onmessage = (msg) => {
+    if (typeof msg.data === "string") {
+      try {
+        const payload = JSON.parse(msg.data) as { type?: string };
+        if (payload.type === "mixer") options.onMixer(payload);
+      } catch {
+        // ignore
+      }
+      return;
+    }
+    handleMedia(msg.data as ArrayBuffer);
+  };
+
   pc.onicecandidate = (event) => {
     if (event.candidate) sendSignal({ type: "ice", candidate: event.candidate });
   };
-  pc.onconnectionstatechange = () => {
-    if (pc.connectionState === "connected") options.onLive();
-    if (pc.connectionState === "failed" || pc.connectionState === "disconnected") options.onDisconnect();
+  pc.oniceconnectionstatechange = () => {
+    if (shouldFallbackToWebSocket({ dataChannelOpen: channel.readyState === "open", elapsedMs: Date.now() - startedAt, iceState: pc.iceConnectionState })) {
+      enableWsFallback();
+    }
   };
-  pc.ondatachannel = (event) => {
-    channel = event.channel;
-    channel.binaryType = "arraybuffer";
-    channel.onopen = () => options.onLive();
-    channel.onmessage = (msg) => {
-      if (typeof msg.data === "string") {
-        try {
-          const payload = JSON.parse(msg.data) as { type?: string };
-          if (payload.type === "mixer") options.onMixer(payload);
-        } catch {
-          // ignore
-        }
-        return;
-      }
-      const bytes = new Uint8Array(msg.data as ArrayBuffer);
-      if (bytes[0] === 3) {
-        playPcmu(bytes.subarray(1));
-        return;
-      }
-      drawJpeg(options.canvas, bytes);
-    };
+  pc.onconnectionstatechange = () => {
+    if (pc.connectionState === "connected" && channel.readyState === "open") markLive("webrtc");
+    if ((pc.connectionState === "failed" || pc.connectionState === "disconnected") && !live) {
+      enableWsFallback();
+    } else if (pc.connectionState === "failed" && live && transport === "webrtc") {
+      enableWsFallback();
+    }
   };
 
   const playPcmu = (payload: Uint8Array) => {
     if (!audioCtx) audioCtx = new AudioContext();
     const pcm = new Float32Array(payload.length);
-    for (let i = 0; i < payload.length; i += 1) pcm[i] = ulawToFloat(payload[i]);
+    for (let i = 0; i < payload.length; i += 1) pcm[i] = ulawToFloat(payload[i] ?? 0);
     const buffer = audioCtx.createBuffer(1, pcm.length, 8000);
     buffer.copyToChannel(pcm, 0);
     const src = audioCtx.createBufferSource();
@@ -65,7 +130,17 @@ export async function attachWebrtcViewer(options: {
   };
 
   socket.onmessage = async (event) => {
-    const msg = JSON.parse(String(event.data)) as { type?: string; sdp?: string; candidate?: RTCIceCandidateInit; error?: string };
+    if (event.data instanceof ArrayBuffer) {
+      handleMedia(event.data);
+      return;
+    }
+    const msg = JSON.parse(String(event.data)) as {
+      type?: string;
+      sdp?: string;
+      candidate?: RTCIceCandidateInit;
+      error?: string;
+      mode?: string;
+    };
     if (msg.type === "hello") {
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
@@ -80,15 +155,41 @@ export async function attachWebrtcViewer(options: {
       await pc.addIceCandidate(msg.candidate);
       return;
     }
+    if (msg.type === "transport" && msg.mode === "ws") {
+      transport = "ws";
+      options.onTransport?.("ws");
+      return;
+    }
+    if (msg.type === "mixer") {
+      options.onMixer(msg);
+      return;
+    }
     if (msg.type === "error" && msg.error) options.onError(msg.error);
   };
-  socket.onerror = () => options.onError("WebRTC signaling failed");
-  socket.onclose = () => options.onDisconnect();
+  socket.onerror = () => {
+    if (!live) options.onError("WebRTC signaling failed");
+  };
+  socket.onclose = () => {
+    if (closed) return;
+    if (!live) options.onError("WebRTC signaling closed before the viewer connected");
+    else options.onDisconnect();
+  };
+
+  const fallbackTimer = window.setTimeout(() => {
+    if (shouldFallbackToWebSocket({ dataChannelOpen: channel.readyState === "open", elapsedMs: Date.now() - startedAt, iceState: pc.iceConnectionState })) {
+      enableWsFallback();
+    }
+  }, WS_FALLBACK_MS);
+  const viewerTimer = window.setTimeout(() => {
+    if (viewerConnectTimedOut({ live, elapsedMs: Date.now() - startedAt })) {
+      options.onError("WebRTC viewer timed out before video started. Retry or fall back to VNC.");
+    }
+  }, VIEWER_TIMEOUT_MS);
 
   const canvas = options.canvas;
   const sendInput = (payload: unknown) => {
     if (options.viewOnly) return;
-    if (channel?.readyState === "open") channel.send(JSON.stringify(payload));
+    sendControl(payload);
   };
   const onMove = (event: MouseEvent) => {
     const rect = canvas.getBoundingClientRect();
@@ -103,14 +204,19 @@ export async function attachWebrtcViewer(options: {
   canvas.addEventListener("mouseup", onUp);
 
   return {
-    send: (payload: unknown) => {
-      if (channel?.readyState === "open") channel.send(JSON.stringify(payload));
-    },
+    send: (payload: unknown) => sendControl(payload),
     close: () => {
+      closed = true;
+      window.clearTimeout(fallbackTimer);
+      window.clearTimeout(viewerTimer);
       canvas.removeEventListener("mousemove", onMove);
       canvas.removeEventListener("mousedown", onDown);
       canvas.removeEventListener("mouseup", onUp);
-      channel?.close();
+      try {
+        channel.close();
+      } catch {
+        // ignore
+      }
       pc.close();
       socket.close();
       void audioCtx?.close();
@@ -142,3 +248,4 @@ function ulawToFloat(value: number): number {
   sample -= 0x84;
   return (sign ? -sample : sample) / 32768;
 }
+
