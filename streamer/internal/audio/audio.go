@@ -7,7 +7,7 @@ type Capturer interface {
 	Outputs() []mixer.Mic
 	SetOutput(deviceID string) error
 	SetApp(pid int, volume int, muted bool) error
-	ReadPCM(captureMic bool, micDevice string, micVolume int) ([]int16, error)
+	ReadPCM(captureMic bool, micDevice string, micVolume int, master int, muted bool) ([]int16, error)
 	Close()
 }
 

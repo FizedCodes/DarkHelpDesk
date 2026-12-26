@@ -53,7 +53,7 @@ export function AudioMixer({
       <div className="mb-3 flex items-center justify-between gap-2">
         <div>
           <h2 className="font-semibold">Audio Mixer</h2>
-          <p className="text-xs text-[var(--muted)]">Master stream, output device, per-app volume, and optional mic capture.</p>
+          <p className="text-xs text-[var(--muted)]">Desktop audio, output device, per-app volume, and optional mic capture.</p>
         </div>
         <div className="flex gap-2">
           <button className="btn text-xs" onClick={onRefresh}>
@@ -65,7 +65,7 @@ export function AudioMixer({
         </div>
       </div>
       <label className="mb-3 block text-sm">
-        Master Stream Volume · {state.master}%
+        Desktop Audio Volume · {state.master}%
         <input
           className="mt-1 w-full"
           type="range"
@@ -77,7 +77,7 @@ export function AudioMixer({
       </label>
       <label className="mb-4 flex items-center gap-2 text-sm text-[var(--muted)]">
         <input type="checkbox" checked={state.muted} onChange={(e) => onChange({ ...state, muted: e.target.checked })} />
-        Mute master stream
+        Mute desktop audio
       </label>
       <label className="mb-4 block text-sm text-[var(--muted)]">
         Output Device

@@ -20,13 +20,16 @@ func (s *stubCapturer) Outputs() []mixer.Mic {
 func (s *stubCapturer) SetOutput(string) error { return nil }
 func (s *stubCapturer) SetApp(int, int, bool) error { return nil }
 
-func (s *stubCapturer) ReadPCM(captureMic bool, _ string, _ int) ([]int16, error) {
+func (s *stubCapturer) ReadPCM(captureMic bool, _ string, micVolume int, master int, muted bool) ([]int16, error) {
 	s.tick++
-	pcm := make([]int16, 48000/50*2)
+	desktop := make([]int16, 48000/50*2)
+	desktop[0] = 800
+	mic := make([]int16, len(desktop))
 	if captureMic {
-		pcm[0] = 1200
+		mic[0] = 1200
+		return MixDesktopAndMic(desktop, mic, master, muted, micVolume), nil
 	}
-	return pcm, nil
+	return ApplyDesktopGain(desktop, master, muted), nil
 }
 
 func (s *stubCapturer) Close() {}

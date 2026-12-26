@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_MIXER } from "../client/src/components/AudioMixer.js";
-import { VIEWER_CANVAS_CLASS, webrtcViewerUsesCrop } from "../client/src/desktopUi.js";
+import { VIEWER_CANVAS_CLASS, holdMixerControls, mixerControlHeld, sideBySideTileSource, webrtcViewerUsesCrop } from "../client/src/desktopUi.js";
 import { advancePlayTime, masterGain, parsePcm16Frame, schedulePlayTime } from "../client/src/webrtcAudio.js";
 import { ChunkAssembler, MediaKind, chunkMessage } from "../client/src/webrtcTransport.js";
 import {
@@ -113,6 +113,20 @@ describe("live H.264, 48 kHz audio, outputs, and canvas alignment", () => {
     expect(source).toContain("drawJpeg(options.canvas, frame.payload)");
     expect(source).not.toContain("frame.kind === MediaKind.videoH264 || frame.kind === MediaKind.video");
     expect(source).toContain('sendControl({ type: "keyframe" })');
+  });
+
+  it("draws side-by-side WebRTC tiles from the live canvas and holds mixer controls", async () => {
+    expect(sideBySideTileSource("webrtc")).toBe("canvas");
+    expect(sideBySideTileSource("vnc")).toBe("vnc");
+    const page = await readFile(path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "client/src/pages/DesktopPage.tsx"), "utf8");
+    expect(page).toContain('sideBySideTileSource(engine) === "canvas" ? canvas.current');
+    expect(page).toContain("canvas={canvasRef}");
+    const mixerUi = await readFile(path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "client/src/components/AudioMixer.tsx"), "utf8");
+    expect(mixerUi).toContain("Mute desktop audio");
+    expect(mixerUi).toContain("Desktop Audio Volume");
+    const holds = holdMixerControls({}, ["captureMic"], 1_000, 1500);
+    expect(mixerControlHeld(holds, "captureMic", 2_000)).toBe(true);
+    expect(mixerControlHeld(holds, "captureMic", 2_600)).toBe(false);
   });
 
   it("aligns single-monitor WebRTC frames at the top without VNC crop padding", () => {

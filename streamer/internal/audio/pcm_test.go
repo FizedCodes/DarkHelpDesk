@@ -97,6 +97,33 @@ func TestDrainTenMsPacketsIntoTwentyMsFrames(t *testing.T) {
 	}
 }
 
+func TestParseExtensibleFloatAtOffset24(t *testing.T) {
+	raw := make([]byte, 40)
+	raw[0], raw[1] = 0xFE, 0xFF // WAVE_FORMAT_EXTENSIBLE
+	raw[2], raw[3] = 8, 0       // 8 channels
+	binary.LittleEndian.PutUint32(raw[4:8], 96000)
+	raw[14], raw[15] = 32, 0
+	raw[16], raw[17] = 22, 0
+	binary.LittleEndian.PutUint32(raw[24:28], 3) // KSDATAFORMAT_SUBTYPE_IEEE_FLOAT
+	got := ParseWaveFormat(raw)
+	if !got.Float || got.SampleRate != 96000 || got.Channels != 8 || got.Bits != 32 {
+		t.Fatalf("extensible float parse: %+v", got)
+	}
+}
+
+func TestMasterMuteLeavesMicAudible(t *testing.T) {
+	desktop := []int16{4000, 4000}
+	mic := []int16{2500, 2500}
+	mixed := MixDesktopAndMic(desktop, mic, 100, true, 100)
+	if mixed[0] < 2000 || mixed[1] < 2000 {
+		t.Fatalf("muted desktop silenced the mic: %v", mixed)
+	}
+	quiet := MixDesktopAndMic(desktop, mic, 0, false, 100)
+	if quiet[0] < 2000 {
+		t.Fatalf("zero desktop volume silenced the mic: %v", quiet)
+	}
+}
+
 func TestSilentWasapiBufferIsZeros(t *testing.T) {
 	dirty := []byte{1, 2, 3, 4, 5, 6, 7, 8}
 	got := CaptureBytes(dirty, 2, Format{SampleRate: 48000, Channels: 2, Bits: 16}, 0x2)

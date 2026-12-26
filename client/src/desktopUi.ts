@@ -30,3 +30,19 @@ export function webrtcViewerUsesCrop(engine: "webrtc" | "vnc"): boolean {
 }
 
 export const VIEWER_CANVAS_CLASS = "h-full w-full object-contain object-top";
+
+export const MIXER_HOLD_MS = 1500;
+
+export function sideBySideTileSource(engine: "webrtc" | "vnc"): "canvas" | "vnc" {
+  return engine === "webrtc" ? "canvas" : "vnc";
+}
+
+export function holdMixerControls(holds: Record<string, number>, keys: string[], now = Date.now(), holdMs = MIXER_HOLD_MS): Record<string, number> {
+  const next = { ...holds };
+  for (const key of keys) next[key] = now + holdMs;
+  return next;
+}
+
+export function mixerControlHeld(holds: Record<string, number>, key: string, now = Date.now()): boolean {
+  return (holds[key] ?? 0) > now;
+}

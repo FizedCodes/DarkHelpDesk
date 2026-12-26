@@ -140,6 +140,29 @@ func ResampleStereo(in []int16, fromRate, toRate int) []int16 {
 	return out
 }
 
+// ApplyDesktopGain scales or mutes desktop loopback without touching the mic.
+func ApplyDesktopGain(desktop []int16, volume int, muted bool) []int16 {
+	out := append([]int16(nil), desktop...)
+	if muted || volume <= 0 {
+		for i := range out {
+			out[i] = 0
+		}
+		return out
+	}
+	if volume >= 100 {
+		return out
+	}
+	for i := range out {
+		out[i] = int16(int(out[i]) * volume / 100)
+	}
+	return out
+}
+
+// MixDesktopAndMic applies desktop volume/mute first, then mixes the capture mic.
+func MixDesktopAndMic(desktop, mic []int16, master int, muted bool, micVolume int) []int16 {
+	return MixStereo(ApplyDesktopGain(desktop, master, muted), mic, float32(micVolume)/100)
+}
+
 // MixStereo adds mic into desktop with gain and soft clipping.
 func MixStereo(desktop, mic []int16, micGain float32) []int16 {
 	n := len(desktop)

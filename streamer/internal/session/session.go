@@ -279,7 +279,7 @@ func (s *Server) pumpMedia(conn net.Conn, done <-chan struct{}) {
 					encoder = s.jpeg
 				}
 				encoded, err := encoder.Encode(width, height, bgra, quality)
-				if err != nil {
+				if err != nil || encoded.Buffering || len(encoded.Bytes) == 0 {
 					continue
 				}
 				kind := protocol.TypeVideo
@@ -332,7 +332,7 @@ func (s *Server) pumpAudio(conn net.Conn, done <-chan struct{}) {
 			s.writeMixer(conn)
 		case <-ticker.C:
 			snap := s.mixer.Snapshot()
-			pcm, err := s.audio.ReadPCM(snap.CaptureMic, snap.MicDevice, snap.MicVolume)
+			pcm, err := s.audio.ReadPCM(snap.CaptureMic, snap.MicDevice, snap.MicVolume, snap.Master, snap.Muted)
 			if err != nil {
 				pcm = nil
 			}
@@ -349,11 +349,6 @@ func (s *Server) pumpAudio(conn net.Conn, done <-chan struct{}) {
 				padded := make([]int16, need)
 				copy(padded, pcm)
 				pcm = padded
-			}
-			if snap.Muted {
-				for i := range pcm {
-					pcm[i] = 0
-				}
 			}
 			s.writeMu.Lock()
 			_ = protocol.WritePacket(conn, protocol.TypeAudio, audio.FramePCM16(rate, audio.CanonicalChannels, pcm))

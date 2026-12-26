@@ -8,12 +8,15 @@ import (
 )
 
 type Encoded struct {
-	Codec  string
-	Bytes  []byte
-	Width  int
-	Height int
-	JPEG   bool
+	Codec     string
+	Bytes     []byte
+	Width     int
+	Height    int
+	JPEG      bool
+	Buffering bool
 }
+
+var errNeedMoreInput = errString("h264 buffering")
 
 type Encoder interface {
 	Encode(width, height int, bgra []byte, quality int) (Encoded, error)
@@ -39,6 +42,12 @@ type fallbackEncoder struct {
 func (e *fallbackEncoder) Encode(width, height int, bgra []byte, quality int) (Encoded, error) {
 	if e.hardware != nil {
 		out, err := e.hardware.Encode(width, height, bgra, quality)
+		if err == nil && out.Buffering {
+			return out, nil
+		}
+		if err == errNeedMoreInput {
+			return Encoded{Codec: "h264", Buffering: true, Width: width, Height: height}, nil
+		}
 		if err == nil && len(out.Bytes) > 0 {
 			return out, nil
 		}

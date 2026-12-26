@@ -11,7 +11,7 @@ import { useRelay } from "../components/RelayContext";
 import { attachWebrtcViewer, type WebrtcViewerHandle } from "../webrtcSession";
 import { remoteDesktopProgressDetail } from "../webrtcTransport";
 import { desktopAudioState, unlockDesktopAudio } from "../desktopAudio";
-import { VIEWER_CANVAS_CLASS, canRefreshDisplays, formatLiveStats, monitorPickerVisible, webrtcViewerUsesCrop } from "../desktopUi";
+import { VIEWER_CANVAS_CLASS, canRefreshDisplays, formatLiveStats, holdMixerControls, mixerControlHeld, monitorPickerVisible, sideBySideTileSource, webrtcViewerUsesCrop } from "../desktopUi";
 import { withHostParam } from "../hostQuery";
 import {
   formatHotkey,
@@ -72,6 +72,7 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
   const [sessionError, setSessionError] = useState<string | null>(null);
   const [mixerOpen, setMixerOpen] = useState(false);
   const [mixer, setMixer] = useState<MixerState>(DEFAULT_MIXER);
+  const mixerHolds = useRef<Record<string, number>>({});
   const [transport, setTransport] = useState<"webrtc" | "ws" | null>(null);
   const [liveStats, setLiveStats] = useState<{ fps: number; mbps: number; codec?: string } | null>(null);
   const [audioSuspended, setAudioSuspended] = useState(false);
@@ -253,16 +254,22 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
                 micDevice?: string;
                 outputDevice?: string;
               };
-              setMixer((prev) => ({
-                ...prev,
-                sessions: payloadMixer.sessions ?? prev.sessions,
-                mics: payloadMixer.mics ?? prev.mics,
-                outputs: payloadMixer.outputs ?? prev.outputs,
-                captureMic: payloadMixer.captureMic ?? prev.captureMic,
-                micVolume: payloadMixer.micVolume ?? prev.micVolume,
-                micDevice: payloadMixer.micDevice ?? prev.micDevice,
-                outputDevice: payloadMixer.outputDevice ?? prev.outputDevice,
-              }));
+              setMixer((prev) => {
+                const holds = mixerHolds.current;
+                const now = Date.now();
+                return {
+                  ...prev,
+                  sessions: mixerControlHeld(holds, "sessions", now) ? prev.sessions : (payloadMixer.sessions ?? prev.sessions),
+                  mics: payloadMixer.mics ?? prev.mics,
+                  outputs: payloadMixer.outputs ?? prev.outputs,
+                  captureMic: mixerControlHeld(holds, "captureMic", now) ? prev.captureMic : (payloadMixer.captureMic ?? prev.captureMic),
+                  micVolume: mixerControlHeld(holds, "micVolume", now) ? prev.micVolume : (payloadMixer.micVolume ?? prev.micVolume),
+                  micDevice: mixerControlHeld(holds, "micDevice", now) ? prev.micDevice : (payloadMixer.micDevice ?? prev.micDevice),
+                  outputDevice: mixerControlHeld(holds, "outputDevice", now) ? prev.outputDevice : (payloadMixer.outputDevice ?? prev.outputDevice),
+                  master: mixerControlHeld(holds, "master", now) ? prev.master : prev.master,
+                  muted: mixerControlHeld(holds, "muted", now) ? prev.muted : prev.muted,
+                };
+              });
             },
             onError: (message) => {
               viewerFailed = true;
@@ -387,6 +394,15 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
   };
 
   const applyMixer = (next: MixerState) => {
+    const keys: string[] = [];
+    if (next.master !== mixer.master) keys.push("master");
+    if (next.muted !== mixer.muted) keys.push("muted");
+    if (next.captureMic !== mixer.captureMic) keys.push("captureMic");
+    if (next.micVolume !== mixer.micVolume) keys.push("micVolume");
+    if (next.micDevice !== mixer.micDevice) keys.push("micDevice");
+    if (next.outputDevice !== mixer.outputDevice) keys.push("outputDevice");
+    if (JSON.stringify(next.sessions) !== JSON.stringify(mixer.sessions)) keys.push("sessions");
+    mixerHolds.current = holdMixerControls(mixerHolds.current, keys);
     setMixer(next);
     webrtcRef.current?.send({ type: "mixer-master", master: next.master, muted: next.muted });
     webrtcRef.current?.setMaster(next.master, next.muted);
@@ -762,7 +778,7 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
                   Live {engine === "webrtc" ? "WebRTC" : "VNC"} Connected · {item.width}×{item.height}
                   {item.primary ? " · Primary" : ""}
                 </div>
-                <MonitorTile source={screenRef} monitor={item} virtual={virtual} />
+                <MonitorTile source={screenRef} canvas={canvasRef} engine={engine} monitor={item} virtual={virtual} />
               </button>
             ))}
           </div>
@@ -832,10 +848,14 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
 
 function MonitorTile({
   source,
+  canvas,
+  engine,
   monitor,
   virtual,
 }: {
   source: RefObject<HTMLDivElement | null>;
+  canvas: RefObject<HTMLCanvasElement | null>;
+  engine: "webrtc" | "vnc";
   monitor: MonitorBounds;
   virtual: { minX: number; minY: number; maxX: number; maxY: number };
 }) {
@@ -844,13 +864,14 @@ function MonitorTile({
   useEffect(() => {
     let frame = 0;
     const draw = () => {
-      const canvas = canvasRef.current;
-      const src = source.current?.querySelector("canvas");
-      if (canvas && src && src.width > 0 && src.height > 0) {
-        const ctx = canvas.getContext("2d");
+      const tile = canvasRef.current;
+      const src = sideBySideTileSource(engine) === "canvas" ? canvas.current : source.current?.querySelector("canvas");
+      const canvasEl = tile;
+      if (canvasEl && src && src.width > 0 && src.height > 0) {
+        const ctx = canvasEl.getContext("2d");
         if (ctx) {
-          canvas.width = monitor.width;
-          canvas.height = monitor.height;
+          canvasEl.width = monitor.width;
+          canvasEl.height = monitor.height;
           const scaleX = src.width / Math.max(1, virtual.maxX - virtual.minX);
           const scaleY = src.height / Math.max(1, virtual.maxY - virtual.minY);
           ctx.drawImage(
@@ -870,7 +891,7 @@ function MonitorTile({
     };
     frame = window.requestAnimationFrame(draw);
     return () => window.cancelAnimationFrame(frame);
-  }, [monitor, source, virtual]);
+  }, [canvas, engine, monitor, source, virtual]);
 
   return <canvas ref={canvasRef} className="h-full w-full object-cover" />;
 }

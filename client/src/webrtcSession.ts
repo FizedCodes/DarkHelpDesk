@@ -7,7 +7,7 @@ import {
   viewerConnectTimedOut,
 } from "./webrtcTransport";
 import { desktopAudioContext, unlockDesktopAudio } from "./desktopAudio";
-import { advancePlayTime, masterGain, parsePcm16Frame, schedulePlayTime } from "./webrtcAudio";
+import { advancePlayTime, parsePcm16Frame, schedulePlayTime } from "./webrtcAudio";
 import {
   annexBToAvcc,
   avcDecoderDescription,
@@ -113,7 +113,7 @@ export async function attachWebrtcViewer(options: {
     if (audioCtx.state === "suspended") void audioCtx.resume();
     if (!gain) {
       gain = audioCtx.createGain();
-      gain.gain.value = masterGain(options.master ?? 100, Boolean(options.muted));
+      gain.gain.value = 1;
       gain.connect(audioCtx.destination);
     }
     return audioCtx;
@@ -344,9 +344,9 @@ export async function attachWebrtcViewer(options: {
 
   return {
     send: (payload: unknown) => sendControl(payload),
-    setMaster: (volume: number, muted: boolean) => {
+    setMaster: (_volume: number, _muted: boolean) => {
       ensureAudio();
-      if (gain) gain.gain.setTargetAtTime(masterGain(volume, muted), audioCtx?.currentTime ?? 0, 0.015);
+      if (gain) gain.gain.setTargetAtTime(1, audioCtx?.currentTime ?? 0, 0.015);
     },
     close: () => {
       closed = true;

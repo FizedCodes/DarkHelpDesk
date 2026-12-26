@@ -37,7 +37,7 @@ func (silentCapturer) Refresh() ([]mixer.Session, []mixer.Mic, error) {
 func (silentCapturer) Outputs() []mixer.Mic { return []mixer.Mic{{ID: "default", Name: "Default Output"}} }
 func (silentCapturer) SetOutput(string) error { return nil }
 func (silentCapturer) SetApp(int, int, bool) error { return nil }
-func (silentCapturer) ReadPCM(bool, string, int) ([]int16, error) {
+func (silentCapturer) ReadPCM(bool, string, int, int, bool) ([]int16, error) {
 	return make([]int16, CanonicalRate/50*CanonicalChannels), nil
 }
 func (silentCapturer) Close() {}
@@ -441,7 +441,7 @@ func (c *wasapiCapturer) setAppOn(deviceID string, pid int, volume int, muted bo
 	return nil
 }
 
-func (c *wasapiCapturer) ReadPCM(captureMic bool, micDevice string, micVolume int) ([]int16, error) {
+func (c *wasapiCapturer) ReadPCM(captureMic bool, micDevice string, micVolume int, master int, muted bool) ([]int16, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	desktop, err := readClient(c.capture, c.loopFormat)
@@ -449,7 +449,7 @@ func (c *wasapiCapturer) ReadPCM(captureMic bool, micDevice string, micVolume in
 		desktop = nil
 	}
 	c.loopFIFO.Push(DecodeToCanonical(desktop, c.loopFormat))
-	canonical := c.loopFIFO.TakeFrames(CanonicalChunkFrames)
+	canonical := ApplyDesktopGain(c.loopFIFO.TakeFrames(CanonicalChunkFrames), master, muted)
 	if !captureMic {
 		if c.micOpen {
 			c.closeMic()
@@ -508,38 +508,17 @@ func formatFromWave(format *wca.WAVEFORMATEX) Format {
 	if format == nil {
 		return Format{SampleRate: CanonicalRate, Channels: 2, Bits: 32, Float: true}
 	}
-	out := Format{
-		SampleRate: int(format.NSamplesPerSec),
-		Channels:   int(format.NChannels),
-		Bits:       int(format.WBitsPerSample),
-		Float:      format.WFormatTag == 3, // WAVE_FORMAT_IEEE_FLOAT
+	header := unsafe.Slice((*byte)(unsafe.Pointer(format)), 18)
+	size := 18
+	cbSize := int(header[16]) | int(header[17])<<8
+	if cbSize > 0 {
+		size = 18 + cbSize
 	}
-	if format.WFormatTag == 0xFFFE && format.CbSize >= 22 { // WAVE_FORMAT_EXTENSIBLE
-		ext := (*waveFormatExtensible)(unsafe.Pointer(format))
-		if ext.SubFormat.Data1 == 3 {
-			out.Float = true
-		}
-		if ext.SubFormat.Data1 == 1 {
-			out.Float = false
-		}
+	if size < 40 && format.WFormatTag == 0xFFFE {
+		size = 40
 	}
-	if out.SampleRate == 0 {
-		out.SampleRate = CanonicalRate
-	}
-	if out.Channels == 0 {
-		out.Channels = 2
-	}
-	if out.Bits == 0 {
-		out.Bits = 16
-	}
-	return out
-}
-
-type waveFormatExtensible struct {
-	Format     wca.WAVEFORMATEX
-	Samples    uint16
-	ChannelMask uint32
-	SubFormat  ole.GUID
+	raw := unsafe.Slice((*byte)(unsafe.Pointer(format)), size)
+	return ParseWaveFormat(raw)
 }
 
 func processImageName(pid uint32) string {

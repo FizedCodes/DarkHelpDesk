@@ -32,8 +32,9 @@ type mfEncoder struct {
 	height    int
 	bitrate   int
 	frames    int
-	forceKey  bool
-	started   int64
+	forceKey   bool
+	sampleTime int64
+	started    int64
 }
 
 type mftOutputStreamInfo struct {
@@ -101,6 +102,12 @@ func (e *mfEncoder) Encode(width, height int, bgra []byte, quality int) (Encoded
 		_ = codecSetBool(e.transform, guidAVEncVideoForceKeyFrame, true)
 	}
 	annex, err := e.encodeNV12(nv12, key)
+	if err == errNeedMoreInput || (err == nil && len(annex) == 0) {
+		if key {
+			e.forceKey = true
+		}
+		return Encoded{Codec: "h264", Buffering: true, Width: width, Height: height}, nil
+	}
 	if err != nil || len(annex) == 0 {
 		return Encoded{}, fmt.Errorf("h264 encode failed: %v", err)
 	}
@@ -176,13 +183,14 @@ func (e *mfEncoder) configure(width, height, bitrate int) error {
 	_ = codecSetUint(e.transform, guidAVEncCommonMeanBitRate, uint32(bitrate))
 	comCall(e.transform, 23, mftMessageNotifyBeginStreaming, 0)
 	comCall(e.transform, 23, mftMessageNotifyStartOfStream, 0)
-	e.width, e.height, e.bitrate, e.frames = width, height, bitrate, 0
+	e.width, e.height, e.bitrate, e.frames, e.sampleTime = width, height, bitrate, 0, 0
 	return nil
 }
 
 func (e *mfEncoder) encodeNV12(nv12 []byte, key bool) ([]byte, error) {
 	_ = key
-	sample, err := sampleFromBytes(nv12)
+	sample, err := sampleFromBytes(nv12, e.sampleTime)
+	e.sampleTime += 333333
 	if err != nil {
 		return nil, err
 	}
@@ -235,7 +243,7 @@ func (e *mfEncoder) encodeNV12(nv12 []byte, key bool) ([]byte, error) {
 		}
 	}
 	if len(collected) == 0 {
-		return nil, fmt.Errorf("encoder produced no NAL")
+		return nil, errNeedMoreInput
 	}
 	return collected, nil
 }
@@ -314,7 +322,7 @@ func activateSoftwareH264() (uintptr, error) {
 	return transform, nil
 }
 
-func sampleFromBytes(data []byte) (uintptr, error) {
+func sampleFromBytes(data []byte, sampleTime int64) (uintptr, error) {
 	buf, err := mfCreateMemoryBuffer(uint32(len(data)))
 	if err != nil {
 		return 0, err
@@ -334,7 +342,8 @@ func sampleFromBytes(data []byte) (uintptr, error) {
 	}
 	comCall(sample, 42, buf)
 	release(buf)
-	comCall(sample, 38, 333333) // 33.3ms in 100ns units
+	comCall(sample, 36, uintptr(sampleTime)) // SetSampleTime, 100ns units
+	comCall(sample, 38, 333333)              // SetSampleDuration, 33.3ms
 	return sample, nil
 }
 
