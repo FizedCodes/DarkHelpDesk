@@ -12,4 +12,8 @@ coverage/
 .vite/
 tools/vnc/*
 !tools/vnc/README.md
+tools/webrtc/*
+!tools/webrtc/README.md
+streamer/dhd-webrtc.exe
+
 

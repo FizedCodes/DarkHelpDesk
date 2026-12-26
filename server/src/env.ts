@@ -17,6 +17,7 @@ const envSchema = z.object({
   PROBE_INTERVAL_MS: z.coerce.number().int().min(2000).max(300000).default(15000),
   PROBE_TIMEOUT_MS: z.coerce.number().int().min(200).max(30000).default(2000),
   VNC_TOOLS_DIR: z.string().min(1).default("./tools/vnc"),
+  WEBRTC_TOOLS_DIR: z.string().min(1).default("./tools/webrtc"),
   TUNNEL_PORT_START: z.coerce.number().int().min(1024).max(65535).default(18080),
   TUNNEL_PORT_END: z.coerce.number().int().min(1024).max(65535).default(18180),
   TUNNEL_IDLE_MS: z.coerce.number().int().min(15000).max(3_600_000).default(600000),
@@ -56,6 +57,7 @@ export function loadEnv(overrides: Partial<EnvConfig> = {}, envFile?: string): E
     PROBE_INTERVAL_MS: process.env.PROBE_INTERVAL_MS,
     PROBE_TIMEOUT_MS: process.env.PROBE_TIMEOUT_MS,
     VNC_TOOLS_DIR: process.env.VNC_TOOLS_DIR,
+    WEBRTC_TOOLS_DIR: process.env.WEBRTC_TOOLS_DIR,
     TUNNEL_PORT_START: process.env.TUNNEL_PORT_START,
     TUNNEL_PORT_END: process.env.TUNNEL_PORT_END,
     TUNNEL_IDLE_MS: process.env.TUNNEL_IDLE_MS,
@@ -78,6 +80,7 @@ export function loadEnv(overrides: Partial<EnvConfig> = {}, envFile?: string): E
   );
   const clientDist = overrides.clientDist ?? path.join(root, "dist/client");
   const vncToolsDir = path.resolve(root, overrides.vncToolsDir ?? parsed.VNC_TOOLS_DIR);
+  const webrtcToolsDir = path.resolve(root, overrides.webrtcToolsDir ?? parsed.WEBRTC_TOOLS_DIR);
 
   return {
     bindHost: overrides.bindHost ?? parsed.BIND_HOST,
@@ -90,6 +93,7 @@ export function loadEnv(overrides: Partial<EnvConfig> = {}, envFile?: string): E
     probeIntervalMs: overrides.probeIntervalMs ?? parsed.PROBE_INTERVAL_MS,
     probeTimeoutMs: overrides.probeTimeoutMs ?? parsed.PROBE_TIMEOUT_MS,
     vncToolsDir,
+    webrtcToolsDir,
     tunnelPortStart: overrides.tunnelPortStart ?? parsed.TUNNEL_PORT_START,
     tunnelPortEnd: overrides.tunnelPortEnd ?? parsed.TUNNEL_PORT_END,
     tunnelIdleMs: overrides.tunnelIdleMs ?? parsed.TUNNEL_IDLE_MS,

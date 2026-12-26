@@ -1,0 +1,44 @@
+package protocol
+
+import (
+	"bytes"
+	"testing"
+)
+
+func TestPacketRoundTrip(t *testing.T) {
+	var buf bytes.Buffer
+	if err := WriteJSON(&buf, Message{Type: "hello", Codec: "h264"}); err != nil {
+		t.Fatal(err)
+	}
+	kind, payload, err := ReadPacket(&buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kind != TypeJSON {
+		t.Fatalf("kind=%d", kind)
+	}
+	msg, err := DecodeJSON(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msg.Type != "hello" || msg.Codec != "h264" {
+		t.Fatalf("unexpected message: %+v", msg)
+	}
+}
+
+func TestMicCaptureDefaultsOff(t *testing.T) {
+	if DefaultMicEnabled() {
+		t.Fatal("mic capture must default off")
+	}
+	msg := Message{Type: "mixer"}
+	if msg.CaptureMic {
+		t.Fatal("zero-value mixer message must leave mic capture off")
+	}
+}
+
+func TestRejectsBadMagic(t *testing.T) {
+	_, _, err := ReadPacket(bytes.NewReader([]byte("XXXX\x01\x00\x00\x00\x00")))
+	if err == nil {
+		t.Fatal("expected bad magic error")
+	}
+}

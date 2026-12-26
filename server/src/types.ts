@@ -111,6 +111,8 @@ export interface AppSettings {
   sshRoute: SshRouteMode;
   vncToolsDir: string;
   vncToolsReady: boolean;
+  webrtcToolsDir: string;
+  webrtcToolsReady: boolean;
   tunnelPortStart: number;
   tunnelPortEnd: number;
   socks5Enabled: boolean;
@@ -133,6 +135,7 @@ export interface EnvConfig {
   probeTimeoutMs: number;
   dashboardPath: string;
   vncToolsDir: string;
+  webrtcToolsDir: string;
   tunnelPortStart: number;
   tunnelPortEnd: number;
   tunnelIdleMs: number;

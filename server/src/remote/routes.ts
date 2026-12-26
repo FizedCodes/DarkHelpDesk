@@ -19,13 +19,17 @@ import { parsePlacesOutput, PLACES_SCRIPT } from "./places.js";
 import { GATEWAY_SCRIPT, type TunnelManager } from "./tunnels.js";
 import { inspectVncTools, queryRemoteMonitors, type VncSessionManager } from "./vnc.js";
 import type { VncProgressStore } from "./vnc-progress.js";
+import { inspectWebrtcTools, type WebrtcSessionManager } from "./webrtc.js";
+import type { WebrtcProgressStore } from "./webrtc-progress.js";
 import { joinRemotePath, normalizeRemotePath } from "./winpath.js";
 
 export interface RemoteServices {
   vnc: VncSessionManager;
+  webrtc: WebrtcSessionManager;
   tunnels: TunnelManager;
   scans: SizeScanStore;
   vncProgress: VncProgressStore;
+  webrtcProgress: WebrtcProgressStore;
 }
 
 export function registerRemoteRoutes(app: Express, ctx: AppContext, remote: RemoteServices): void {
@@ -67,6 +71,7 @@ export function registerRemoteRoutes(app: Express, ctx: AppContext, remote: Remo
             password: session.password,
             monitors: session.monitors,
           });
+          ctx.probes.noteReachable(host.id);
         })
         .catch((err: unknown) => {
           remote.vncProgress.fail(progress.id, err instanceof Error ? err.message : String(err));
@@ -125,6 +130,86 @@ export function registerRemoteRoutes(app: Express, ctx: AppContext, remote: Remo
       const sessionId = typeof req.body?.sessionId === "string" ? req.body.sessionId : "";
       if (sessionId) await remote.vnc.stop(sessionId);
       else await remote.vnc.stopHost(String(req.params.id));
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get("/api/webrtc/tools", async (_req, res, next) => {
+    try {
+      res.json(await inspectWebrtcTools(ctx.env.webrtcToolsDir));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post("/api/hosts/:id/webrtc/start", async (req, res, next) => {
+    try {
+      const host = await requireHost(ctx, String(req.params.id));
+      const tools = await inspectWebrtcTools(ctx.env.webrtcToolsDir);
+      if (!tools.ready) {
+        res.status(409).json({ error: tools.hint, fallback: "vnc" });
+        return;
+      }
+      const progress = remote.webrtcProgress.create(host.id);
+      res.status(202).json({ progress });
+      const lowData = req.body?.lowData === true || ctx.dashboard.isRelayMode();
+      void remote.webrtc
+        .start(host, (stage, extra) => remote.webrtcProgress.stage(progress.id, stage, extra?.label), lowData)
+        .then((session) => {
+          remote.webrtcProgress.stage(progress.id, "tunnel");
+          remote.webrtcProgress.succeed(progress.id, { sessionId: session.id, monitors: session.monitors });
+          ctx.probes.noteReachable(host.id);
+        })
+        .catch((err: unknown) => {
+          remote.webrtcProgress.fail(progress.id, err instanceof Error ? err.message : String(err));
+        });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get("/api/webrtc/progress/:id/stream", (req, res) => {
+    const progress = remote.webrtcProgress.get(String(req.params.id));
+    if (!progress) {
+      res.status(404).json({ error: "WebRTC progress not found" });
+      return;
+    }
+    res.status(200);
+    res.setHeader("Content-Type", "text/event-stream");
+    res.setHeader("Cache-Control", "no-cache");
+    res.flushHeaders?.();
+    res.write(`data: ${JSON.stringify({ progress })}\n\n`);
+    if (progress.status !== "running") {
+      res.end();
+      return;
+    }
+    const unsubscribe = remote.webrtcProgress.subscribe(progress.id, (next) => {
+      res.write(`data: ${JSON.stringify({ progress: next })}\n\n`);
+      if (next.status !== "running") {
+        unsubscribe();
+        res.end();
+      }
+    });
+    req.on("close", unsubscribe);
+  });
+
+  app.post("/api/hosts/:id/webrtc/stop", async (req, res, next) => {
+    try {
+      const sessionId = typeof req.body?.sessionId === "string" ? req.body.sessionId : "";
+      if (sessionId) await remote.webrtc.stop(sessionId);
+      else await remote.webrtc.stopHost(String(req.params.id));
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post("/api/hosts/:id/webrtc/cache/clear", async (req, res, next) => {
+    try {
+      const host = await requireHost(ctx, String(req.params.id));
+      await remote.webrtc.clearCache(host);
       res.json({ ok: true });
     } catch (err) {
       next(err);

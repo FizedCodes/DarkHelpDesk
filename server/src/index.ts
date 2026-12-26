@@ -3,6 +3,7 @@ import { createApp, createContext } from "./app.js";
 import { attachConsoleServer, createConsoleWss, upgradeConsole } from "./console.js";
 import { loadEnv } from "./env.js";
 import { attachVncBridge, createVncWss, upgradeVnc } from "./remote/bridge.js";
+import { attachWebrtcBridge, createWebrtcWss, upgradeWebrtc } from "./remote/webrtc-bridge.js";
 import { proxyTunnelUpgrade } from "./remote/proxy.js";
 
 async function main(): Promise<void> {
@@ -12,8 +13,10 @@ async function main(): Promise<void> {
   const server = http.createServer(app);
   const consoleWss = createConsoleWss();
   const vncWss = createVncWss();
+  const webrtcWss = createWebrtcWss();
   attachConsoleServer(consoleWss, ctx.hosts, ctx.auth, ctx.liveLog, ctx.ssh);
   attachVncBridge(vncWss, ctx.auth, ctx.remote.vnc);
+  attachWebrtcBridge(webrtcWss, ctx.auth, ctx.remote.webrtc);
 
   server.on("upgrade", (req, socket, head) => {
     const url = req.url ?? "";
@@ -23,6 +26,10 @@ async function main(): Promise<void> {
     }
     if (url.startsWith("/ws/vnc")) {
       upgradeVnc(vncWss, req, socket, head);
+      return;
+    }
+    if (url.startsWith("/ws/webrtc")) {
+      upgradeWebrtc(webrtcWss, req, socket, head);
       return;
     }
     const proxyMatch = url.match(/^\/api\/tunnels\/([^/]+)\/proxy/);
@@ -46,6 +53,7 @@ async function main(): Promise<void> {
     ctx.probes.stop();
     ctx.ssh.closePool();
     await ctx.remote.vnc.stopAll();
+    await ctx.remote.webrtc.stopAll();
     await ctx.remote.tunnels.closeAll();
     server.close();
   };

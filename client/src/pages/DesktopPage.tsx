@@ -2,10 +2,13 @@ import RFB from "@novnc/novnc";
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { api, archiveRawUrl } from "../api";
 import { useConfirm } from "../components/ConfirmDialog";
+import { AudioMixer, DEFAULT_MIXER, type MixerState } from "../components/AudioMixer";
 import { useHostPicker } from "../components/HostPicker";
+import { useHosts } from "../components/HostContext";
 import { Lightbox } from "../components/Lightbox";
 import { ProgressBanner } from "../components/ProgressBanner";
 import { useRelay } from "../components/RelayContext";
+import { attachWebrtcViewer, type WebrtcViewerHandle } from "../webrtcSession";
 import { withHostParam } from "../hostQuery";
 import {
   formatHotkey,
@@ -48,15 +51,24 @@ interface VncProgress {
 }
 
 type SessionStatus = "Idle" | "Connecting" | "Live" | "Disconnected";
+type Engine = "webrtc" | "vnc";
 
 export function DesktopPage({ popout = false }: { popout?: boolean }) {
   const { selected } = useHostPicker();
+  const { reloadHosts } = useHosts();
   const { confirm } = useConfirm();
   const { relayEnabled } = useRelay();
   const screenRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const rfbRef = useRef<RFB | null>(null);
+  const webrtcRef = useRef<WebrtcViewerHandle | null>(null);
   const [tools, setTools] = useState<ToolsStatus | null>(null);
+  const [webrtcTools, setWebrtcTools] = useState<ToolsStatus | null>(null);
+  const [engine, setEngine] = useState<Engine>("webrtc");
+  const [sessionError, setSessionError] = useState<string | null>(null);
+  const [mixerOpen, setMixerOpen] = useState(false);
+  const [mixer, setMixer] = useState<MixerState>(DEFAULT_MIXER);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [status, setStatus] = useState<SessionStatus>("Idle");
   const [viewOnly, setViewOnly] = useState(true);
@@ -83,6 +95,7 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
 
   useEffect(() => {
     void api<ToolsStatus>("/api/vnc/tools").then(setTools);
+    void api<ToolsStatus>("/api/webrtc/tools").then(setWebrtcTools);
   }, []);
 
   useEffect(() => {
@@ -118,8 +131,11 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
   const disconnect = async () => {
     rfbRef.current?.disconnect();
     rfbRef.current = null;
+    webrtcRef.current?.close();
+    webrtcRef.current = null;
     if (selected && sessionId) {
-      await api(`/api/hosts/${selected.id}/vnc/stop`, { method: "POST", body: JSON.stringify({ sessionId }) }).catch(() => undefined);
+      const path = engine === "webrtc" ? "webrtc" : "vnc";
+      await api(`/api/hosts/${selected.id}/${path}/stop`, { method: "POST", body: JSON.stringify({ sessionId }) }).catch(() => undefined);
     }
     setSessionId(null);
     setConnecting(false);
@@ -153,45 +169,131 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
     rfbRef.current = rfb;
   };
 
-  const connect = async () => {
+  const failSession = (message: string) => {
+    setConnecting(false);
+    setStatus("Disconnected");
+    setSessionError(message);
+    setProgress((prev) => (prev ? { ...prev, error: message } : prev));
+    void reloadHosts().catch(() => undefined);
+  };
+
+  const connectWebrtc = async () => {
+    if (!selected || !canvasRef.current) return;
+    const started = await api<{ progress: VncProgress }>(`/api/hosts/${selected.id}/webrtc/start`, {
+      method: "POST",
+      body: JSON.stringify({ lowData: relayEnabled }),
+    });
+    setProgress(started.progress);
+    await new Promise<void>((resolve, reject) => {
+      const source = new EventSource(`/api/webrtc/progress/${started.progress.id}/stream`);
+      source.onmessage = (event) => {
+        const payload = JSON.parse(event.data) as { progress: VncProgress };
+        setProgress(payload.progress);
+        if (payload.progress.status === "failed") {
+          source.close();
+          reject(new Error(payload.progress.error || "WebRTC Remote Desktop failed"));
+        }
+        if (payload.progress.status === "succeeded" && payload.progress.sessionId) {
+          source.close();
+          setSessionId(payload.progress.sessionId);
+          if (payload.progress.monitors.length > 0) setMonitors(sortMonitorsByPhysical(payload.progress.monitors));
+          setPreview(false);
+          void attachWebrtcViewer({
+            sessionId: payload.progress.sessionId,
+            canvas: canvasRef.current!,
+            viewOnly,
+            onLive: () => {
+              setStatus("Live");
+              setConnecting(false);
+              setSessionError(null);
+            },
+            onDisconnect: () => {
+              setStatus("Disconnected");
+              setConnecting(false);
+            },
+            onMixer: (raw) => {
+              const payloadMixer = raw as {
+                sessions?: MixerState["sessions"];
+                mics?: MixerState["mics"];
+                captureMic?: boolean;
+                micVolume?: number;
+                micDevice?: string;
+              };
+              setMixer((prev) => ({
+                ...prev,
+                sessions: payloadMixer.sessions ?? prev.sessions,
+                mics: payloadMixer.mics ?? prev.mics,
+                captureMic: payloadMixer.captureMic ?? prev.captureMic,
+                micVolume: payloadMixer.micVolume ?? prev.micVolume,
+                micDevice: payloadMixer.micDevice ?? prev.micDevice,
+              }));
+            },
+            onError: (message) => failSession(message),
+          }).then((handle) => {
+            webrtcRef.current = handle;
+            resolve();
+          }, reject);
+        }
+      };
+      source.onerror = () => {
+        source.close();
+        reject(new Error("Lost WebRTC progress stream"));
+      };
+    });
+  };
+
+  const connectVnc = async () => {
     if (!selected || !screenRef.current) return;
+    const started = await api<{ progress: VncProgress }>(`/api/hosts/${selected.id}/vnc/start?progress=1`, {
+      method: "POST",
+      body: JSON.stringify({ progress: true }),
+    });
+    setProgress(started.progress);
+    await new Promise<void>((resolve, reject) => {
+      const source = new EventSource(`/api/vnc/progress/${started.progress.id}/stream`);
+      source.onmessage = (event) => {
+        const payload = JSON.parse(event.data) as { progress: VncProgress };
+        setProgress(payload.progress);
+        if (payload.progress.status === "failed") {
+          source.close();
+          reject(new Error(payload.progress.error || "Remote Desktop failed"));
+        }
+        if (payload.progress.status === "succeeded" && payload.progress.sessionId && payload.progress.password) {
+          source.close();
+          attachViewer({
+            sessionId: payload.progress.sessionId,
+            password: payload.progress.password,
+            monitors: payload.progress.monitors,
+          });
+          resolve();
+        }
+      };
+      source.onerror = () => {
+        source.close();
+        reject(new Error("Lost VNC progress stream"));
+      };
+    });
+  };
+
+  const connect = async (forced?: Engine) => {
+    if (!selected) return;
+    const nextEngine = forced ?? engine;
+    if (forced) setEngine(forced);
     await disconnect();
     setConnecting(true);
     setStatus("Connecting");
+    setSessionError(null);
     try {
-      const started = await api<{ progress: VncProgress }>(`/api/hosts/${selected.id}/vnc/start?progress=1`, {
-        method: "POST",
-        body: JSON.stringify({ progress: true }),
-      });
-      setProgress(started.progress);
-      await new Promise<void>((resolve, reject) => {
-        const source = new EventSource(`/api/vnc/progress/${started.progress.id}/stream`);
-        source.onmessage = (event) => {
-          const payload = JSON.parse(event.data) as { progress: VncProgress };
-          setProgress(payload.progress);
-          if (payload.progress.status === "failed") {
-            source.close();
-            reject(new Error(payload.progress.error || "Remote Desktop failed"));
-          }
-          if (payload.progress.status === "succeeded" && payload.progress.sessionId && payload.progress.password) {
-            source.close();
-            attachViewer({
-              sessionId: payload.progress.sessionId,
-              password: payload.progress.password,
-              monitors: payload.progress.monitors,
-            });
-            resolve();
-          }
-        };
-        source.onerror = () => {
-          source.close();
-          reject(new Error("Lost VNC progress stream"));
-        };
-      });
+      if (nextEngine === "webrtc") {
+        if (webrtcTools && !webrtcTools.ready) {
+          throw new Error(webrtcTools.hint);
+        }
+        await connectWebrtc();
+      } else {
+        await connectVnc();
+      }
     } catch (err) {
-      setConnecting(false);
-      setStatus("Disconnected");
-      setProgress((prev) => (prev ? { ...prev, error: err instanceof Error ? err.message : String(err) } : prev));
+      failSession(err instanceof Error ? err.message : String(err));
     }
   };
 
@@ -232,6 +334,32 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
       setShotRunning(false);
       setShotStatus(err instanceof Error ? err.message : String(err));
     }
+  };
+
+  const applyMixer = (next: MixerState) => {
+    setMixer(next);
+    webrtcRef.current?.send({ type: "mixer-master", master: next.master, muted: next.muted });
+    webrtcRef.current?.send({
+      type: "mixer-mic",
+      captureMic: next.captureMic,
+      micVolume: next.micVolume,
+      micDevice: next.micDevice,
+    });
+    for (const session of next.sessions) {
+      webrtcRef.current?.send({ type: "mixer-app", pid: session.pid, volume: session.volume, muted: session.muted });
+    }
+  };
+
+  const clearWebrtcCache = async () => {
+    if (!selected) return;
+    const ok = await confirm({
+      title: "Clear WebRTC cache?",
+      message: "This deletes the dormant streamer binary in %TEMP%\\DarkHelpDesk-WebRTC on this PC. The next Connect will re-upload it.",
+      target: `${selected.name} (${selected.hostname})`,
+      confirmLabel: "Clear WebRTC Cache",
+    });
+    if (!ok) return;
+    await api(`/api/hosts/${selected.id}/webrtc/cache/clear`, { method: "POST" });
   };
 
   const clearVncCache = async () => {
@@ -334,10 +462,34 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold">Remote Desktop</h1>
-          <p className="text-sm text-[var(--muted)]">SSH-tunneled VNC to 127.0.0.1:5900 on the selected PC.</p>
+          <p className="text-sm text-[var(--muted)]">
+            WebRTC is the default engine for smooth video and audio. VNC stays available as a lightweight fallback.
+          </p>
         </div>
       </div>
-      {tools && !tools.ready ? <div className="panel p-3 text-sm text-[var(--warn)]">{tools.hint}</div> : null}
+      {engine === "vnc" && tools && !tools.ready ? <div className="panel p-3 text-sm text-[var(--warn)]">{tools.hint}</div> : null}
+      {engine === "webrtc" && webrtcTools && !webrtcTools.ready ? (
+        <div className="panel p-3 text-sm text-[var(--warn)]">{webrtcTools.hint}</div>
+      ) : null}
+      {sessionError ? (
+        <div className="rd-error flex flex-wrap items-center justify-between gap-2 text-sm">
+          <span>Remote Desktop error: {sessionError}. The PC stays online if SSH is still reachable.</span>
+          <div className="flex gap-2">
+            <button className="btn text-xs" onClick={() => void connect()}>
+              Retry
+            </button>
+            {engine === "webrtc" ? (
+              <button className="btn text-xs" onClick={() => void connect("vnc")}>
+                Fall back to VNC
+              </button>
+            ) : (
+              <button className="btn text-xs" onClick={() => void connect("webrtc")}>
+                Try WebRTC
+              </button>
+            )}
+          </div>
+        </div>
+      ) : null}
       <ProgressBanner
         active={connecting}
         label={progress?.label ?? "Starting Remote Desktop"}
@@ -346,6 +498,14 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
         detail="Checking VNC tools → Using cached VNC binaries or uploading → Starting temporary VNC service → Opening SSH tunnel → Connecting VNC viewer"
       />
       <div className="flex flex-wrap items-center gap-2">
+        <div className="engine-toggle" role="group" aria-label="Remote Desktop engine">
+          <button className={engine === "webrtc" ? "active" : ""} onClick={() => setEngine("webrtc")}>
+            WebRTC
+          </button>
+          <button className={engine === "vnc" ? "active" : ""} onClick={() => setEngine("vnc")}>
+            VNC
+          </button>
+        </div>
         <button className="btn btn-accent" onClick={() => void connect()} disabled={!selected || connecting}>
           Connect
         </button>
@@ -373,6 +533,12 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
         </button>
         <button className="btn" onClick={() => void grabScreenshot()} disabled={!selected || shotRunning}>
           Grab Screenshot
+        </button>
+        <button className="btn" onClick={() => setMixerOpen(true)}>
+          Audio Mixer
+        </button>
+        <button className="btn" onClick={() => void clearWebrtcCache()} disabled={!selected}>
+          Clear WebRTC Cache
         </button>
         <button className="btn" onClick={() => void clearVncCache()} disabled={!selected}>
           Clear VNC Cache
@@ -408,7 +574,7 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
           </select>
         </label>
         <span className={`status-pill ${live ? "status-pill-live" : showPreview ? "status-pill-preview" : `status-pill-${status.toLowerCase()}`}`}>
-          {live ? "Live VNC Connected" : showPreview ? "Preview · VNC Disconnected" : status === "Connecting" ? "● Connecting" : status === "Disconnected" ? "● Disconnected" : "Idle"}
+          {live ? `Live ${engine === "webrtc" ? "WebRTC" : "VNC"} Connected` : showPreview ? "Preview · Disconnected" : status === "Connecting" ? "● Connecting" : status === "Disconnected" ? "● Disconnected" : "Idle"}
         </span>
       </div>
       <div className="flex flex-wrap items-center gap-2">
@@ -479,7 +645,7 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
                     style={{ aspectRatio: `${item.width || 16} / ${item.height || 9}` }}
                   >
                     <div className="absolute left-2 top-2 z-10 rounded bg-black/60 px-2 py-0.5 text-[10px]">
-                      Preview · VNC Disconnected · {item.width}×{item.height}
+                      Preview · Disconnected · {item.width}×{item.height}
                       {item.primary ? " · Primary" : ""}
                     </div>
                     {file && selected ? (
@@ -494,7 +660,7 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
               })
             ) : (
               <div className="relative min-h-[240px] min-w-[280px] flex-1 overflow-hidden rounded border border-[#3d4b61] bg-[#10161f]">
-                <div className="absolute left-2 top-2 z-10 rounded bg-black/60 px-2 py-0.5 text-[10px]">Preview · VNC Disconnected</div>
+                <div className="absolute left-2 top-2 z-10 rounded bg-black/60 px-2 py-0.5 text-[10px]">Preview · Disconnected</div>
                 <div className="flex h-full items-center justify-center px-4 text-center text-sm text-[var(--muted)]">
                   {previewBusy ? "Loading monitor preview…" : "No cached screenshot yet. Press Preview."}
                 </div>
@@ -515,7 +681,7 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
                 }}
               >
                 <div className="absolute left-2 top-2 z-10 rounded bg-black/60 px-2 py-0.5 text-[10px]">
-                  Live VNC Connected · {item.width}×{item.height}
+                  Live {engine === "webrtc" ? "WebRTC" : "VNC"} Connected · {item.width}×{item.height}
                   {item.primary ? " · Primary" : ""}
                 </div>
                 <MonitorTile source={screenRef} monitor={item} virtual={virtual} />
@@ -524,7 +690,8 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
           </div>
         ) : null}
         <div className={`h-full w-full ${sideBySide || showPreview ? "pointer-events-none opacity-0" : ""} ${frozen ? "opacity-50" : ""}`} style={sideBySide ? undefined : cropStyle}>
-          <div ref={screenRef} className="h-full w-full" />
+          <div ref={screenRef} className={`h-full w-full ${engine === "webrtc" ? "hidden" : ""}`} />
+          <canvas ref={canvasRef} className={`h-full w-full object-contain ${engine === "webrtc" ? "" : "hidden"}`} />
         </div>
         {frozen ? (
           <div className="pointer-events-none absolute inset-0 z-20 flex items-start justify-center bg-black/35 pt-6">
@@ -571,6 +738,13 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
         </div>
       ) : null}
       {lightbox ? <Lightbox src={lightbox} onClose={() => setLightbox(null)} /> : null}
+      <AudioMixer
+        open={mixerOpen}
+        state={mixer}
+        onClose={() => setMixerOpen(false)}
+        onChange={applyMixer}
+        onRefresh={() => webrtcRef.current?.send({ type: "mixer-refresh" })}
+      />
     </div>
   );
 }

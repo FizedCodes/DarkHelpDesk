@@ -3,7 +3,7 @@ import type { Duplex } from "node:stream";
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
 import type { ClientChannel } from "ssh2";
 import type { AuthService } from "../auth.js";
-import { openForward } from "../ssh/client.js";
+import { openLoopbackForward } from "../ssh/client.js";
 import { VNC_PORT, type VncSessionManager } from "./vnc.js";
 
 export function createVncWss(): WebSocketServer {
@@ -46,7 +46,7 @@ async function handleVnc(
 
   let stream: ClientChannel;
   try {
-    stream = await openForward(session.conn, "127.0.0.1", VNC_PORT);
+    stream = await openLoopbackForward(session.conn, VNC_PORT);
   } catch (err) {
     socket.close(1011, truncateReason(err instanceof Error ? err.message : "Unable to open VNC tunnel"));
     await sessions.stop(session.id).catch(() => undefined);

@@ -1,0 +1,167 @@
+//go:build windows
+
+package capture
+
+import (
+	"fmt"
+	"syscall"
+	"unsafe"
+
+	"darkhelpdesk/streamer/internal/protocol"
+	"golang.org/x/sys/windows"
+)
+
+var (
+	user32               = windows.NewLazySystemDLL("user32.dll")
+	gdi32                = windows.NewLazySystemDLL("gdi32.dll")
+	procGetDC            = user32.NewProc("GetDC")
+	procReleaseDC        = user32.NewProc("ReleaseDC")
+	procGetSystemMetrics = user32.NewProc("GetSystemMetrics")
+	procEnumDisplayMons  = user32.NewProc("EnumDisplayMonitors")
+	procGetMonitorInfo   = user32.NewProc("GetMonitorInfoW")
+	procCreateCompatDC   = gdi32.NewProc("CreateCompatibleDC")
+	procCreateCompatBmp  = gdi32.NewProc("CreateCompatibleBitmap")
+	procSelectObject     = gdi32.NewProc("SelectObject")
+	procBitBlt           = gdi32.NewProc("BitBlt")
+	procGetDIBits        = gdi32.NewProc("GetDIBits")
+	procDeleteObject     = gdi32.NewProc("DeleteObject")
+	procDeleteDC         = gdi32.NewProc("DeleteDC")
+)
+
+const (
+	smXVirtualScreen  = 76
+	smYVirtualScreen  = 77
+	smCXVirtualScreen = 78
+	smCYVirtualScreen = 79
+	srccopy           = 0x00CC0020
+	dibRGBColors      = 0
+)
+
+type rect struct{ Left, Top, Right, Bottom int32 }
+
+type monitorInfo struct {
+	Size    uint32
+	Monitor rect
+	Work    rect
+	Flags   uint32
+	Device  [32]uint16
+}
+
+type gdiCapturer struct {
+	monitors []protocol.Monitor
+}
+
+func openGDI() (*gdiCapturer, error) {
+	c := &gdiCapturer{}
+	c.refreshMonitors()
+	if len(c.monitors) == 0 {
+		return nil, fmt.Errorf("no displays found")
+	}
+	return c, nil
+}
+
+func (c *gdiCapturer) refreshMonitors() {
+	var found []protocol.Monitor
+	cb := syscall.NewCallback(func(hmon, hdc, lprc, data uintptr) uintptr {
+		var info monitorInfo
+		info.Size = uint32(unsafe.Sizeof(info))
+		procGetMonitorInfo.Call(hmon, uintptr(unsafe.Pointer(&info)))
+		found = append(found, protocol.Monitor{
+			ID:      fmt.Sprintf("monitor-%d", len(found)+1),
+			Name:    windows.UTF16ToString(info.Device[:]),
+			X:       int(info.Monitor.Left),
+			Y:       int(info.Monitor.Top),
+			Width:   int(info.Monitor.Right - info.Monitor.Left),
+			Height:  int(info.Monitor.Bottom - info.Monitor.Top),
+			Primary: info.Flags&1 == 1,
+		})
+		return 1
+	})
+	procEnumDisplayMons.Call(0, 0, cb, 0)
+	c.monitors = found
+}
+
+func (c *gdiCapturer) Monitors() []protocol.Monitor {
+	c.refreshMonitors()
+	return append([]protocol.Monitor(nil), c.monitors...)
+}
+
+func (c *gdiCapturer) Capture(monitorID string) (Frame, error) {
+	c.refreshMonitors()
+	x, y, w, h := virtualBounds(c.monitors)
+	if monitorID != "" && monitorID != "all" {
+		for _, mon := range c.monitors {
+			if mon.ID == monitorID {
+				x, y, w, h = mon.X, mon.Y, mon.Width, mon.Height
+				break
+			}
+		}
+	}
+	if w <= 0 || h <= 0 {
+		return Frame{}, fmt.Errorf("invalid capture bounds")
+	}
+	hdc, _, _ := procGetDC.Call(0)
+	if hdc == 0 {
+		return Frame{}, fmt.Errorf("GetDC failed")
+	}
+	defer procReleaseDC.Call(0, hdc)
+	mem, _, _ := procCreateCompatDC.Call(hdc)
+	if mem == 0 {
+		return Frame{}, fmt.Errorf("CreateCompatibleDC failed")
+	}
+	defer procDeleteDC.Call(mem)
+	bmp, _, _ := procCreateCompatBmp.Call(hdc, uintptr(w), uintptr(h))
+	if bmp == 0 {
+		return Frame{}, fmt.Errorf("CreateCompatibleBitmap failed")
+	}
+	defer procDeleteObject.Call(bmp)
+	procSelectObject.Call(mem, bmp)
+	procBitBlt.Call(mem, 0, 0, uintptr(w), uintptr(h), hdc, uintptr(x), uintptr(y), srccopy)
+
+	bgra := make([]byte, w*h*4)
+	type bitmapInfoHeader struct {
+		Size          uint32
+		Width         int32
+		Height        int32
+		Planes        uint16
+		BitCount      uint16
+		Compression   uint32
+		SizeImage     uint32
+		XPelsPerMeter int32
+		YPelsPerMeter int32
+		ClrUsed       uint32
+		ClrImportant  uint32
+	}
+	hdr := bitmapInfoHeader{Size: 40, Width: int32(w), Height: -int32(h), Planes: 1, BitCount: 32}
+	procGetDIBits.Call(mem, bmp, 0, uintptr(h), uintptr(unsafe.Pointer(&bgra[0])), uintptr(unsafe.Pointer(&hdr)), dibRGBColors)
+	return Frame{Width: w, Height: h, BGRA: bgra, X: x, Y: y}, nil
+}
+
+func (c *gdiCapturer) Close() {}
+
+func virtualBounds(monitors []protocol.Monitor) (int, int, int, int) {
+	if len(monitors) == 0 {
+		vx, _, _ := procGetSystemMetrics.Call(smXVirtualScreen)
+		vy, _, _ := procGetSystemMetrics.Call(smYVirtualScreen)
+		vw, _, _ := procGetSystemMetrics.Call(smCXVirtualScreen)
+		vh, _, _ := procGetSystemMetrics.Call(smCYVirtualScreen)
+		return int(vx), int(vy), int(vw), int(vh)
+	}
+	minX, minY := monitors[0].X, monitors[0].Y
+	maxX, maxY := monitors[0].X+monitors[0].Width, monitors[0].Y+monitors[0].Height
+	for _, mon := range monitors[1:] {
+		if mon.X < minX {
+			minX = mon.X
+		}
+		if mon.Y < minY {
+			minY = mon.Y
+		}
+		if mon.X+mon.Width > maxX {
+			maxX = mon.X + mon.Width
+		}
+		if mon.Y+mon.Height > maxY {
+			maxY = mon.Y + mon.Height
+		}
+	}
+	return minX, minY, maxX - minX, maxY - minY
+}

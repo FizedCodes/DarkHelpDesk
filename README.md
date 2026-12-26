@@ -14,7 +14,7 @@ This is a local code-only application. Do not publish it to a public web host.
 - Live tail of `live-session.log` and a file browser for per-friend session archives
 - Optional dashboard PIN, localhost bind by default, and Windows helper scripts
 - Direct native Windows ZeroTier SSH to `10.241.x.x:22` by default, with optional custom SOCKS5
-- On-demand Remote Desktop over SSH-tunneled VNC/`noVNC`, with a temporary SYSTEM service and automatic cleanup
+- On-demand Remote Desktop with WebRTC (default, video + audio mixer) and SSH-tunneled VNC/`noVNC` fallback
 - SFTP file browser plus a one-level TreeSize Lite scanner and Quick Bloat Check
 - Processes tab: silent live process table (CPU, RAM, GPU, disk impact, executable path), Show in Files, and guarded Kill
 - One-click Network Check for SSH latency, throughput, Wi-Fi/adapter details, and Remote Desktop readiness
@@ -118,6 +118,16 @@ On each friend PC:
 Screenshots and visible actions create a one-shot interactive scheduled task so the work runs on the logged-on desktop. The SSH account needs permission to register and delete those tasks. Silent tasks (screenshots, monitor detection) start PowerShell through a windowless host (`wscript.exe` with window style 0, or `conhost.exe --headless` when Windows Script Host is disabled), so no console flashes. After screenshots, DarkHelpDesk stops and deletes the task and `C:\Windows\Temp\dt-cap`, retrying over a fresh SSH session if the first one dropped. A visible action opens a titled CMD/PowerShell window showing each step, closes it 10 seconds after finishing, then deletes the task and `C:\Windows\Temp\dt-act` (hard limit: 60 minutes). Everything else (diagnostics, TreeSize Lite, Network Check, Processes) runs directly in the SSH session, which has no desktop, so it cannot show windows, UAC prompts, or toasts.
 
 Windows OpenSSH runs every command through `cmd.exe /c`, which rejects command lines over 8,191 characters ("The command line is too long."). So DarkHelpDesk never puts a script on the command line. Each run starts the same short `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -OutputFormat Text -EncodedCommand …` loader (under 500 characters), streams the real script as base64 over the SSH channel's stdin, then sends EOF. The loader reads stdin and runs it as one script block. This works the same whether the PC's default OpenSSH shell is `cmd.exe` or PowerShell, keeps multi-line scripts and exit codes intact, and writes no script file to the PC. Any command line longer than 8,000 characters is refused before it is sent.
+
+## Portable WebRTC streamer for Remote Desktop
+
+WebRTC is the default Remote Desktop engine. Build the portable Windows streamer on Lab:
+
+```bash
+./scripts/build-webrtc-streamer.sh
+```
+
+That writes `tools/webrtc/dhd-webrtc.exe`. On Connect, DarkHelpDesk reuses `%TEMP%\DarkHelpDesk-WebRTC\` when the SHA-256 matches, otherwise it uploads the binary over SFTP, starts a hidden scheduled task bound to `127.0.0.1:5910`, and relays signaling plus media through the existing SSH session. The Audio Mixer controls master volume, per-app Windows sessions, and an optional **Capture Mic** toggle that stays off by default. If WebRTC tools are missing or the streamer cannot start, use **Fall back to VNC**.
 
 ## Portable VNC tools for Remote Desktop
 

@@ -28,6 +28,8 @@ import { SizeScanStore } from "./remote/scan.js";
 import { TunnelManager } from "./remote/tunnels.js";
 import { inspectVncTools, VncSessionManager } from "./remote/vnc.js";
 import { VncProgressStore } from "./remote/vnc-progress.js";
+import { inspectWebrtcTools, WebrtcSessionManager } from "./remote/webrtc.js";
+import { WebrtcProgressStore } from "./remote/webrtc-progress.js";
 import { fetchZeroTierMembers } from "./zerotier/discover.js";
 import { RemotePathError } from "./remote/winpath.js";
 import { SshGateway } from "./ssh/client.js";
@@ -66,11 +68,13 @@ export async function createContext(env: EnvConfig): Promise<AppContext> {
   await screenshots.ensure();
   const remote: RemoteServices = {
     vnc: new VncSessionManager(ssh, env.vncToolsDir),
+    webrtc: new WebrtcSessionManager(ssh, env.webrtcToolsDir),
     tunnels: new TunnelManager(ssh, env.bindHost, env.tunnelPortStart, env.tunnelPortEnd, env.tunnelIdleMs, (req) =>
       ctxAuthValid(auth, req),
     ),
     scans: new SizeScanStore(),
     vncProgress: new VncProgressStore(),
+    webrtcProgress: new WebrtcProgressStore(),
   };
   if (env.zerotierApiToken || env.zerotierNetworkId) {
     const current = dashboard.getZeroTier();
@@ -171,6 +175,7 @@ export function createApp(ctx: AppContext): express.Express {
   app.get("/api/settings", async (_req, res, next) => {
     try {
       const tools = await inspectVncTools(ctx.env.vncToolsDir);
+      const webrtcTools = await inspectWebrtcTools(ctx.env.webrtcToolsDir);
       res.json({
         bindHost: ctx.env.bindHost,
         port: ctx.env.port,
@@ -182,6 +187,8 @@ export function createApp(ctx: AppContext): express.Express {
         sshRoute: ctx.dashboard.getRoute(),
         vncToolsDir: ctx.env.vncToolsDir,
         vncToolsReady: tools.ready,
+        webrtcToolsDir: ctx.env.webrtcToolsDir,
+        webrtcToolsReady: webrtcTools.ready,
         tunnelPortStart: ctx.env.tunnelPortStart,
         tunnelPortEnd: ctx.env.tunnelPortEnd,
         socks5Enabled: ctx.dashboard.get().socks5Enabled,

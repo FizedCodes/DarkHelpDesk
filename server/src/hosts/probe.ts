@@ -107,8 +107,12 @@ function readSshBanner(socket: net.Socket, timeoutMs: number): Promise<string> {
   });
 }
 
+/** Consecutive failed probes required before a previously online host is marked offline. */
+export const PROBE_OFFLINE_STREAK = 3;
+
 export class ProbeService {
   private readonly statuses = new Map<string, HostStatus>();
+  private readonly failStreak = new Map<string, number>();
   private timer: NodeJS.Timeout | null = null;
   private running = false;
 
@@ -118,6 +122,27 @@ export class ProbeService {
     private readonly listHosts: () => Promise<FriendHost[]>,
     private readonly dashboard: DashboardStore,
   ) {}
+
+  /**
+   * Record a successful SSH session without waiting for the next banner probe.
+   * Remote Desktop failures must never call a setter that marks the host offline.
+   */
+  noteReachable(hostId: string, latencyMs: number | null = null): void {
+    const previous = this.getStatus(hostId);
+    const now = new Date().toISOString();
+    this.failStreak.set(hostId, 0);
+    this.statuses.set(hostId, {
+      hostId,
+      online: true,
+      lastSeen: now,
+      lastChecked: now,
+      latencyMs: latencyMs ?? previous.latencyMs,
+      error: null,
+      activeRoute: previous.activeRoute ?? "lab",
+      activeRouteLabel: previous.activeRouteLabel ?? "Direct",
+      routeMode: "lab",
+    });
+  }
 
   getStatus(hostId: string): HostStatus {
     return (
@@ -165,6 +190,7 @@ export class ProbeService {
     for (const attempt of plan.attempts) {
       const result = await sshBannerProbe(attempt.endpoint.host, attempt.endpoint.port, this.timeoutMs, attempt.socks5);
       if (result.online) {
+        this.failStreak.set(host.id, 0);
         const status: HostStatus = {
           hostId: host.id,
           online: true,
@@ -186,6 +212,20 @@ export class ProbeService {
       );
     }
 
+    const streak = (this.failStreak.get(host.id) ?? 0) + 1;
+    this.failStreak.set(host.id, streak);
+    // A Remote Desktop/VNC stall can make a 2 s banner probe miss while SSH is
+    // still usable. Keep a previously online host online until several probes fail.
+    if (previous.online && streak < PROBE_OFFLINE_STREAK) {
+      const status: HostStatus = {
+        ...previous,
+        lastChecked: now,
+        error: errors.join("; ") || previous.error,
+      };
+      this.statuses.set(host.id, status);
+      return status;
+    }
+
     const status: HostStatus = {
       hostId: host.id,
       online: false,
@@ -205,7 +245,10 @@ export class ProbeService {
     const hosts = await this.listHosts();
     const known = new Set(hosts.map((host) => host.id));
     for (const id of this.statuses.keys()) {
-      if (!known.has(id)) this.statuses.delete(id);
+      if (!known.has(id)) {
+        this.statuses.delete(id);
+        this.failStreak.delete(id);
+      }
     }
     return Promise.all(hosts.map((host) => this.probeHost(host)));
   }

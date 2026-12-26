@@ -259,6 +259,44 @@ select {
   border-color: #2d4d6d;
 }
 
+.mixer-drawer {
+  position: fixed;
+  z-index: 40;
+  right: 16px;
+  top: 88px;
+  width: min(380px, calc(100vw - 32px));
+  max-height: calc(100vh - 120px);
+  overflow: auto;
+  padding: 14px;
+}
+
+.engine-toggle {
+  display: inline-flex;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.engine-toggle button {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  padding: 0.4rem 0.7rem;
+}
+
+.engine-toggle button.active {
+  background: #163834;
+  color: #b8fff6;
+}
+
+.rd-error {
+  border: 1px solid #6d3038;
+  background: #3a1c22;
+  color: #ffc9cd;
+  border-radius: 12px;
+  padding: 0.75rem 0.9rem;
+}
+
 .desktop-preview {
   border-color: #2d4d6d;
 }

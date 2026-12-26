@@ -4,7 +4,7 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import type { Client } from "ssh2";
 import type { FriendHost } from "../types.js";
-import { execCommand, powershellCommand, SshGateway } from "../ssh/client.js";
+import { execCommand, isTransientSshError, powershellCommand, SshGateway } from "../ssh/client.js";
 import {
   interactiveMonitorScript,
   MONITOR_QUERY_SCRIPT,
@@ -20,9 +20,13 @@ const REMOTE_DIR_PS = `(Join-Path ([IO.Path]::GetTempPath()) '${REMOTE_DIR_NAME}
 const VNC_PORT = 5900;
 const SERVICE_PREFIX = "DHDVNC";
 const FIREWALL_PREFIX = "DarkHelpDesk-VNC";
-const START_TIMEOUT_MS = 60_000;
-const CLEANUP_TIMEOUT_MS = 45_000;
+const START_TIMEOUT_MS = 90_000;
+const CLEANUP_TIMEOUT_MS = 60_000;
+const SETUP_TIMEOUT_MS = 45_000;
+const CACHE_TIMEOUT_MS = 60_000;
+const MONITOR_TIMEOUT_MS = 45_000;
 const DEFAULT_ATTACH_TIMEOUT_MS = 90_000;
+const START_ATTEMPTS = 2;
 
 export interface VncToolsStatus {
   ready: boolean;
@@ -97,7 +101,7 @@ export async function listVncToolFiles(dir: string): Promise<string[]> {
 export async function queryRemoteMonitors(conn: Client): Promise<MonitorBounds[]> {
   const taskName = `DarkHelpDesk-Mon-${crypto.randomUUID().slice(0, 8)}`;
   try {
-    const interactive = await execCommand(conn, powershellCommand(interactiveMonitorScript(taskName)), { timeoutMs: 30_000 });
+    const interactive = await execCommand(conn, powershellCommand(interactiveMonitorScript(taskName)), { timeoutMs: MONITOR_TIMEOUT_MS });
     if (!interactive.code) {
       const parsed = parseMonitorBounds(interactive.stdout);
       if (parsed.length > 0) return parsed;
@@ -105,9 +109,9 @@ export async function queryRemoteMonitors(conn: Client): Promise<MonitorBounds[]
   } catch {
     // Fall back to the SSH session query.
   } finally {
-    await execCommand(conn, powershellCommand(monitorCleanupScript(taskName)), { timeoutMs: 20_000 }).catch(() => undefined);
+    await execCommand(conn, powershellCommand(monitorCleanupScript(taskName)), { timeoutMs: MONITOR_TIMEOUT_MS }).catch(() => undefined);
   }
-  const fallback = await execCommand(conn, powershellCommand(MONITOR_QUERY_SCRIPT), { timeoutMs: 20_000 });
+  const fallback = await execCommand(conn, powershellCommand(MONITOR_QUERY_SCRIPT), { timeoutMs: MONITOR_TIMEOUT_MS });
   return parseMonitorBounds(fallback.stdout);
 }
 
@@ -154,65 +158,75 @@ export class VncSessionManager {
     await this.stopHost(host.id);
 
     onStage?.("connect");
-    const resolved = await this.ssh.connect(host);
-    const password = randomVncPassword();
-    const serviceName = `${SERVICE_PREFIX}${crypto.randomUUID().slice(0, 8)}`;
-    try {
-      // Remove anything a crashed or disconnected earlier session left behind before reusing the folder.
-      onStage?.("cleanup");
-      await execCommand(resolved.conn, powershellCommand(vncCleanupScript(null)), { timeoutMs: CLEANUP_TIMEOUT_MS });
-      const remoteDir = await resolveRemoteVncDir(resolved.conn);
-      await execCommand(resolved.conn, powershellCommand(`New-Item -ItemType Directory -Force -Path ${REMOTE_DIR_PS} | Out-Null`), {
-        timeoutMs: 20_000,
-      });
-      onStage?.("upload");
-      const files = await listVncToolFiles(this.toolsDir);
-      const cached = await remoteCacheMatches(resolved.conn, files);
-      if (cached) {
-        onStage?.("upload", { label: "Using cached VNC binaries" });
-      } else {
-        onStage?.("upload");
-        await withSftp(resolved.conn, async (sftp) => {
-          for (const file of files) {
-            const data = await fs.readFile(file);
-            await sftpWriteFile(sftp, `${remoteDir}\\${path.basename(file)}`, data);
-          }
+    let lastError: unknown;
+    for (let attempt = 1; attempt <= START_ATTEMPTS; attempt += 1) {
+      // Dedicated non-pooled SSH: VNC upload + service start + later tunnel traffic
+      // must not share the short-lived pool connection used by Files/Processes.
+      const resolved = await this.ssh.connect(host);
+      const password = randomVncPassword();
+      const serviceName = `${SERVICE_PREFIX}${crypto.randomUUID().slice(0, 8)}`;
+      try {
+        onStage?.("cleanup");
+        await execCommand(resolved.conn, powershellCommand(vncCleanupScript(null)), { timeoutMs: CLEANUP_TIMEOUT_MS });
+        const remoteDir = await resolveRemoteVncDir(resolved.conn);
+        await execCommand(resolved.conn, powershellCommand(`New-Item -ItemType Directory -Force -Path ${REMOTE_DIR_PS} | Out-Null`), {
+          timeoutMs: SETUP_TIMEOUT_MS,
         });
+        onStage?.("upload");
+        const files = await listVncToolFiles(this.toolsDir);
+        const cached = await remoteCacheMatches(resolved.conn, files);
+        if (cached) {
+          onStage?.("upload", { label: "Using cached VNC binaries" });
+        } else {
+          onStage?.("upload");
+          await withSftp(resolved.conn, async (sftp) => {
+            for (const file of files) {
+              const data = await fs.readFile(file);
+              await sftpWriteFile(sftp, `${remoteDir}\\${path.basename(file)}`, data);
+            }
+          });
+        }
+        onStage?.("service");
+        const remoteExe = `${remoteDir}\\${path.basename(tools.binary)}`;
+        const start = await execCommand(resolved.conn, powershellCommand(startVncScript(tools.kind, remoteExe, serviceName, password)), {
+          timeoutMs: START_TIMEOUT_MS,
+        });
+        if ((start.code && start.code !== 0) || !start.stdout.includes("VNC_READY")) {
+          throw new Error(start.stderr.trim() || start.stdout.trim() || "Failed to start temporary VNC service");
+        }
+        onStage?.("monitors");
+        const session: LiveVncSession = {
+          id: crypto.randomUUID(),
+          hostId: host.id,
+          host,
+          password,
+          serviceName,
+          monitors: await queryRemoteMonitors(resolved.conn).catch(() => []),
+          conn: resolved.conn,
+          startedAt: new Date().toISOString(),
+          attached: false,
+        };
+        this.sessions.set(session.id, session);
+        resolved.conn.once("close", () => {
+          if (this.sessions.has(session.id)) void this.stop(session.id);
+        });
+        session.attachTimer = setTimeout(() => {
+          if (!session.attached) void this.stop(session.id);
+        }, this.attachTimeoutMs);
+        session.attachTimer.unref?.();
+        return session;
+      } catch (err) {
+        lastError = err;
+        await this.cleanup(host, resolved.conn, serviceName);
+        resolved.conn.end();
+        if (attempt < START_ATTEMPTS && isTransientSshError(err)) {
+          onStage?.("connect", { label: "Retrying VNC start after a dropped SSH command" });
+          continue;
+        }
+        throw err;
       }
-      onStage?.("service");
-      const remoteExe = `${remoteDir}\\${path.basename(tools.binary)}`;
-      const start = await execCommand(resolved.conn, powershellCommand(startVncScript(tools.kind, remoteExe, serviceName, password)), {
-        timeoutMs: START_TIMEOUT_MS,
-      });
-      if ((start.code && start.code !== 0) || !start.stdout.includes("VNC_READY")) {
-        throw new Error(start.stderr.trim() || start.stdout.trim() || "Failed to start temporary VNC service");
-      }
-      onStage?.("monitors");
-      const session: LiveVncSession = {
-        id: crypto.randomUUID(),
-        hostId: host.id,
-        host,
-        password,
-        serviceName,
-        monitors: await queryRemoteMonitors(resolved.conn),
-        conn: resolved.conn,
-        startedAt: new Date().toISOString(),
-        attached: false,
-      };
-      this.sessions.set(session.id, session);
-      resolved.conn.once("close", () => {
-        if (this.sessions.has(session.id)) void this.stop(session.id);
-      });
-      session.attachTimer = setTimeout(() => {
-        if (!session.attached) void this.stop(session.id);
-      }, this.attachTimeoutMs);
-      session.attachTimer.unref?.();
-      return session;
-    } catch (err) {
-      await this.cleanup(host, resolved.conn, serviceName);
-      resolved.conn.end();
-      throw err;
     }
+    throw lastError instanceof Error ? lastError : new Error("Failed to start temporary VNC service");
   }
 
   async stop(sessionId: string): Promise<void> {
@@ -410,18 +424,20 @@ if (-not $serviceStarted) {
   Register-ScheduledTask -TaskName $svc -Action $action -Principal $principal -Settings $settings -Force | Out-Null
   Start-ScheduledTask -TaskName $svc
 }
-$deadline = (Get-Date).AddSeconds(15)
+$deadline = (Get-Date).AddSeconds(30)
 $listening = $null
 $exposed = $null
 do {
   Start-Sleep -Milliseconds 400
-  $listeners = @(Get-NetTCPConnection -LocalPort ${VNC_PORT} -State Listen -ErrorAction SilentlyContinue)
-  $listening = $listeners | Where-Object { $_.LocalAddress -in @('127.0.0.1', '::1') }
-  $exposed = $listeners | Where-Object { $_.LocalAddress -notin @('127.0.0.1', '::1') }
-  if (-not $listeners) {
-    $netstat = netstat -an | Select-String ':${VNC_PORT}\\s+.*LISTENING'
-    $listening = $netstat | Where-Object { $_.Line -match '127\\.0\\.0\\.1:${VNC_PORT}|\\[::1\\]:${VNC_PORT}' }
-    $exposed = $netstat | Where-Object { $_.Line -notmatch '127\\.0\\.0\\.1:${VNC_PORT}|\\[::1\\]:${VNC_PORT}' }
+  # Prefer netstat: Get-NetTCPConnection can hang on some Windows builds and
+  # previously burned the 20 s SSH command timeout on same-LAN PCs.
+  $netstat = @(netstat -an | Select-String ':${VNC_PORT}\\s+.*LISTENING')
+  $listening = $netstat | Where-Object { $_.Line -match '127\\.0\\.0\\.1:${VNC_PORT}|\\[::1\\]:${VNC_PORT}|\\[::ffff:127\\.0\\.0\\.1\\]:${VNC_PORT}' }
+  $exposed = $netstat | Where-Object { $_.Line -notmatch '127\\.0\\.0\\.1:${VNC_PORT}|\\[::1\\]:${VNC_PORT}|\\[::ffff:127\\.0\\.0\\.1\\]:${VNC_PORT}' }
+  if (-not $listening -and -not $exposed) {
+    $listeners = @(Get-NetTCPConnection -LocalPort ${VNC_PORT} -State Listen -ErrorAction SilentlyContinue)
+    $listening = $listeners | Where-Object { $_.LocalAddress -in @('127.0.0.1', '::1', '::ffff:127.0.0.1') }
+    $exposed = $listeners | Where-Object { $_.LocalAddress -notin @('127.0.0.1', '::1', '::ffff:127.0.0.1') }
   }
 } while (-not $listening -and -not $exposed -and (Get-Date) -lt $deadline)
 if ($exposed) { throw 'Temporary VNC server bound a non-loopback address; refusing to expose it. Cleaning up.' }
@@ -494,7 +510,7 @@ if (Test-Path $remoteDir) { Write-Output 'VNC_CACHE_LEFTOVER' } else { Write-Out
 }
 
 export async function resolveRemoteVncDir(conn: Client): Promise<string> {
-  const result = await execCommand(conn, powershellCommand(`Write-Output ${REMOTE_DIR_PS}`), { timeoutMs: 15_000 });
+  const result = await execCommand(conn, powershellCommand(`Write-Output ${REMOTE_DIR_PS}`), { timeoutMs: SETUP_TIMEOUT_MS });
   const dir = result.stdout.trim().split(/\r?\n/).filter(Boolean).at(-1);
   if (!dir) throw new Error("Unable to resolve %TEMP%\\DarkHelpDesk-VNC on the selected PC");
   return dir.replace(/\//g, "\\");
@@ -537,7 +553,7 @@ Write-Output 'CACHE_HIT'
 async function remoteCacheMatches(conn: Client, files: string[]): Promise<boolean> {
   if (files.length === 0) return false;
   const manifest = await localVncManifest(files);
-  const result = await execCommand(conn, powershellCommand(vncCacheCheckScript(manifest)), { timeoutMs: 30_000 });
+  const result = await execCommand(conn, powershellCommand(vncCacheCheckScript(manifest)), { timeoutMs: CACHE_TIMEOUT_MS });
   return result.stdout.includes("CACHE_HIT") && !result.stdout.includes("CACHE_MISS");
 }
 

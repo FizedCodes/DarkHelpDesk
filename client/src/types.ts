@@ -141,6 +141,8 @@ export interface AppSettings {
   sshRoute: SshRouteMode;
   vncToolsDir: string;
   vncToolsReady: boolean;
+  webrtcToolsDir: string;
+  webrtcToolsReady: boolean;
   tunnelPortStart: number;
   tunnelPortEnd: number;
   socks5Enabled: boolean;

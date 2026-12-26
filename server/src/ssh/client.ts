@@ -439,10 +439,10 @@ export function openShell(
  * connection and the remote side can refuse it ("connect failed: No route to
  * host"); both become a rejected promise for this one tunnel only.
  */
-export function openForward(conn: Client, dstHost: string, dstPort: number): Promise<ClientChannel> {
+export function openForward(conn: Client, dstHost: string, dstPort: number, srcHost = "127.0.0.1"): Promise<ClientChannel> {
   return new Promise((resolve, reject) => {
     try {
-      conn.forwardOut("127.0.0.1", 0, dstHost, dstPort, (err, stream) => {
+      conn.forwardOut(srcHost, 0, dstHost, dstPort, (err, stream) => {
         if (err || !stream) {
           reject(new SshError(err?.message ?? `Unable to open tunnel to ${dstHost}:${dstPort}`));
           return;
@@ -454,6 +454,30 @@ export function openForward(conn: Client, dstHost: string, dstPort: number): Pro
       reject(new SshError(err instanceof Error ? err.message : String(err)));
     }
   });
+}
+
+/**
+ * Windows VNC/WebRTC listeners are loopback-only, but some builds bind IPv4
+ * `127.0.0.1` while others bind IPv6 `::1`. Try both so a same-LAN PC that
+ * prefers IPv6 localhost still tunnels cleanly.
+ */
+export async function openLoopbackForward(conn: Client, dstPort: number): Promise<ClientChannel> {
+  const errors: string[] = [];
+  for (const host of ["127.0.0.1", "::1"] as const) {
+    try {
+      return await openForward(conn, host, dstPort, host === "::1" ? "::1" : "127.0.0.1");
+    } catch (err) {
+      errors.push(`${host}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  throw new SshError(`Unable to open loopback tunnel to port ${dstPort} (${errors.join("; ")})`);
+}
+
+export function isTransientSshError(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : String(err);
+  return /timed out|ECONNRESET|ECONNREFUSED|EPIPE|connection closed|Not connected|socket hang up|read ECONNRESET/i.test(
+    message,
+  );
 }
 
 export function openSftp(conn: Client): Promise<SFTPWrapper> {
