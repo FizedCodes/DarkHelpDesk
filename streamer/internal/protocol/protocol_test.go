@@ -26,6 +26,24 @@ func TestPacketRoundTrip(t *testing.T) {
 	}
 }
 
+func TestMixerErrorRoundTrip(t *testing.T) {
+	var buf bytes.Buffer
+	if err := WriteJSON(&buf, Message{Type: "mixer-error", Error: "output busy"}); err != nil {
+		t.Fatal(err)
+	}
+	_, payload, err := ReadPacket(&buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg, err := DecodeJSON(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msg.Type != "mixer-error" || msg.Error != "output busy" {
+		t.Fatalf("unexpected mixer error: %+v", msg)
+	}
+}
+
 func TestMicCaptureDefaultsOff(t *testing.T) {
 	if DefaultMicEnabled() {
 		t.Fatal("mic capture must default off")

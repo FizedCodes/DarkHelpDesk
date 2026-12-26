@@ -3,6 +3,7 @@ export interface MixerSession {
   name: string;
   volume: number;
   muted: boolean;
+  output?: string;
 }
 
 export interface MixerMic {
@@ -20,6 +21,7 @@ export interface MixerState {
   sessions: MixerSession[];
   mics: MixerMic[];
   outputs: MixerMic[];
+  error?: string;
 }
 
 export const DEFAULT_MIXER: MixerState = {
@@ -95,6 +97,7 @@ export function AudioMixer({
           ))}
         </select>
       </label>
+      {state.error ? <div className="mb-3 rounded-lg border border-[var(--warn)] p-2 text-sm text-[var(--warn)]">{state.error}</div> : null}
       <div className="mb-3 text-xs uppercase tracking-[0.16em] text-[var(--muted)]">Per-app sessions</div>
       {state.sessions.length === 0 ? (
         <p className="mb-4 text-sm text-[var(--muted)]">No active audio sessions yet. Connect WebRTC and press Refresh.</p>
@@ -104,7 +107,10 @@ export function AudioMixer({
             <div key={session.pid} className="rounded-lg border border-[var(--line)] p-2">
               <div className="mb-1 flex items-center justify-between gap-2 text-sm">
                 <span>
-                  {session.name} <span className="text-[var(--muted)]">PID {session.pid}</span>
+                  <span>
+                    {session.name} <span className="text-[var(--muted)]">PID {session.pid}</span>
+                  </span>
+                  {session.output ? <div className="text-[10px] text-[var(--muted)]">{session.output}</div> : null}
                 </span>
                 <label className="flex items-center gap-1 text-xs text-[var(--muted)]">
                   <input

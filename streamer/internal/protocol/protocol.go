@@ -60,6 +60,7 @@ type AudioSession struct {
 	Name   string `json:"name"`
 	Volume int    `json:"volume"`
 	Muted  bool   `json:"muted"`
+	Output string `json:"output,omitempty"`
 }
 
 type MicDevice struct {

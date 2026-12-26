@@ -86,7 +86,10 @@ func (s *Server) ListenAndServe() error {
 		if err != nil {
 			return err
 		}
-		go s.handle(conn)
+		go func() {
+			defer diag.Recover("handle")
+			s.handle(conn)
+		}()
 	}
 }
 
@@ -100,11 +103,26 @@ func (s *Server) handle(conn net.Conn) {
 	s.refreshMixer()
 	done := make(chan struct{})
 	writer := newPacketWriter(conn)
-	go writer.run(done)
-	go s.pumpMedia(writer, done)
-	go s.pumpAudio(writer, done)
-	go s.pumpMixer(writer, done)
-	go s.pumpHeartbeat(writer, done)
+	go func() {
+		defer diag.Recover("writer")
+		writer.run(done)
+	}()
+	go func() {
+		defer diag.Recover("pumpMedia")
+		s.pumpMedia(writer, done)
+	}()
+	go func() {
+		defer diag.Recover("pumpAudio")
+		s.pumpAudio(writer, done)
+	}()
+	go func() {
+		defer diag.Recover("pumpMixer")
+		s.pumpMixer(writer, done)
+	}()
+	go func() {
+		defer diag.Recover("pumpHeartbeat")
+		s.pumpHeartbeat(writer, done)
+	}()
 	defer close(done)
 
 	pc, err := webrtc.NewPeerConnection(webrtc.Configuration{})
@@ -200,27 +218,29 @@ func (s *Server) handleMessage(writer *packetWriter, pc *webrtc.PeerConnection, 
 		if msg.Muted != nil {
 			muted = *msg.Muted
 		}
-		_ = s.audio.SetApp(msg.PID, msg.Volume, muted)
+		if err := s.audio.SetApp(msg.PID, msg.Volume, muted); err != nil {
+			s.reportMixerError(writer, "app volume", err)
+			return
+		}
+		s.mixer.ClearError()
 		s.mixer.SetApp(msg.PID, msg.Volume, muted)
 	case "mixer-output":
 		if err := s.audio.SetOutput(msg.OutputDevice); err != nil {
-			diag.Errorf("output switch failed device=%s: %v", msg.OutputDevice, err)
-			writer.sendJSON(protocol.Message{Type: "error", Error: err.Error()})
-			s.writeMixer(writer)
+			s.reportMixerError(writer, "output switch device="+msg.OutputDevice, err)
 			return
 		}
 		diag.Printf("output switched device=%s", msg.OutputDevice)
+		s.mixer.ClearError()
 		s.mixer.SetOutput(msg.OutputDevice)
 		s.refreshMixer()
 		s.writeMixer(writer)
 	case "mixer-mic":
 		if err := s.audio.SetMicDevice(msg.MicDevice); err != nil {
-			diag.Errorf("mic switch failed device=%s: %v", msg.MicDevice, err)
-			writer.sendJSON(protocol.Message{Type: "error", Error: err.Error()})
-			s.writeMixer(writer)
+			s.reportMixerError(writer, "mic switch device="+msg.MicDevice, err)
 			return
 		}
 		diag.Printf("mic capture=%v device=%s", msg.CaptureMic, msg.MicDevice)
+		s.mixer.ClearError()
 		s.mixer.SetMic(msg.CaptureMic, msg.MicVolume, msg.MicDevice)
 	case "mixer-refresh":
 		s.refreshMixer()
@@ -248,6 +268,7 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 
 	wg.Add(1)
 	go func() {
+		defer diag.Recover("capture")
 		defer wg.Done()
 		defer close(latestCap)
 		next := time.Now()
@@ -294,6 +315,7 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 	for i := 0; i < workers; i++ {
 		encodeWG.Add(1)
 		go func() {
+			defer diag.Recover("encode")
 			defer encodeWG.Done()
 			for item := range latestCap {
 				width, height, bgra := encode.ScaleForViewport(item.frame.Width, item.frame.Height, item.frame.BGRA, item.monitor)
@@ -330,6 +352,7 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 	}
 	wg.Add(1)
 	go func() {
+		defer diag.Recover("encode-wait")
 		defer wg.Done()
 		encodeWG.Wait()
 		close(latestEnc)
@@ -337,6 +360,7 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 
 	wg.Add(1)
 	go func() {
+		defer diag.Recover("send-video")
 		defer wg.Done()
 		for item := range latestEnc {
 			writer.sendVideo(item.kind, item.data)
@@ -422,7 +446,7 @@ func (s *Server) writeMixer(writer *packetWriter) {
 	snap := s.mixer.Snapshot()
 	sessions := make([]protocol.AudioSession, 0, len(snap.Sessions))
 	for _, item := range snap.Sessions {
-		sessions = append(sessions, protocol.AudioSession{PID: item.PID, Name: item.Name, Volume: item.Volume, Muted: item.Muted})
+		sessions = append(sessions, protocol.AudioSession{PID: item.PID, Name: item.Name, Volume: item.Volume, Muted: item.Muted, Output: item.Output})
 	}
 	mics := make([]protocol.MicDevice, 0, len(snap.Mics))
 	for _, item := range snap.Mics {
@@ -441,7 +465,15 @@ func (s *Server) writeMixer(writer *packetWriter) {
 		MicVolume:    snap.MicVolume,
 		MicDevice:    snap.MicDevice,
 		OutputDevice: snap.OutputDevice,
+		Error:        snap.Error,
 	})
+}
+
+func (s *Server) reportMixerError(writer *packetWriter, op string, err error) {
+	diag.Errorf("%s failed: %v", op, err)
+	s.mixer.SetError(err.Error())
+	writer.sendJSON(protocol.Message{Type: "mixer-error", Error: err.Error()})
+	s.writeMixer(writer)
 }
 
 func (s *Server) Codec() string {

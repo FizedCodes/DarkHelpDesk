@@ -11,7 +11,7 @@ import { useRelay } from "../components/RelayContext";
 import { attachWebrtcViewer, type WebrtcViewerHandle } from "../webrtcSession";
 import { remoteDesktopProgressDetail } from "../webrtcTransport";
 import { desktopAudioState, unlockDesktopAudio } from "../desktopAudio";
-import { VIEWER_CANVAS_CLASS, canRefreshDisplays, formatLiveStats, holdMixerControls, mixerControlHeld, monitorPickerVisible, sideBySideTileSource, webrtcViewerUsesCrop } from "../desktopUi";
+import { VIEWER_CANVAS_CLASS, canRefreshDisplays, formatLiveStats, holdMixerControls, mixerControlHeld, mixerDeltaMessages, monitorPickerVisible, sideBySideTileSource, webrtcViewerUsesCrop } from "../desktopUi";
 import { withHostParam } from "../hostQuery";
 import {
   formatHotkey,
@@ -267,7 +267,8 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
                 },
                 onTransport: (mode) => setTransport(mode),
                 onStats: (stats) => setLiveStats(stats),
-                onMixer: () => undefined,
+                onMixer: applyMixerPayload,
+                onMixerError: (message) => setMixer((prev) => ({ ...prev, error: message })),
                 onError: (message) => failSession(message),
                 quality,
                 monitor,
@@ -286,33 +287,8 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
             monitor,
             master: mixer.master,
             muted: mixer.muted,
-            onMixer: (raw) => {
-              const payloadMixer = raw as {
-                sessions?: MixerState["sessions"];
-                mics?: MixerState["mics"];
-                outputs?: MixerState["outputs"];
-                captureMic?: boolean;
-                micVolume?: number;
-                micDevice?: string;
-                outputDevice?: string;
-              };
-              setMixer((prev) => {
-                const holds = mixerHolds.current;
-                const now = Date.now();
-                return {
-                  ...prev,
-                  sessions: mixerControlHeld(holds, "sessions", now) ? prev.sessions : (payloadMixer.sessions ?? prev.sessions),
-                  mics: payloadMixer.mics ?? prev.mics,
-                  outputs: payloadMixer.outputs ?? prev.outputs,
-                  captureMic: mixerControlHeld(holds, "captureMic", now) ? prev.captureMic : (payloadMixer.captureMic ?? prev.captureMic),
-                  micVolume: mixerControlHeld(holds, "micVolume", now) ? prev.micVolume : (payloadMixer.micVolume ?? prev.micVolume),
-                  micDevice: mixerControlHeld(holds, "micDevice", now) ? prev.micDevice : (payloadMixer.micDevice ?? prev.micDevice),
-                  outputDevice: mixerControlHeld(holds, "outputDevice", now) ? prev.outputDevice : (payloadMixer.outputDevice ?? prev.outputDevice),
-                  master: mixerControlHeld(holds, "master", now) ? prev.master : prev.master,
-                  muted: mixerControlHeld(holds, "muted", now) ? prev.muted : prev.muted,
-                };
-              });
-            },
+            onMixer: applyMixerPayload,
+            onMixerError: (message) => setMixer((prev) => ({ ...prev, error: message })),
             onError: (message) => {
               viewerFailed = true;
               webrtcRef.current?.close();
@@ -435,6 +411,36 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
     }
   };
 
+  const applyMixerPayload = (raw: unknown) => {
+    const payloadMixer = raw as {
+      sessions?: MixerState["sessions"];
+      mics?: MixerState["mics"];
+      outputs?: MixerState["outputs"];
+      captureMic?: boolean;
+      micVolume?: number;
+      micDevice?: string;
+      outputDevice?: string;
+      error?: string;
+    };
+    setMixer((prev) => {
+      const holds = mixerHolds.current;
+      const now = Date.now();
+      return {
+        ...prev,
+        sessions: mixerControlHeld(holds, "sessions", now) ? prev.sessions : (payloadMixer.sessions ?? prev.sessions),
+        mics: payloadMixer.mics ?? prev.mics,
+        outputs: payloadMixer.outputs ?? prev.outputs,
+        captureMic: mixerControlHeld(holds, "captureMic", now) ? prev.captureMic : (payloadMixer.captureMic ?? prev.captureMic),
+        micVolume: mixerControlHeld(holds, "micVolume", now) ? prev.micVolume : (payloadMixer.micVolume ?? prev.micVolume),
+        micDevice: mixerControlHeld(holds, "micDevice", now) ? prev.micDevice : (payloadMixer.micDevice ?? prev.micDevice),
+        outputDevice: mixerControlHeld(holds, "outputDevice", now) ? prev.outputDevice : (payloadMixer.outputDevice ?? prev.outputDevice),
+        master: mixerControlHeld(holds, "master", now) ? prev.master : prev.master,
+        muted: mixerControlHeld(holds, "muted", now) ? prev.muted : prev.muted,
+        error: payloadMixer.error,
+      };
+    });
+  };
+
   const applyMixer = (next: MixerState) => {
     const keys: string[] = [];
     if (next.master !== mixer.master) keys.push("master");
@@ -445,18 +451,12 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
     if (next.outputDevice !== mixer.outputDevice) keys.push("outputDevice");
     if (JSON.stringify(next.sessions) !== JSON.stringify(mixer.sessions)) keys.push("sessions");
     mixerHolds.current = holdMixerControls(mixerHolds.current, keys);
-    setMixer(next);
-    webrtcRef.current?.send({ type: "mixer-master", master: next.master, muted: next.muted });
-    webrtcRef.current?.setMaster(next.master, next.muted);
-    webrtcRef.current?.send({
-      type: "mixer-mic",
-      captureMic: next.captureMic,
-      micVolume: next.micVolume,
-      micDevice: next.micDevice,
-    });
-    webrtcRef.current?.send({ type: "mixer-output", outputDevice: next.outputDevice });
-    for (const session of next.sessions) {
-      webrtcRef.current?.send({ type: "mixer-app", pid: session.pid, volume: session.volume, muted: session.muted });
+    setMixer({ ...next, error: undefined });
+    for (const message of mixerDeltaMessages(mixer, next)) {
+      webrtcRef.current?.send(message);
+      if (message.type === "mixer-master") {
+        webrtcRef.current?.setMaster(next.master, next.muted);
+      }
     }
   };
 

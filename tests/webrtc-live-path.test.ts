@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_MIXER } from "../client/src/components/AudioMixer.js";
-import { VIEWER_CANVAS_CLASS, holdMixerControls, mixerControlHeld, sideBySideTileSource, webrtcViewerUsesCrop } from "../client/src/desktopUi.js";
+import { VIEWER_CANVAS_CLASS, classifyWebrtcJson, holdMixerControls, mixerControlHeld, mixerDeltaMessages, mixerWarningText, sideBySideTileSource, webrtcViewerUsesCrop } from "../client/src/desktopUi.js";
 import { advancePlayTime, masterGain, parsePcm16Frame, schedulePlayTime, streamStalled } from "../client/src/webrtcAudio.js";
 import { ChunkAssembler, MediaKind, chunkMessage } from "../client/src/webrtcTransport.js";
 import {
@@ -137,10 +137,39 @@ describe("live H.264, 48 kHz audio, outputs, and canvas alignment", () => {
     expect(mixerUi).toContain("Desktop Audio Volume");
     expect(mixerUi).toContain("All System Audio (Auto)");
     expect(mixerUi).toContain("Auto (Windows Default Mic)");
+    expect(mixerUi).toContain("session.output");
+    expect(mixerUi).not.toContain("friend PC");
     expect(page).toContain("Stalled · Reconnecting...");
     const holds = holdMixerControls({}, ["captureMic"], 1_000, 1500);
     expect(mixerControlHeld(holds, "captureMic", 2_000)).toBe(true);
     expect(mixerControlHeld(holds, "captureMic", 2_600)).toBe(false);
+  });
+
+  it("sends only changed mixer controls and treats mixer errors as warnings", async () => {
+    const prev = {
+      ...DEFAULT_MIXER,
+      sessions: [{ pid: 44, name: "Discord", volume: 80, muted: false }],
+    };
+    const micOnly = mixerDeltaMessages(prev, { ...prev, captureMic: true, micDevice: "headset" });
+    expect(micOnly.map((item) => item.type)).toEqual(["mixer-mic"]);
+    expect(micOnly.some((item) => item.type === "mixer-output")).toBe(false);
+
+    const outputOnly = mixerDeltaMessages(prev, { ...prev, outputDevice: "sonar-media" });
+    expect(outputOnly.map((item) => item.type)).toEqual(["mixer-output"]);
+
+    expect(classifyWebrtcJson({ type: "mixer-error", error: "output busy" })).toBe("mixer-warning");
+    expect(classifyWebrtcJson({ type: "mixer", error: "mic busy" })).toBe("mixer-warning");
+    expect(classifyWebrtcJson({ type: "error", error: "peer connection unavailable" })).toBe("fatal-error");
+    expect(mixerWarningText({ type: "mixer-error", error: "output busy" })).toBe("output busy");
+
+    const session = await readFile(path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "client/src/webrtcSession.ts"), "utf8");
+    expect(session).toContain("handleJson(msg)");
+    expect(session).toContain("onMixerError");
+    expect(session).toContain('kind === "mixer-warning"');
+    const page = await readFile(path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "client/src/pages/DesktopPage.tsx"), "utf8");
+    expect(page).toContain("mixerDeltaMessages(mixer, next)");
+    expect(page).toContain("onMixerError:");
+    expect(page).not.toContain('send({ type: "mixer-output", outputDevice: next.outputDevice })');
   });
 
   it("aligns single-monitor WebRTC frames at the top without VNC crop padding", () => {

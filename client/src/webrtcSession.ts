@@ -7,6 +7,7 @@ import {
   viewerConnectTimedOut,
 } from "./webrtcTransport";
 import { desktopAudioContext, unlockDesktopAudio } from "./desktopAudio";
+import { classifyWebrtcJson, mixerWarningText } from "./desktopUi";
 import { advancePlayTime, parsePcm16Frame, schedulePlayTime, streamStalled } from "./webrtcAudio";
 import {
   annexBToAvcc,
@@ -30,6 +31,7 @@ export async function attachWebrtcViewer(options: {
   onLive: () => void;
   onDisconnect: () => void;
   onMixer: (payload: unknown) => void;
+  onMixerError?: (message: string) => void;
   onError: (message: string) => void;
   onTransport?: (mode: "webrtc" | "ws") => void;
   onStats?: (stats: { fps: number; mbps: number; codec: string }) => void;
@@ -65,6 +67,19 @@ export async function attachWebrtcViewer(options: {
   let lastBeat = Date.now();
   const noteBeat = () => {
     lastBeat = Date.now();
+  };
+
+  const handleJson = (payload: { type?: string; codec?: string; reason?: string; error?: string }) => {
+    const kind = classifyWebrtcJson(payload);
+    if (kind === "mixer" || kind === "mixer-warning") {
+      options.onMixer(payload);
+      const warning = mixerWarningText(payload);
+      if (warning) options.onMixerError?.(warning);
+      return;
+    }
+    if (kind === "heartbeat" || kind === "codec") noteBeat();
+    if (kind === "codec" && payload.codec) options.onCodec?.(payload.codec, payload.reason);
+    if (kind === "fatal-error" && payload.error) options.onError(payload.error);
   };
 
   const markLive = (mode: "webrtc" | "ws") => {
@@ -218,10 +233,7 @@ export async function attachWebrtcViewer(options: {
     if (!frame) return;
     if (frame.kind === MediaKind.json) {
       try {
-        const payload = JSON.parse(new TextDecoder().decode(frame.payload)) as { type?: string; codec?: string; reason?: string };
-        if (payload.type === "mixer") options.onMixer(payload);
-        if (payload.type === "pong" || payload.type === "codec") noteBeat();
-        if (payload.type === "codec" && payload.codec) options.onCodec?.(payload.codec, payload.reason);
+        handleJson(JSON.parse(new TextDecoder().decode(frame.payload)) as { type?: string; codec?: string; reason?: string; error?: string });
       } catch {
         // Ignore malformed mixer payloads.
       }
@@ -254,10 +266,7 @@ export async function attachWebrtcViewer(options: {
   channel.onmessage = (msg) => {
     if (typeof msg.data === "string") {
       try {
-        const payload = JSON.parse(msg.data) as { type?: string; codec?: string; reason?: string };
-        if (payload.type === "mixer") options.onMixer(payload);
-        if (payload.type === "pong" || payload.type === "codec") noteBeat();
-        if (payload.type === "codec" && payload.codec) options.onCodec?.(payload.codec, payload.reason);
+        handleJson(JSON.parse(msg.data) as { type?: string; codec?: string; reason?: string; error?: string });
       } catch {
         // ignore
       }
@@ -323,13 +332,7 @@ export async function attachWebrtcViewer(options: {
       options.onTransport?.("ws");
       return;
     }
-    if (msg.type === "mixer") {
-      options.onMixer(msg);
-      return;
-    }
-    if (msg.type === "pong" || msg.type === "codec") noteBeat();
-    if (msg.type === "codec" && msg.codec) options.onCodec?.(msg.codec, msg.reason);
-    if (msg.type === "error" && msg.error) options.onError(msg.error);
+    handleJson(msg);
   };
   socket.onerror = () => {
     if (!live) options.onError("WebRTC signaling failed");

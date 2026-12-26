@@ -18,6 +18,7 @@ func main() {
 
 	diag.Init()
 	defer diag.Close()
+	defer diag.Recover("main")
 	srv, err := session.New(session.Options{
 		Listen:  *listen,
 		Monitor: *monitor,

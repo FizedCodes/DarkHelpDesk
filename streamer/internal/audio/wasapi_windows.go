@@ -4,6 +4,7 @@ package audio
 
 import (
 	"fmt"
+	"os"
 	"sync"
 	"syscall"
 	"unsafe"
@@ -216,7 +217,7 @@ func (c *wasapiCapturer) openLoopClient(deviceID string) (*loopClient, error) {
 		return nil, err
 	}
 	out.format = formatFromWave(format)
-	ole.CoTaskMemFree(uintptr(unsafe.Pointer(format)))
+	defer ole.CoTaskMemFree(uintptr(unsafe.Pointer(format)))
 	if err := out.client.Initialize(wca.AUDCLNT_SHAREMODE_SHARED, wca.AUDCLNT_STREAMFLAGS_LOOPBACK, 10_000_000, 0, format, nil); err != nil {
 		out.client.Release()
 		return nil, err
@@ -315,7 +316,7 @@ func (c *wasapiCapturer) openMic(deviceID string) error {
 		return err
 	}
 	parsed := formatFromWave(format)
-	ole.CoTaskMemFree(uintptr(unsafe.Pointer(format)))
+	defer ole.CoTaskMemFree(uintptr(unsafe.Pointer(format)))
 	if err := client.Initialize(wca.AUDCLNT_SHAREMODE_SHARED, 0, 10_000_000, 0, format, nil); err != nil {
 		client.Release()
 		return err
@@ -435,11 +436,24 @@ func (c *wasapiCapturer) Outputs() []mixer.Mic {
 	return c.listOutputs()
 }
 
+func (c *wasapiCapturer) outputActive(deviceID string) bool {
+	if c.outputID != deviceID {
+		return false
+	}
+	if deviceID == "auto" {
+		return c.loopback != nil || len(c.autoMix) > 0
+	}
+	return c.loopback != nil
+}
+
 func (c *wasapiCapturer) SetOutput(deviceID string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if deviceID == "" {
 		deviceID = "auto"
+	}
+	if c.outputActive(deviceID) {
+		return nil
 	}
 	if deviceID == "auto" {
 		if err := c.openAutoLoopback(); err != nil {
@@ -497,15 +511,17 @@ func (c *wasapiCapturer) listSessions() ([]mixer.Session, error) {
 	outputs := c.listOutputs()
 	var all []mixer.Session
 	for _, output := range outputs {
-		sessions, err := c.sessionsOn(output.ID, output.Name, len(outputs) > 1)
-		if err == nil {
-			all = append(all, sessions...)
+		sessions, err := c.sessionsOn(output.ID, output.Name)
+		if err != nil {
+			diag.Printf("session enum failed endpoint=%s: %v", output.Name, err)
+			continue
 		}
+		all = append(all, sessions...)
 	}
 	return mixer.DedupSessions(all), nil
 }
 
-func (c *wasapiCapturer) sessionsOn(deviceID, outputName string, label bool) ([]mixer.Session, error) {
+func (c *wasapiCapturer) sessionsOn(deviceID, outputName string) ([]mixer.Session, error) {
 	device, err := c.findRenderDevice(deviceID)
 	if err != nil {
 		return nil, err
@@ -525,6 +541,7 @@ func (c *wasapiCapturer) sessionsOn(deviceID, outputName string, label bool) ([]
 	if err := enum.GetCount(&count); err != nil {
 		return nil, err
 	}
+	selfPID := os.Getpid()
 	out := make([]mixer.Session, 0, count)
 	for i := 0; i < count; i++ {
 		var ctl *wca.IAudioSessionControl
@@ -537,11 +554,19 @@ func (c *wasapiCapturer) sessionsOn(deviceID, outputName string, label bool) ([]
 			continue
 		}
 		ctl2 := (*wca.IAudioSessionControl2)(unsafe.Pointer(raw))
+		systemSounds := ctl2.IsSystemSoundsSession() == nil
 		var pid uint32
 		_ = ctl2.GetProcessId(&pid)
-		var name string
-		_ = ctl.GetDisplayName(&name)
-		name = mixer.FriendlyProcessName(processImageName(pid), name, int(pid))
+		image := processImageName(pid)
+		if image == "" {
+			var instance string
+			if err := ctl2.GetSessionInstanceIdentifier(&instance); err == nil {
+				image = mixer.ProcessImageFromSessionInstance(instance)
+			}
+		}
+		var display string
+		_ = ctl.GetDisplayName(&display)
+		name := mixer.FriendlyProcessName(image, display, int(pid))
 		volume := 100
 		muted := false
 		if volRaw, err := queryIface(&ctl.IUnknown, wca.IID_ISimpleAudioVolume); err == nil {
@@ -554,11 +579,9 @@ func (c *wasapiCapturer) sessionsOn(deviceID, outputName string, label bool) ([]
 			muted = mute
 			vol.Release()
 		}
-		if pid != 0 {
-			if label && outputName != "" {
-				name = name + " · " + outputName
-			}
-			out = append(out, mixer.Session{PID: int(pid), Name: name, Volume: volume, Muted: muted})
+		sessionPID := mixer.SessionPID(int(pid), name)
+		if !mixer.HiddenMixerProcess(int(pid), image, selfPID, systemSounds) && sessionPID != 0 {
+			out = append(out, mixer.Session{PID: sessionPID, Name: name, Volume: volume, Muted: muted, Output: outputName})
 		}
 		ctl2.Release()
 		ctl.Release()
@@ -640,7 +663,17 @@ func (c *wasapiCapturer) setAppOn(deviceID string, pid int, volume int, muted bo
 		ctl2 := (*wca.IAudioSessionControl2)(unsafe.Pointer(raw))
 		var got uint32
 		_ = ctl2.GetProcessId(&got)
-		if int(got) == pid {
+		image := processImageName(got)
+		if image == "" {
+			var instance string
+			if err := ctl2.GetSessionInstanceIdentifier(&instance); err == nil {
+				image = mixer.ProcessImageFromSessionInstance(instance)
+			}
+		}
+		var display string
+		_ = ctl.GetDisplayName(&display)
+		name := mixer.FriendlyProcessName(image, display, int(got))
+		if mixer.SessionPID(int(got), name) == pid || int(got) == pid {
 			if volRaw, err := queryIface(&ctl.IUnknown, wca.IID_ISimpleAudioVolume); err == nil {
 				vol := (*wca.ISimpleAudioVolume)(unsafe.Pointer(volRaw))
 				_ = vol.SetMasterVolume(float32(volume)/100, nil)

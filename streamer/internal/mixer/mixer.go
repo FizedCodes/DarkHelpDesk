@@ -7,6 +7,7 @@ type Session struct {
 	Name   string
 	Volume int
 	Muted  bool
+	Output string
 }
 
 type Mic struct {
@@ -25,6 +26,7 @@ type State struct {
 	Sessions     []Session
 	Mics         []Mic
 	Outputs      []Mic
+	Error        string
 }
 
 func New() *State {
@@ -44,6 +46,7 @@ func (s *State) Snapshot() State {
 		Sessions:     append([]Session(nil), s.Sessions...),
 		Mics:         append([]Mic(nil), s.Mics...),
 		Outputs:      append([]Mic(nil), s.Outputs...),
+		Error:        s.Error,
 	}
 	return out
 }
@@ -73,6 +76,16 @@ func (s *State) SetOutput(deviceID string) {
 	if deviceID != "" {
 		s.OutputDevice = deviceID
 	}
+}
+
+func (s *State) SetError(message string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.Error = message
+}
+
+func (s *State) ClearError() {
+	s.SetError("")
 }
 
 func (s *State) SetApp(pid int, volume int, muted bool) {

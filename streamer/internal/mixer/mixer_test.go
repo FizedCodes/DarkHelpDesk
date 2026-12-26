@@ -48,4 +48,12 @@ func TestOutputDeviceListingAndSwitch(t *testing.T) {
 	if snap.OutputDevice != "sonar-media" || len(snap.Outputs) != 2 {
 		t.Fatalf("output switch failed: %+v", snap)
 	}
+	state.SetError("output busy")
+	if state.Snapshot().Error != "output busy" {
+		t.Fatalf("mixer error=%q", state.Snapshot().Error)
+	}
+	state.ClearError()
+	if state.Snapshot().Error != "" {
+		t.Fatal("mixer error should clear after a successful switch")
+	}
 }

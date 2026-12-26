@@ -46,3 +46,60 @@ export function holdMixerControls(holds: Record<string, number>, keys: string[],
 export function mixerControlHeld(holds: Record<string, number>, key: string, now = Date.now()): boolean {
   return (holds[key] ?? 0) > now;
 }
+
+export interface MixerDeltaSession {
+  pid: number;
+  volume: number;
+  muted: boolean;
+}
+
+export interface MixerDeltaState {
+  master: number;
+  muted: boolean;
+  captureMic: boolean;
+  micVolume: number;
+  micDevice: string;
+  outputDevice: string;
+  sessions: MixerDeltaSession[];
+}
+
+export function mixerDeltaMessages(prev: MixerDeltaState, next: MixerDeltaState): Array<Record<string, unknown>> {
+  const messages: Array<Record<string, unknown>> = [];
+  if (next.master !== prev.master || next.muted !== prev.muted) {
+    messages.push({ type: "mixer-master", master: next.master, muted: next.muted });
+  }
+  if (next.captureMic !== prev.captureMic || next.micVolume !== prev.micVolume || next.micDevice !== prev.micDevice) {
+    messages.push({
+      type: "mixer-mic",
+      captureMic: next.captureMic,
+      micVolume: next.micVolume,
+      micDevice: next.micDevice,
+    });
+  }
+  if (next.outputDevice !== prev.outputDevice) {
+    messages.push({ type: "mixer-output", outputDevice: next.outputDevice });
+  }
+  const previous = new Map(prev.sessions.map((session) => [session.pid, session]));
+  for (const session of next.sessions) {
+    const before = previous.get(session.pid);
+    if (!before || before.volume !== session.volume || before.muted !== session.muted) {
+      messages.push({ type: "mixer-app", pid: session.pid, volume: session.volume, muted: session.muted });
+    }
+  }
+  return messages;
+}
+
+export type WebrtcJsonKind = "mixer" | "mixer-warning" | "fatal-error" | "heartbeat" | "codec" | "other";
+
+export function classifyWebrtcJson(payload: { type?: string; error?: string }): WebrtcJsonKind {
+  if (payload.type === "mixer-error") return "mixer-warning";
+  if (payload.type === "mixer") return payload.error ? "mixer-warning" : "mixer";
+  if (payload.type === "error" && payload.error) return "fatal-error";
+  if (payload.type === "pong" || payload.type === "codec") return payload.type === "codec" ? "codec" : "heartbeat";
+  return "other";
+}
+
+export function mixerWarningText(payload: { type?: string; error?: string }): string | null {
+  if ((payload.type === "mixer-error" || payload.type === "mixer") && payload.error) return payload.error;
+  return null;
+}

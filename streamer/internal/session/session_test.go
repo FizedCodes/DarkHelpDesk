@@ -1,10 +1,33 @@
 package session
 
 import (
+	"errors"
+	"net"
 	"testing"
+	"time"
 
+	"darkhelpdesk/streamer/internal/mixer"
 	"darkhelpdesk/streamer/internal/protocol"
 )
+
+type failMixerAudio struct {
+	outputErr error
+	micErr    error
+}
+
+func (f failMixerAudio) Refresh() ([]mixer.Session, []mixer.Mic, error) {
+	return []mixer.Session{{PID: 44, Name: "Discord", Volume: 80, Output: "SteelSeries Sonar - Chat"}}, []mixer.Mic{{ID: "default", Name: "Default Microphone"}}, nil
+}
+func (f failMixerAudio) Outputs() []mixer.Mic {
+	return []mixer.Mic{{ID: "sonar-chat", Name: "SteelSeries Sonar - Chat"}}
+}
+func (f failMixerAudio) SetOutput(string) error      { return f.outputErr }
+func (f failMixerAudio) SetMicDevice(string) error   { return f.micErr }
+func (f failMixerAudio) SetApp(int, int, bool) error { return nil }
+func (f failMixerAudio) ReadPCM(bool, string, int, int, bool) ([]int16, error) {
+	return make([]int16, 8), nil
+}
+func (f failMixerAudio) Close() {}
 
 func TestDefaultOptionsKeepMicOff(t *testing.T) {
 	if protocol.DefaultMicEnabled() {
@@ -21,4 +44,91 @@ func TestDefaultOptionsKeepMicOff(t *testing.T) {
 	if srv.mixer.Snapshot().OutputDevice != "auto" || srv.mixer.Snapshot().MicDevice != "auto" {
 		t.Fatalf("expected auto devices, got %+v", srv.mixer.Snapshot())
 	}
+}
+
+func TestMixerSwitchFailureIsNonFatal(t *testing.T) {
+	srv, err := New(Options{Listen: "127.0.0.1:0", FPS: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	srv.audio = failMixerAudio{outputErr: errors.New("output busy"), micErr: errors.New("mic busy")}
+
+	client, server := net.Pipe()
+	defer client.Close()
+	defer server.Close()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		srv.handle(server)
+	}()
+
+	_ = client.SetDeadline(time.Now().Add(3 * time.Second))
+	if err := drainUntil(client, "ready"); err != nil {
+		t.Fatal(err)
+	}
+	if err := protocol.WriteJSON(client, protocol.Message{Type: "mixer-output", OutputDevice: "sonar-chat"}); err != nil {
+		t.Fatal(err)
+	}
+	msg, err := readUntilType(client, "mixer-error")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msg.Type == "error" {
+		t.Fatal("mixer failures must not use fatal error messages")
+	}
+	if msg.Error != "output busy" {
+		t.Fatalf("mixer-error=%q", msg.Error)
+	}
+	snap, err := readUntilType(client, "mixer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Error != "output busy" {
+		t.Fatalf("mixer snapshot error=%q", snap.Error)
+	}
+
+	if err := protocol.WriteJSON(client, protocol.Message{Type: "mixer-mic", MicDevice: "headset", CaptureMic: true, MicVolume: 50}); err != nil {
+		t.Fatal(err)
+	}
+	micMsg, err := readUntilType(client, "mixer-error")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if micMsg.Error != "mic busy" {
+		t.Fatalf("mic mixer-error=%q", micMsg.Error)
+	}
+	_ = client.Close()
+	_ = server.Close()
+	<-done
+}
+
+func drainUntil(conn net.Conn, want string) error {
+	_, err := readUntilType(conn, want)
+	return err
+}
+
+func readUntilType(conn net.Conn, want string) (protocol.Message, error) {
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		_ = conn.SetDeadline(time.Now().Add(500 * time.Millisecond))
+		kind, payload, err := protocol.ReadPacket(conn)
+		if err != nil {
+			continue
+		}
+		if kind != protocol.TypeJSON {
+			continue
+		}
+		msg, err := protocol.DecodeJSON(payload)
+		if err != nil {
+			continue
+		}
+		if msg.Type == want {
+			return msg, nil
+		}
+		if msg.Type == "error" {
+			return msg, errors.New("fatal error: " + msg.Error)
+		}
+	}
+	return protocol.Message{}, errors.New("timed out waiting for " + want)
 }
