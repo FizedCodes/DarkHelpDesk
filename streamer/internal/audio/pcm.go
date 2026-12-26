@@ -163,6 +163,33 @@ func MixDesktopAndMic(desktop, mic []int16, master int, muted bool, micVolume in
 	return MixStereo(ApplyDesktopGain(desktop, master, muted), mic, float32(micVolume)/100)
 }
 
+// MixCanonical sums already-resampled 48 kHz stereo buffers with soft clipping.
+func MixCanonical(parts ...[]int16) []int16 {
+	n := 0
+	for _, part := range parts {
+		if len(part) > n {
+			n = len(part)
+		}
+	}
+	n -= n % 2
+	out := make([]int16, n)
+	acc := make([]float64, n)
+	for _, part := range parts {
+		limit := len(part)
+		if limit > n {
+			limit = n
+		}
+		limit -= limit % 2
+		for i := 0; i < limit; i++ {
+			acc[i] += float64(part[i])
+		}
+	}
+	for i := 0; i < n; i++ {
+		out[i] = softClip(acc[i])
+	}
+	return out
+}
+
 // MixStereo adds mic into desktop with gain and soft clipping.
 func MixStereo(desktop, mic []int16, micGain float32) []int16 {
 	n := len(desktop)

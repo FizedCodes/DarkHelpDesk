@@ -11,6 +11,45 @@ func (bufferingEncoder) RequestKeyframe() {}
 func (bufferingEncoder) Codec() string    { return "h264" }
 func (bufferingEncoder) Close()           {}
 
+type failingEncoder struct{ err error }
+
+func (f failingEncoder) Encode(int, int, []byte, int) (Encoded, error) {
+	return Encoded{}, f.err
+}
+func (failingEncoder) RequestKeyframe() {}
+func (failingEncoder) Codec() string    { return "h264" }
+func (failingEncoder) Close()           {}
+
+func TestCOMInitAcceptsSOKAndSFalse(t *testing.T) {
+	if !COMInitOK(0) || !COMInitOK(1) || COMInitOK(0x800401F0) {
+		t.Fatal("COM init HRESULT handling is wrong")
+	}
+}
+
+func TestTransientH264FailureDoesNotFlipToJPEG(t *testing.T) {
+	enc := &fallbackEncoder{hardware: failingEncoder{err: errString("ProcessInput 0x800401F0")}, software: jpegEncoder{}}
+	bgra := make([]byte, 8*8*4)
+	out, err := enc.Encode(8, 8, bgra, 6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.JPEG || out.Codec != "h264" || !out.Buffering {
+		t.Fatalf("transient failure flipped codec: %+v", out)
+	}
+	if enc.Reason() == "" {
+		t.Fatal("expected HRESULT reason to be recorded")
+	}
+	for i := 0; i < jpegFallbackAfter; i++ {
+		out, err = enc.Encode(8, 8, bgra, 6)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !out.JPEG || enc.Codec() != "jpeg" {
+		t.Fatalf("expected JPEG after consecutive failures: %+v codec=%s", out, enc.Codec())
+	}
+}
+
 func TestH264BufferingDoesNotFallBackToJPEG(t *testing.T) {
 	enc := &fallbackEncoder{hardware: bufferingEncoder{}, software: jpegEncoder{}}
 	bgra := make([]byte, 4*4*4)

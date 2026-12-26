@@ -17,7 +17,8 @@ func (s *stubCapturer) Refresh() ([]mixer.Session, []mixer.Mic, error) {
 func (s *stubCapturer) Outputs() []mixer.Mic {
 	return []mixer.Mic{{ID: "default", Name: "Default Output"}}
 }
-func (s *stubCapturer) SetOutput(string) error { return nil }
+func (s *stubCapturer) SetOutput(string) error      { return nil }
+func (s *stubCapturer) SetMicDevice(string) error   { return nil }
 func (s *stubCapturer) SetApp(int, int, bool) error { return nil }
 
 func (s *stubCapturer) ReadPCM(captureMic bool, _ string, micVolume int, master int, muted bool) ([]int16, error) {

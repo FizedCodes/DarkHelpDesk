@@ -53,7 +53,7 @@ interface VncProgress {
   monitors: MonitorBounds[];
 }
 
-type SessionStatus = "Idle" | "Connecting" | "Live" | "Disconnected";
+type SessionStatus = "Idle" | "Connecting" | "Live" | "Stalled" | "Disconnected";
 type Engine = "webrtc" | "vnc";
 
 export function DesktopPage({ popout = false }: { popout?: boolean }) {
@@ -237,6 +237,48 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
               }
               liveRef.current = false;
               setStatus("Disconnected");
+            },
+            onStall: () => {
+              setLiveStats((prev) => ({ fps: 0, mbps: prev?.mbps ?? 0, codec: prev?.codec ?? "H.264" }));
+              setStatus("Stalled");
+              const session = payload.progress.sessionId;
+              const canvas = canvasRef.current;
+              if (!session || !canvas) return;
+              webrtcRef.current?.close();
+              webrtcRef.current = null;
+              void attachWebrtcViewer({
+                sessionId: session,
+                canvas,
+                viewOnly,
+                onLive: () => {
+                  liveRef.current = true;
+                  setStatus("Live");
+                  setConnecting(false);
+                  setSessionError(null);
+                },
+                onDisconnect: () => {
+                  liveRef.current = false;
+                  setStatus("Disconnected");
+                },
+                onStall: () => {
+                  liveRef.current = false;
+                  setStatus("Disconnected");
+                  setLiveStats({ fps: 0, mbps: 0, codec: "H.264" });
+                },
+                onTransport: (mode) => setTransport(mode),
+                onStats: (stats) => setLiveStats(stats),
+                onMixer: () => undefined,
+                onError: (message) => failSession(message),
+                quality,
+                monitor,
+                master: mixer.master,
+                muted: mixer.muted,
+              }).then((handle) => {
+                webrtcRef.current = handle;
+              }).catch(() => {
+                liveRef.current = false;
+                setStatus("Disconnected");
+              });
             },
             onTransport: (mode) => setTransport(mode),
             onStats: (stats) => setLiveStats(stats),
@@ -520,7 +562,7 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
   const sideBySide = layout === "side" && monitor === "all" && monitors.length > 1;
   const popoutHref = selected ? withHostParam("/desktop", selected.id, { popout: "1" }) : "/desktop?popout=1";
   const monitorBoxes = orderedMonitors;
-  const canDisconnect = Boolean(sessionId) || connecting || status === "Live";
+  const canDisconnect = Boolean(sessionId) || connecting || status === "Live" || status === "Stalled";
   const frozen = status === "Disconnected";
   const live = status === "Live";
   const showPreview = preview && !live;
@@ -648,11 +690,13 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
               ? "Preview · Disconnected"
               : status === "Connecting"
                 ? "● Connecting"
-                : status === "Disconnected"
-                  ? "● Disconnected"
-                  : "Idle"}
+                : status === "Stalled"
+                  ? "Stalled · Reconnecting..."
+                  : status === "Disconnected"
+                    ? "● Disconnected"
+                    : "Idle"}
         </span>
-        {live && liveStats ? <span className="status-pill status-pill-live">{formatLiveStats(liveStats.fps, liveStats.mbps, liveStats.codec ?? "JPEG")}</span> : null}
+        {(live || status === "Stalled") && liveStats ? <span className="status-pill status-pill-live">{formatLiveStats(liveStats.fps, liveStats.mbps, liveStats.codec ?? "JPEG")}</span> : null}
         {audioSuspended || desktopAudioState() === "suspended" ? (
           <button
             className="btn text-xs"

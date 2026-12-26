@@ -124,6 +124,27 @@ func TestMasterMuteLeavesMicAudible(t *testing.T) {
 	}
 }
 
+func TestMixCanonicalSoftClipsAndDeviceSwitchKeepsOldOnFailure(t *testing.T) {
+	mixed := MixCanonical([]int16{20000, -20000}, []int16{20000, -20000})
+	if mixed[0] <= 20000 || mixed[0] > 32767 {
+		t.Fatalf("expected soft-clipped sum, got %d", mixed[0])
+	}
+	active, err := ApplyDeviceSwitch("auto", "sonar-media", func(string) error {
+		return errString("device busy")
+	})
+	if err == nil || active != "auto" {
+		t.Fatalf("failed switch marked device active: active=%s err=%v", active, err)
+	}
+	active, err = ApplyDeviceSwitch("auto", "sonar-media", func(string) error { return nil })
+	if err != nil || active != "sonar-media" {
+		t.Fatalf("successful switch: active=%s err=%v", active, err)
+	}
+}
+
+type errString string
+
+func (e errString) Error() string { return string(e) }
+
 func TestSilentWasapiBufferIsZeros(t *testing.T) {
 	dirty := []byte{1, 2, 3, 4, 5, 6, 7, 8}
 	got := CaptureBytes(dirty, 2, Format{SampleRate: 48000, Channels: 2, Bits: 16}, 0x2)

@@ -37,8 +37,11 @@ func TestOutputDeviceListingAndSwitch(t *testing.T) {
 		{ID: "default", Name: "Default Output"},
 		{ID: "sonar-media", Name: "SteelSeries Sonar - Media"},
 	})
-	if state.Snapshot().OutputDevice != "default" {
+	if state.Snapshot().OutputDevice != "auto" {
 		t.Fatalf("default output=%s", state.Snapshot().OutputDevice)
+	}
+	if state.Snapshot().MicDevice != "auto" {
+		t.Fatalf("default mic=%s", state.Snapshot().MicDevice)
 	}
 	state.SetOutput("sonar-media")
 	snap := state.Snapshot()

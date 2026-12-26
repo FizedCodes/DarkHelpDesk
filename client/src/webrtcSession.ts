@@ -7,7 +7,7 @@ import {
   viewerConnectTimedOut,
 } from "./webrtcTransport";
 import { desktopAudioContext, unlockDesktopAudio } from "./desktopAudio";
-import { advancePlayTime, parsePcm16Frame, schedulePlayTime } from "./webrtcAudio";
+import { advancePlayTime, parsePcm16Frame, schedulePlayTime, streamStalled } from "./webrtcAudio";
 import {
   annexBToAvcc,
   avcDecoderDescription,
@@ -33,6 +33,8 @@ export async function attachWebrtcViewer(options: {
   onError: (message: string) => void;
   onTransport?: (mode: "webrtc" | "ws") => void;
   onStats?: (stats: { fps: number; mbps: number; codec: string }) => void;
+  onStall?: () => void;
+  onCodec?: (codec: string, reason?: string) => void;
   quality?: number;
   monitor?: string;
   master?: number;
@@ -60,6 +62,10 @@ export async function attachWebrtcViewer(options: {
   let decoderFailed = !canUseWebCodecs();
   let configuredCodec = "";
   const startedAt = Date.now();
+  let lastBeat = Date.now();
+  const noteBeat = () => {
+    lastBeat = Date.now();
+  };
 
   const markLive = (mode: "webrtc" | "ws") => {
     if (closed) return;
@@ -97,6 +103,7 @@ export async function attachWebrtcViewer(options: {
     codec = nextCodec;
     frames += 1;
     bytes += payloadBytes;
+    noteBeat();
     const now = Date.now();
     if (now - statsAt >= 1000) {
       const elapsed = (now - statsAt) / 1000;
@@ -211,8 +218,10 @@ export async function attachWebrtcViewer(options: {
     if (!frame) return;
     if (frame.kind === MediaKind.json) {
       try {
-        const payload = JSON.parse(new TextDecoder().decode(frame.payload)) as { type?: string };
+        const payload = JSON.parse(new TextDecoder().decode(frame.payload)) as { type?: string; codec?: string; reason?: string };
         if (payload.type === "mixer") options.onMixer(payload);
+        if (payload.type === "pong" || payload.type === "codec") noteBeat();
+        if (payload.type === "codec" && payload.codec) options.onCodec?.(payload.codec, payload.reason);
       } catch {
         // Ignore malformed mixer payloads.
       }
@@ -235,11 +244,20 @@ export async function attachWebrtcViewer(options: {
   };
 
   channel.onopen = () => markLive("webrtc");
+  channel.onclose = () => {
+    if (closed) return;
+    if (live) {
+      if (options.onStall) options.onStall();
+      else options.onDisconnect();
+    }
+  };
   channel.onmessage = (msg) => {
     if (typeof msg.data === "string") {
       try {
-        const payload = JSON.parse(msg.data) as { type?: string };
+        const payload = JSON.parse(msg.data) as { type?: string; codec?: string; reason?: string };
         if (payload.type === "mixer") options.onMixer(payload);
+        if (payload.type === "pong" || payload.type === "codec") noteBeat();
+        if (payload.type === "codec" && payload.codec) options.onCodec?.(payload.codec, payload.reason);
       } catch {
         // ignore
       }
@@ -255,12 +273,16 @@ export async function attachWebrtcViewer(options: {
     if (shouldFallbackToWebSocket({ dataChannelOpen: channel.readyState === "open", elapsedMs: Date.now() - startedAt, iceState: pc.iceConnectionState })) {
       enableWsFallback();
     }
+    if (live && (pc.iceConnectionState === "failed" || pc.iceConnectionState === "disconnected")) {
+      options.onStall?.();
+    }
   };
   pc.onconnectionstatechange = () => {
     if (pc.connectionState === "connected" && channel.readyState === "open") markLive("webrtc");
     if ((pc.connectionState === "failed" || pc.connectionState === "disconnected") && !live) {
       enableWsFallback();
-    } else if (pc.connectionState === "failed" && live && transport === "webrtc") {
+    } else if ((pc.connectionState === "failed" || pc.connectionState === "disconnected") && live && transport === "webrtc") {
+      options.onStall?.();
       enableWsFallback();
     }
   };
@@ -276,6 +298,8 @@ export async function attachWebrtcViewer(options: {
       candidate?: RTCIceCandidateInit;
       error?: string;
       mode?: string;
+      codec?: string;
+      reason?: string;
     };
     if (msg.type === "hello") {
       sendControl({ type: "config", monitor: options.monitor ?? "all", quality: options.quality ?? 6, fps: 30 });
@@ -303,6 +327,8 @@ export async function attachWebrtcViewer(options: {
       options.onMixer(msg);
       return;
     }
+    if (msg.type === "pong" || msg.type === "codec") noteBeat();
+    if (msg.type === "codec" && msg.codec) options.onCodec?.(msg.codec, msg.reason);
     if (msg.type === "error" && msg.error) options.onError(msg.error);
   };
   socket.onerror = () => {
@@ -314,6 +340,13 @@ export async function attachWebrtcViewer(options: {
     else options.onDisconnect();
   };
 
+  const pingTimer = window.setInterval(() => {
+    sendControl({ type: "ping" });
+    if (live && streamStalled({ now: Date.now(), lastBeat })) {
+      options.onStats?.({ fps: 0, mbps: 0, codec });
+      options.onStall?.();
+    }
+  }, 1000);
   const fallbackTimer = window.setTimeout(() => {
     if (shouldFallbackToWebSocket({ dataChannelOpen: channel.readyState === "open", elapsedMs: Date.now() - startedAt, iceState: pc.iceConnectionState })) {
       enableWsFallback();
@@ -350,6 +383,7 @@ export async function attachWebrtcViewer(options: {
     },
     close: () => {
       closed = true;
+      window.clearInterval(pingTimer);
       window.clearTimeout(fallbackTimer);
       window.clearTimeout(viewerTimer);
       canvas.removeEventListener("mousemove", onMove);

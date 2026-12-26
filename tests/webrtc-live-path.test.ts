@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_MIXER } from "../client/src/components/AudioMixer.js";
 import { VIEWER_CANVAS_CLASS, holdMixerControls, mixerControlHeld, sideBySideTileSource, webrtcViewerUsesCrop } from "../client/src/desktopUi.js";
-import { advancePlayTime, masterGain, parsePcm16Frame, schedulePlayTime } from "../client/src/webrtcAudio.js";
+import { advancePlayTime, masterGain, parsePcm16Frame, schedulePlayTime, streamStalled } from "../client/src/webrtcAudio.js";
 import { ChunkAssembler, MediaKind, chunkMessage } from "../client/src/webrtcTransport.js";
 import {
   annexBToAvcc,
@@ -53,6 +53,7 @@ describe("live H.264, 48 kHz audio, outputs, and canvas alignment", () => {
     expect(schedulePlayTime({ currentTime: 2, nextPlayTime: 1.8 })).toBeCloseTo(2.05);
     expect(schedulePlayTime({ currentTime: 3, nextPlayTime: 3.4 })).toBeCloseTo(3.05);
     expect(schedulePlayTime({ currentTime: 4, nextPlayTime: 4.1 })).toBeCloseTo(4.1);
+    expect(schedulePlayTime({ currentTime: 2, nextPlayTime: 1.98 })).toBeCloseTo(2);
     expect(advancePlayTime(4.1, 0.02)).toBeCloseTo(4.12);
     expect(masterGain(40, false)).toBeCloseTo(0.4);
     expect(masterGain(40, true)).toBe(0);
@@ -96,7 +97,9 @@ describe("live H.264, 48 kHz audio, outputs, and canvas alignment", () => {
       ],
       outputDevice: "sonar-media",
     };
-    expect(DEFAULT_MIXER.outputDevice).toBe("default");
+    expect(DEFAULT_MIXER.outputDevice).toBe("auto");
+    expect(DEFAULT_MIXER.micDevice).toBe("auto");
+    expect(DEFAULT_MIXER.captureMic).toBe(false);
     expect(next.outputs.map((item) => item.name)).toContain("SteelSeries Sonar - Media");
     expect(next.outputDevice).toBe("sonar-media");
   });
@@ -113,6 +116,14 @@ describe("live H.264, 48 kHz audio, outputs, and canvas alignment", () => {
     expect(source).toContain("drawJpeg(options.canvas, frame.payload)");
     expect(source).not.toContain("frame.kind === MediaKind.videoH264 || frame.kind === MediaKind.video");
     expect(source).toContain('sendControl({ type: "keyframe" })');
+    expect(source).toContain('sendControl({ type: "ping" })');
+    expect(source).toContain("channel.onclose");
+    expect(source).toContain("onStall");
+  });
+
+  it("marks a live stream stalled after missed heartbeats and decays FPS", () => {
+    expect(streamStalled({ now: 5_000, lastBeat: 2_000 })).toBe(true);
+    expect(streamStalled({ now: 3_000, lastBeat: 2_000 })).toBe(false);
   });
 
   it("draws side-by-side WebRTC tiles from the live canvas and holds mixer controls", async () => {
@@ -124,6 +135,9 @@ describe("live H.264, 48 kHz audio, outputs, and canvas alignment", () => {
     const mixerUi = await readFile(path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "client/src/components/AudioMixer.tsx"), "utf8");
     expect(mixerUi).toContain("Mute desktop audio");
     expect(mixerUi).toContain("Desktop Audio Volume");
+    expect(mixerUi).toContain("All System Audio (Auto)");
+    expect(mixerUi).toContain("Auto (Windows Default Mic)");
+    expect(page).toContain("Stalled · Reconnecting...");
     const holds = holdMixerControls({}, ["captureMic"], 1_000, 1500);
     expect(mixerControlHeld(holds, "captureMic", 2_000)).toBe(true);
     expect(mixerControlHeld(holds, "captureMic", 2_600)).toBe(false);

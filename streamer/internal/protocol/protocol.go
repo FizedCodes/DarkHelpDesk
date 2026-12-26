@@ -21,37 +21,38 @@ const (
 )
 
 type Message struct {
-	Type       string          `json:"type"`
-	SDP        string          `json:"sdp,omitempty"`
-	Candidate  json.RawMessage `json:"candidate,omitempty"`
-	Monitor    string          `json:"monitor,omitempty"`
-	FPS        int             `json:"fps,omitempty"`
-	Quality    int             `json:"quality,omitempty"`
-	Bitrate    int             `json:"bitrate,omitempty"`
-	LowData    bool            `json:"lowData,omitempty"`
-	ViewOnly   bool            `json:"viewOnly,omitempty"`
-	CaptureMic bool            `json:"captureMic,omitempty"`
+	Type         string          `json:"type"`
+	SDP          string          `json:"sdp,omitempty"`
+	Candidate    json.RawMessage `json:"candidate,omitempty"`
+	Monitor      string          `json:"monitor,omitempty"`
+	FPS          int             `json:"fps,omitempty"`
+	Quality      int             `json:"quality,omitempty"`
+	Bitrate      int             `json:"bitrate,omitempty"`
+	LowData      bool            `json:"lowData,omitempty"`
+	ViewOnly     bool            `json:"viewOnly,omitempty"`
+	CaptureMic   bool            `json:"captureMic,omitempty"`
 	MicDevice    string          `json:"micDevice,omitempty"`
 	MicVolume    int             `json:"micVolume,omitempty"`
 	OutputDevice string          `json:"outputDevice,omitempty"`
-	Master     *int            `json:"master,omitempty"`
-	Muted      *bool           `json:"muted,omitempty"`
-	PID        int             `json:"pid,omitempty"`
-	Volume     int             `json:"volume,omitempty"`
-	X          int             `json:"x,omitempty"`
-	Y          int             `json:"y,omitempty"`
-	Button     int             `json:"button,omitempty"`
-	Delta      int             `json:"delta,omitempty"`
-	Key        string          `json:"key,omitempty"`
-	Down       bool            `json:"down,omitempty"`
-	Error      string          `json:"error,omitempty"`
-	Codec      string          `json:"codec,omitempty"`
-	Width      int             `json:"width,omitempty"`
-	Height     int             `json:"height,omitempty"`
-	Sessions   []AudioSession  `json:"sessions,omitempty"`
-	Mics       []MicDevice     `json:"mics,omitempty"`
-	Outputs    []MicDevice     `json:"outputs,omitempty"`
-	Monitors   []Monitor       `json:"monitors,omitempty"`
+	Master       *int            `json:"master,omitempty"`
+	Muted        *bool           `json:"muted,omitempty"`
+	PID          int             `json:"pid,omitempty"`
+	Volume       int             `json:"volume,omitempty"`
+	X            int             `json:"x,omitempty"`
+	Y            int             `json:"y,omitempty"`
+	Button       int             `json:"button,omitempty"`
+	Delta        int             `json:"delta,omitempty"`
+	Key          string          `json:"key,omitempty"`
+	Down         bool            `json:"down,omitempty"`
+	Error        string          `json:"error,omitempty"`
+	Codec        string          `json:"codec,omitempty"`
+	Reason       string          `json:"reason,omitempty"`
+	Width        int             `json:"width,omitempty"`
+	Height       int             `json:"height,omitempty"`
+	Sessions     []AudioSession  `json:"sessions,omitempty"`
+	Mics         []MicDevice     `json:"mics,omitempty"`
+	Outputs      []MicDevice     `json:"outputs,omitempty"`
+	Monitors     []Monitor       `json:"monitors,omitempty"`
 }
 
 type AudioSession struct {

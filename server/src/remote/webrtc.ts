@@ -103,7 +103,7 @@ export class WebrtcSessionManager {
       const taskName = `${TASK_PREFIX}${crypto.randomUUID().slice(0, 8)}`;
       try {
         onStage?.("cleanup");
-        await execCommand(resolved.conn, powershellCommand(webrtcCleanupScript(null)), { timeoutMs: CLEANUP_TIMEOUT_MS });
+        await execCommand(resolved.conn, powershellCommand(webrtcOrphanCleanupScript()), { timeoutMs: CLEANUP_TIMEOUT_MS });
         const remoteDir = await resolveRemoteWebrtcDir(resolved.conn);
         await execCommand(resolved.conn, powershellCommand(`New-Item -ItemType Directory -Force -Path ${REMOTE_DIR_PS} | Out-Null`), {
           timeoutMs: SETUP_TIMEOUT_MS,
@@ -236,7 +236,8 @@ Write-Output 'WEBRTC_READY'
 }
 
 export function webrtcCleanupScript(taskName: string | null): string {
-  const filter = taskName ? psQuote(taskName) : `${TASK_PREFIX}*`;
+  if (!taskName) return webrtcOrphanCleanupScript();
+  const filter = psQuote(taskName);
   return `
 $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
@@ -245,11 +246,37 @@ Get-ScheduledTask -TaskName '${filter}' -ErrorAction SilentlyContinue | ForEach-
   Stop-ScheduledTask -TaskName $_.TaskName -ErrorAction SilentlyContinue
   Unregister-ScheduledTask -TaskName $_.TaskName -Confirm:$false -ErrorAction SilentlyContinue
 }
-Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
-  Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($remoteDir, [StringComparison]::OrdinalIgnoreCase) } |
-  ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-Get-NetFirewallRule -DisplayName '${FIREWALL_PREFIX}-${taskName ? psQuote(taskName) : "*"}' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
-${taskName ? `netsh.exe advfirewall firewall delete rule name="${FIREWALL_PREFIX}-${psQuote(taskName)}" 2>$null | Out-Null` : ""}
+$others = @(Get-ScheduledTask -TaskName '${TASK_PREFIX}*' -ErrorAction SilentlyContinue | Where-Object { $_.State -eq 'Running' -and $_.TaskName -ne '${filter}' })
+if ($others.Count -eq 0) {
+  Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+    Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($remoteDir, [StringComparison]::OrdinalIgnoreCase) } |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+}
+Get-NetFirewallRule -DisplayName '${FIREWALL_PREFIX}-${filter}' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+netsh.exe advfirewall firewall delete rule name="${FIREWALL_PREFIX}-${filter}" 2>$null | Out-Null
+Write-Output 'WEBRTC_CLEANUP_OK'
+`.trim();
+}
+
+export function webrtcOrphanCleanupScript(): string {
+  return `
+$ErrorActionPreference = 'Continue'
+$ProgressPreference = 'SilentlyContinue'
+$remoteDir = ${REMOTE_DIR_PS}
+$live = @()
+Get-ScheduledTask -TaskName '${TASK_PREFIX}*' -ErrorAction SilentlyContinue | ForEach-Object {
+  if ($_.State -eq 'Running') {
+    $live += $_.TaskName
+    return
+  }
+  Stop-ScheduledTask -TaskName $_.TaskName -ErrorAction SilentlyContinue
+  Unregister-ScheduledTask -TaskName $_.TaskName -Confirm:$false -ErrorAction SilentlyContinue
+}
+if ($live.Count -eq 0) {
+  Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+    Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($remoteDir, [StringComparison]::OrdinalIgnoreCase) } |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+}
 Write-Output 'WEBRTC_CLEANUP_OK'
 `.trim();
 }

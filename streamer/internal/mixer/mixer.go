@@ -15,11 +15,11 @@ type Mic struct {
 }
 
 type State struct {
-	mu         sync.Mutex
-	Master     int
-	Muted      bool
-	CaptureMic bool
-	MicVolume  int
+	mu           sync.Mutex
+	Master       int
+	Muted        bool
+	CaptureMic   bool
+	MicVolume    int
 	MicDevice    string
 	OutputDevice string
 	Sessions     []Session
@@ -28,17 +28,17 @@ type State struct {
 }
 
 func New() *State {
-	return &State{Master: 100, MicVolume: 80, CaptureMic: false, OutputDevice: "default"}
+	return &State{Master: 100, MicVolume: 80, CaptureMic: false, MicDevice: "auto", OutputDevice: "auto"}
 }
 
 func (s *State) Snapshot() State {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := State{
-		Master:     s.Master,
-		Muted:      s.Muted,
-		CaptureMic: s.CaptureMic,
-		MicVolume:  s.MicVolume,
+		Master:       s.Master,
+		Muted:        s.Muted,
+		CaptureMic:   s.CaptureMic,
+		MicVolume:    s.MicVolume,
 		MicDevice:    s.MicDevice,
 		OutputDevice: s.OutputDevice,
 		Sessions:     append([]Session(nil), s.Sessions...),

@@ -27,8 +27,8 @@ export const DEFAULT_MIXER: MixerState = {
   muted: false,
   captureMic: false,
   micVolume: 80,
-  micDevice: "default",
-  outputDevice: "default",
+  micDevice: "auto",
+  outputDevice: "auto",
   sessions: [],
   mics: [],
   outputs: [],
@@ -86,6 +86,7 @@ export function AudioMixer({
           value={state.outputDevice}
           onChange={(e) => onChange({ ...state, outputDevice: e.target.value })}
         >
+          <option value="auto">All System Audio (Auto)</option>
           <option value="default">Default Output</option>
           {state.outputs.map((output) => (
             <option key={output.id} value={output.id}>
@@ -167,6 +168,7 @@ export function AudioMixer({
           disabled={!state.captureMic}
           onChange={(e) => onChange({ ...state, micDevice: e.target.value })}
         >
+          <option value="auto">Auto (Windows Default Mic)</option>
           <option value="default">Default Microphone</option>
           {state.mics.map((mic) => (
             <option key={mic.id} value={mic.id}>

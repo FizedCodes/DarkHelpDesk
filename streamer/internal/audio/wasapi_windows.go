@@ -8,6 +8,7 @@ import (
 	"syscall"
 	"unsafe"
 
+	"darkhelpdesk/streamer/internal/diag"
 	"darkhelpdesk/streamer/internal/mixer"
 	"github.com/go-ole/go-ole"
 	"github.com/moutend/go-wca/pkg/wca"
@@ -15,18 +16,24 @@ import (
 )
 
 type wasapiCapturer struct {
-	mu         sync.Mutex
-	enumerator *wca.IMMDeviceEnumerator
-	loopback   *wca.IAudioClient
-	capture    *wca.IAudioCaptureClient
-	loopFormat Format
-	outputID   string
-	micClient  *wca.IAudioClient
-	micCapture *wca.IAudioCaptureClient
-	micFormat  Format
-	micOpen    bool
-	loopFIFO   SampleFIFO
-	micFIFO    SampleFIFO
+	mu           sync.Mutex
+	enumerator   *wca.IMMDeviceEnumerator
+	loopback     *wca.IAudioClient
+	capture      *wca.IAudioCaptureClient
+	loopFormat   Format
+	outputID     string
+	micClient    *wca.IAudioClient
+	micCapture   *wca.IAudioCaptureClient
+	micFormat    Format
+	micOpen      bool
+	micDevice    string
+	loopFIFO     SampleFIFO
+	micFIFO      SampleFIFO
+	autoMix      []*loopClient
+	notify       *wca.IMMNotificationClient
+	devicesDirty bool
+	lastMicID    string
+	lastOutID    string
 }
 
 type silentCapturer struct{}
@@ -34,28 +41,23 @@ type silentCapturer struct{}
 func (silentCapturer) Refresh() ([]mixer.Session, []mixer.Mic, error) {
 	return nil, []mixer.Mic{{ID: "default", Name: "Default Microphone"}}, nil
 }
-func (silentCapturer) Outputs() []mixer.Mic { return []mixer.Mic{{ID: "default", Name: "Default Output"}} }
-func (silentCapturer) SetOutput(string) error { return nil }
+func (silentCapturer) Outputs() []mixer.Mic {
+	return []mixer.Mic{{ID: "default", Name: "Default Output"}}
+}
+func (silentCapturer) SetOutput(string) error      { return nil }
+func (silentCapturer) SetMicDevice(string) error   { return nil }
 func (silentCapturer) SetApp(int, int, bool) error { return nil }
 func (silentCapturer) ReadPCM(bool, string, int, int, bool) ([]int16, error) {
 	return make([]int16, CanonicalRate/50*CanonicalChannels), nil
 }
 func (silentCapturer) Close() {}
 
-func openPlatform() (Capturer, error) {
-	c, err := openWASAPI()
-	if err != nil {
-		return silentCapturer{}, nil
-	}
-	return c, nil
-}
-
 func openWASAPI() (*wasapiCapturer, error) {
-	_ = ole.CoInitializeEx(0, ole.COINIT_MULTITHREADED)
-	c := &wasapiCapturer{}
+	c := &wasapiCapturer{outputID: "auto", micDevice: "auto"}
 	if err := wca.CoCreateInstance(wca.CLSID_MMDeviceEnumerator, 0, wca.CLSCTX_ALL, wca.IID_IMMDeviceEnumerator, &c.enumerator); err != nil {
 		return nil, err
 	}
+	c.watchDevices()
 	if err := c.openLoopback(); err != nil {
 		c.Close()
 		return nil, err
@@ -64,10 +66,39 @@ func openWASAPI() (*wasapiCapturer, error) {
 }
 
 func (c *wasapiCapturer) openLoopback() error {
+	if c.outputID == "" || c.outputID == "auto" {
+		return c.openAutoLoopback()
+	}
 	return c.openLoopbackOn(c.outputID)
 }
 
+func (c *wasapiCapturer) watchDevices() {
+	c.notify = wca.NewIMMNotificationClient(wca.IMMNotificationClientCallback{
+		OnDefaultDeviceChanged: func(flow wca.EDataFlow, role wca.ERole, pwstrDeviceId string) error {
+			c.devicesDirty = true
+			diag.Printf("default audio device changed flow=%d id=%s", flow, pwstrDeviceId)
+			return nil
+		},
+		OnDeviceAdded: func(pwstrDeviceId string) error {
+			c.devicesDirty = true
+			return nil
+		},
+		OnDeviceRemoved: func(pwstrDeviceId string) error {
+			c.devicesDirty = true
+			return nil
+		},
+		OnDeviceStateChanged: func(pwstrDeviceId string, dwNewState uint64) error {
+			c.devicesDirty = true
+			return nil
+		},
+	})
+	if err := c.enumerator.RegisterEndpointNotificationCallback(c.notify); err != nil {
+		diag.Errorf("device notification register failed: %v", err)
+	}
+}
+
 func (c *wasapiCapturer) closeLoopback() {
+	c.closeAutoMix()
 	if c.loopback != nil {
 		_ = c.loopback.Stop()
 	}
@@ -81,30 +112,125 @@ func (c *wasapiCapturer) closeLoopback() {
 	}
 }
 
-func (c *wasapiCapturer) openLoopbackOn(deviceID string) error {
-	c.closeLoopback()
-	device, err := c.findRenderDevice(deviceID)
+func (c *wasapiCapturer) closeAutoMix() {
+	for _, item := range c.autoMix {
+		if item == nil {
+			continue
+		}
+		if item.client != nil {
+			_ = item.client.Stop()
+		}
+		if item.capture != nil {
+			item.capture.Release()
+		}
+		if item.client != nil {
+			item.client.Release()
+		}
+	}
+	c.autoMix = nil
+}
+
+func (c *wasapiCapturer) openAutoLoopback() error {
+	if next, err := openProcessLoopback(); err == nil && next != nil {
+		c.closeLoopback()
+		c.loopback = next.client
+		c.capture = next.capture
+		c.loopFormat = next.format
+		c.loopFIFO.Reset()
+		c.outputID = "auto"
+		return nil
+	} else if err != nil {
+		diag.Printf("process loopback unavailable, mixing active endpoints: %v", err)
+	}
+	mix, err := c.openActiveEndpointMix()
 	if err != nil {
 		return err
 	}
-	defer device.Release()
-	if err := device.Activate(wca.IID_IAudioClient, wca.CLSCTX_ALL, nil, &c.loopback); err != nil {
+	c.closeLoopback()
+	c.autoMix = mix
+	c.loopFIFO.Reset()
+	c.outputID = "auto"
+	diag.Printf("audio mode=multi-endpoint mix endpoints=%d", len(mix))
+	return nil
+}
+
+func (c *wasapiCapturer) openActiveEndpointMix() ([]*loopClient, error) {
+	outputs := c.listOutputs()
+	mix := make([]*loopClient, 0, len(outputs))
+	var firstErr error
+	for _, output := range outputs {
+		client, err := c.openLoopClient(output.ID)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			diag.Errorf("endpoint loopback failed id=%s: %v", output.ID, err)
+			continue
+		}
+		mix = append(mix, client)
+	}
+	if len(mix) == 0 {
+		if firstErr != nil {
+			return nil, firstErr
+		}
+		return nil, fmt.Errorf("no active render endpoints")
+	}
+	return mix, nil
+}
+
+type loopClient struct {
+	client  *wca.IAudioClient
+	capture *wca.IAudioCaptureClient
+	format  Format
+	fifo    SampleFIFO
+}
+
+func (c *wasapiCapturer) openLoopbackOn(deviceID string) error {
+	next, err := c.openLoopClient(deviceID)
+	if err != nil {
 		return err
+	}
+	c.closeLoopback()
+	c.loopback = next.client
+	c.capture = next.capture
+	c.loopFormat = next.format
+	c.loopFIFO.Reset()
+	c.outputID = deviceID
+	diag.Printf("audio mode=single-endpoint id=%s", deviceID)
+	return nil
+}
+
+func (c *wasapiCapturer) openLoopClient(deviceID string) (*loopClient, error) {
+	device, err := c.findRenderDevice(deviceID)
+	if err != nil {
+		return nil, err
+	}
+	defer device.Release()
+	out := &loopClient{}
+	if err := device.Activate(wca.IID_IAudioClient, wca.CLSCTX_ALL, nil, &out.client); err != nil {
+		return nil, err
 	}
 	var format *wca.WAVEFORMATEX
-	if err := c.loopback.GetMixFormat(&format); err != nil {
-		return err
+	if err := out.client.GetMixFormat(&format); err != nil {
+		out.client.Release()
+		return nil, err
 	}
-	c.loopFormat = formatFromWave(format)
-	c.loopFIFO.Reset()
-	defer ole.CoTaskMemFree(uintptr(unsafe.Pointer(format)))
-	if err := c.loopback.Initialize(wca.AUDCLNT_SHAREMODE_SHARED, wca.AUDCLNT_STREAMFLAGS_LOOPBACK, 10_000_000, 0, format, nil); err != nil {
-		return err
+	out.format = formatFromWave(format)
+	ole.CoTaskMemFree(uintptr(unsafe.Pointer(format)))
+	if err := out.client.Initialize(wca.AUDCLNT_SHAREMODE_SHARED, wca.AUDCLNT_STREAMFLAGS_LOOPBACK, 10_000_000, 0, format, nil); err != nil {
+		out.client.Release()
+		return nil, err
 	}
-	if err := c.loopback.GetService(wca.IID_IAudioCaptureClient, &c.capture); err != nil {
-		return err
+	if err := out.client.GetService(wca.IID_IAudioCaptureClient, &out.capture); err != nil {
+		out.client.Release()
+		return nil, err
 	}
-	return c.loopback.Start()
+	if err := out.client.Start(); err != nil {
+		out.capture.Release()
+		out.client.Release()
+		return nil, err
+	}
+	return out, nil
 }
 
 func (c *wasapiCapturer) findRenderDevice(deviceID string) (*wca.IMMDevice, error) {
@@ -171,32 +297,101 @@ func (c *wasapiCapturer) findCaptureDevice(deviceID string) (*wca.IMMDevice, err
 }
 
 func (c *wasapiCapturer) openMic(deviceID string) error {
-	c.closeMic()
+	if deviceID == "" || deviceID == "auto" || deviceID == "default" {
+		deviceID = "default"
+	}
 	device, err := c.findCaptureDevice(deviceID)
 	if err != nil {
 		return err
 	}
 	defer device.Release()
-	if err := device.Activate(wca.IID_IAudioClient, wca.CLSCTX_ALL, nil, &c.micClient); err != nil {
+	var client *wca.IAudioClient
+	if err := device.Activate(wca.IID_IAudioClient, wca.CLSCTX_ALL, nil, &client); err != nil {
 		return err
 	}
 	var format *wca.WAVEFORMATEX
-	if err := c.micClient.GetMixFormat(&format); err != nil {
+	if err := client.GetMixFormat(&format); err != nil {
+		client.Release()
 		return err
 	}
-	c.micFormat = formatFromWave(format)
-	defer ole.CoTaskMemFree(uintptr(unsafe.Pointer(format)))
-	if err := c.micClient.Initialize(wca.AUDCLNT_SHAREMODE_SHARED, 0, 10_000_000, 0, format, nil); err != nil {
+	parsed := formatFromWave(format)
+	ole.CoTaskMemFree(uintptr(unsafe.Pointer(format)))
+	if err := client.Initialize(wca.AUDCLNT_SHAREMODE_SHARED, 0, 10_000_000, 0, format, nil); err != nil {
+		client.Release()
 		return err
 	}
-	if err := c.micClient.GetService(wca.IID_IAudioCaptureClient, &c.micCapture); err != nil {
+	var capture *wca.IAudioCaptureClient
+	if err := client.GetService(wca.IID_IAudioCaptureClient, &capture); err != nil {
+		client.Release()
 		return err
 	}
-	if err := c.micClient.Start(); err != nil {
+	if err := client.Start(); err != nil {
+		capture.Release()
+		client.Release()
 		return err
 	}
+	c.closeMic()
+	c.micClient = client
+	c.micCapture = capture
+	c.micFormat = parsed
 	c.micOpen = true
+	if c.micDevice == "" {
+		c.micDevice = deviceID
+	}
+	var openedID string
+	_ = device.GetId(&openedID)
+	c.lastMicID = openedID
+	diag.Printf("mic opened device=%s", openedID)
 	return nil
+}
+
+func (c *wasapiCapturer) followDefaultDevices(micDevice string) {
+	if c.devicesDirty {
+		c.devicesDirty = false
+		if c.outputID == "auto" && len(c.autoMix) > 0 {
+			if mix, err := c.openActiveEndpointMix(); err == nil {
+				c.closeAutoMix()
+				c.autoMix = mix
+			}
+		}
+	}
+	if c.outputID == "default" {
+		if id := c.defaultRenderID(); id != "" && id != c.lastOutID {
+			if err := c.openLoopbackOn("default"); err == nil {
+				c.lastOutID = id
+			}
+		}
+	}
+	if !c.micOpen {
+		return
+	}
+	if micDevice == "" || micDevice == "auto" || micDevice == "default" || c.micDevice == "auto" || c.micDevice == "default" {
+		if id := c.defaultCaptureID(); id != "" && id != c.lastMicID {
+			_ = c.openMic("auto")
+		}
+	}
+}
+
+func (c *wasapiCapturer) defaultRenderID() string {
+	device, err := c.findRenderDevice("default")
+	if err != nil || device == nil {
+		return ""
+	}
+	defer device.Release()
+	var id string
+	_ = device.GetId(&id)
+	return id
+}
+
+func (c *wasapiCapturer) defaultCaptureID() string {
+	device, err := c.findCaptureDevice("default")
+	if err != nil || device == nil {
+		return ""
+	}
+	defer device.Release()
+	var id string
+	_ = device.GetId(&id)
+	return id
 }
 
 func (c *wasapiCapturer) closeMic() {
@@ -216,8 +411,6 @@ func (c *wasapiCapturer) closeMic() {
 }
 
 func (c *wasapiCapturer) Refresh() ([]mixer.Session, []mixer.Mic, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	sessions, _ := c.listSessions()
 	mics, _ := c.listMics()
 	return sessions, mics, nil
@@ -239,16 +432,36 @@ func queryIface(unk *ole.IUnknown, iid *ole.GUID) (uintptr, error) {
 }
 
 func (c *wasapiCapturer) Outputs() []mixer.Mic {
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	return c.listOutputs()
 }
 
 func (c *wasapiCapturer) SetOutput(deviceID string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.outputID = deviceID
+	if deviceID == "" {
+		deviceID = "auto"
+	}
+	if deviceID == "auto" {
+		if err := c.openAutoLoopback(); err != nil {
+			return err
+		}
+		c.outputID = "auto"
+		return nil
+	}
 	return c.openLoopbackOn(deviceID)
+}
+
+func (c *wasapiCapturer) SetMicDevice(deviceID string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if deviceID == "" {
+		deviceID = "auto"
+	}
+	c.micDevice = deviceID
+	if !c.micOpen {
+		return nil
+	}
+	return c.openMic(deviceID)
 }
 
 func (c *wasapiCapturer) listOutputs() []mixer.Mic {
@@ -444,12 +657,27 @@ func (c *wasapiCapturer) setAppOn(deviceID string, pid int, volume int, muted bo
 func (c *wasapiCapturer) ReadPCM(captureMic bool, micDevice string, micVolume int, master int, muted bool) ([]int16, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	desktop, err := readClient(c.capture, c.loopFormat)
-	if err != nil && len(desktop) == 0 {
-		desktop = nil
+	c.followDefaultDevices(micDevice)
+	var canonical []int16
+	if len(c.autoMix) > 0 {
+		parts := make([][]int16, 0, len(c.autoMix))
+		for _, item := range c.autoMix {
+			raw, err := readClient(item.capture, item.format)
+			if err != nil && len(raw) == 0 {
+				raw = nil
+			}
+			item.fifo.Push(DecodeToCanonical(raw, item.format))
+			parts = append(parts, item.fifo.TakeFrames(CanonicalChunkFrames))
+		}
+		canonical = ApplyDesktopGain(MixCanonical(parts...), master, muted)
+	} else {
+		desktop, err := readClient(c.capture, c.loopFormat)
+		if err != nil && len(desktop) == 0 {
+			desktop = nil
+		}
+		c.loopFIFO.Push(DecodeToCanonical(desktop, c.loopFormat))
+		canonical = ApplyDesktopGain(c.loopFIFO.TakeFrames(CanonicalChunkFrames), master, muted)
 	}
-	c.loopFIFO.Push(DecodeToCanonical(desktop, c.loopFormat))
-	canonical := ApplyDesktopGain(c.loopFIFO.TakeFrames(CanonicalChunkFrames), master, muted)
 	if !captureMic {
 		if c.micOpen {
 			c.closeMic()
@@ -572,16 +800,13 @@ func (c *wasapiCapturer) Close() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.closeMic()
-	if c.loopback != nil {
-		_ = c.loopback.Stop()
-	}
-	if c.capture != nil {
-		c.capture.Release()
-	}
-	if c.loopback != nil {
-		c.loopback.Release()
+	c.closeLoopback()
+	if c.notify != nil && c.enumerator != nil {
+		_ = c.enumerator.UnregisterEndpointNotificationCallback(c.notify)
+		c.notify = nil
 	}
 	if c.enumerator != nil {
 		c.enumerator.Release()
+		c.enumerator = nil
 	}
 }

@@ -26,19 +26,30 @@ export function schedulePlayTime(options: {
   nextPlayTime: number;
   startLead?: number;
   maxDrift?: number;
+  jitterHold?: number;
 }): number {
   const lead = options.startLead ?? 0.05;
   const maxDrift = options.maxDrift ?? 0.25;
+  const jitterHold = options.jitterHold ?? 0.04;
   if (!Number.isFinite(options.nextPlayTime) || options.nextPlayTime <= 0) {
     return options.currentTime + lead;
   }
   if (options.nextPlayTime < options.currentTime) {
+    const late = options.currentTime - options.nextPlayTime;
+    if (late <= jitterHold) return options.currentTime;
     return options.currentTime + lead;
   }
   if (options.nextPlayTime - options.currentTime > maxDrift) {
     return options.currentTime + lead;
   }
   return options.nextPlayTime;
+}
+
+export const STALL_TIMEOUT_MS = 2800;
+
+export function streamStalled(options: { now: number; lastBeat: number; timeoutMs?: number }): boolean {
+  if (options.lastBeat <= 0) return false;
+  return options.now - options.lastBeat >= (options.timeoutMs ?? STALL_TIMEOUT_MS);
 }
 
 export function advancePlayTime(nextPlayTime: number, duration: number): number {

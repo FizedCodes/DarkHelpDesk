@@ -18,4 +18,7 @@ func TestDefaultOptionsKeepMicOff(t *testing.T) {
 	if srv.mixer.Snapshot().CaptureMic {
 		t.Fatal("session mixer enabled mic by default")
 	}
+	if srv.mixer.Snapshot().OutputDevice != "auto" || srv.mixer.Snapshot().MicDevice != "auto" {
+		t.Fatalf("expected auto devices, got %+v", srv.mixer.Snapshot())
+	}
 }

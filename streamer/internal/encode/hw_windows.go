@@ -6,35 +6,40 @@ import (
 	"fmt"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"darkhelpdesk/streamer/internal/diag"
 )
 
 const (
-	mfVersion                         = 0x00020070
-	mftEnumFlagSyncMFT                = 0x00000001
-	mftEnumFlagHardware               = 0x00000004
-	mftEnumFlagSortAndFilter          = 0x00000040
-	mftMessageCommandFlush            = 0x00000000
-	mftMessageNotifyBeginStreaming    = 0x10000000
-	mftMessageNotifyStartOfStream     = 0x10000003
-	mftOutputStreamProvidesSamples    = 0x00000100
-	mfETransformNeedMoreInput         = 0xC00D6D72
-	mfETransformStreamChange          = 0xC00D6D61
-	clsctxInprocServer                = 0x1
+	mfVersion                      = 0x00020070
+	mftEnumFlagSyncMFT             = 0x00000001
+	mftEnumFlagHardware            = 0x00000004
+	mftEnumFlagSortAndFilter       = 0x00000040
+	mftMessageCommandFlush         = 0x00000000
+	mftMessageNotifyBeginStreaming = 0x10000000
+	mftMessageNotifyStartOfStream  = 0x10000003
+	mftOutputStreamProvidesSamples = 0x00000100
+	mfETransformNeedMoreInput      = 0xC00D6D72
+	mfETransformStreamChange       = 0xC00D6D61
+	clsctxInprocServer             = 0x1
 )
 
 type mfEncoder struct {
-	mu        sync.Mutex
-	transform uintptr
-	width     int
-	height    int
-	bitrate   int
-	frames    int
+	mu         sync.Mutex
+	transform  uintptr
+	width      int
+	height     int
+	bitrate    int
+	frames     int
 	forceKey   bool
 	sampleTime int64
 	started    int64
+	async      bool
+	events     uintptr
 }
 
 type mftOutputStreamInfo struct {
@@ -51,6 +56,10 @@ type mftOutputDataBuffer struct {
 }
 
 func openHardware() (Encoder, error) {
+	return startEncoderThread(openHardwareOnThread)
+}
+
+func openHardwareOnThread() (Encoder, error) {
 	if err := mfStartup(); err != nil {
 		return nil, err
 	}
@@ -64,13 +73,39 @@ func openHardware() (Encoder, error) {
 
 func (e *mfEncoder) openTransform() error {
 	transform, err := activateHardwareH264()
+	hardware := err == nil
 	if err != nil {
+		diag.Printf("hardware H.264 MFT unavailable: %v", err)
 		transform, err = activateSoftwareH264()
 	}
 	if err != nil {
 		return err
 	}
 	e.transform = transform
+	e.async = transformIsAsync(transform)
+	if e.async {
+		if unlockErr := unlockAsyncTransform(transform); unlockErr != nil {
+			diag.Errorf("async MFT unlock failed: %v", unlockErr)
+			release(transform)
+			e.transform = 0
+			if hardware {
+				transform, err = activateSoftwareH264()
+				if err != nil {
+					return err
+				}
+				e.transform = transform
+				e.async = transformIsAsync(transform)
+				hardware = false
+			} else {
+				return unlockErr
+			}
+		}
+	}
+	if hardware {
+		diag.Printf("H.264 encoder selected: hardware async=%v", e.async)
+	} else {
+		diag.Printf("H.264 encoder selected: software CMSH264EncoderMFT async=%v", e.async)
+	}
 	return nil
 }
 
@@ -133,6 +168,10 @@ func (e *mfEncoder) RequestKeyframe() {
 func (e *mfEncoder) Close() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.events != 0 {
+		release(e.events)
+		e.events = 0
+	}
 	if e.transform != 0 {
 		release(e.transform)
 		e.transform = 0
@@ -141,6 +180,10 @@ func (e *mfEncoder) Close() {
 }
 
 func (e *mfEncoder) configure(width, height, bitrate int) error {
+	if e.events != 0 {
+		release(e.events)
+		e.events = 0
+	}
 	if e.transform != 0 {
 		release(e.transform)
 		e.transform = 0
@@ -162,6 +205,7 @@ func (e *mfEncoder) configure(width, height, bitrate int) error {
 	setRatio(outType, guidMFMTFrameRate, 30, 1)
 	setRatio(outType, guidMFMTPixelAspect, 1, 1)
 	if hr := comCall(e.transform, 16, 0, outType, 0); hr != 0 {
+		diag.Errorf("%s", diag.HRESULT("SetOutputType", hr))
 		return fmt.Errorf("SetOutputType 0x%x", hr)
 	}
 
@@ -177,6 +221,7 @@ func (e *mfEncoder) configure(width, height, bitrate int) error {
 	setRatio(inType, guidMFMTFrameRate, 30, 1)
 	setRatio(inType, guidMFMTPixelAspect, 1, 1)
 	if hr := comCall(e.transform, 15, 0, inType, 0); hr != 0 {
+		diag.Errorf("%s", diag.HRESULT("SetInputType", hr))
 		return fmt.Errorf("SetInputType 0x%x", hr)
 	}
 	_ = codecSetBool(e.transform, guidAVEncCommonLowLatency, true)
@@ -195,8 +240,22 @@ func (e *mfEncoder) encodeNV12(nv12 []byte, key bool) ([]byte, error) {
 		return nil, err
 	}
 	defer release(sample)
+	if e.async {
+		if err := e.waitAsyncEvent(meTransformNeedInput, 40); err != nil {
+			return nil, err
+		}
+	}
 	if hr := comCall(e.transform, 24, 0, sample, 0); hr != 0 {
+		diag.Errorf("%s", diag.HRESULT("ProcessInput", hr))
 		return nil, fmt.Errorf("ProcessInput 0x%x", hr)
+	}
+	if e.async {
+		if err := e.waitAsyncEvent(meTransformHaveOutput, 40); err != nil {
+			if err == errNeedMoreInput {
+				return nil, errNeedMoreInput
+			}
+			return nil, err
+		}
 	}
 	var info mftOutputStreamInfo
 	comCall(e.transform, 7, 0, uintptr(unsafe.Pointer(&info)))
@@ -235,6 +294,7 @@ func (e *mfEncoder) encodeNV12(nv12 []byte, key bool) ([]byte, error) {
 			if len(collected) > 0 {
 				break
 			}
+			diag.Errorf("%s", diag.HRESULT("ProcessOutput", hr))
 			return nil, fmt.Errorf("ProcessOutput 0x%x", hr)
 		}
 		if len(payloadOrNil(collected)) > 0 && hr == 0 {
@@ -281,7 +341,13 @@ func activateHardwareH264() (uintptr, error) {
 		var transform uintptr
 		hr := comCall(act, 33, uintptr(unsafe.Pointer(&iidIMFTransform)), uintptr(unsafe.Pointer(&transform)))
 		release(act)
-		if hr == 0 && transform != 0 && !transformIsAsync(transform) {
+		if hr == 0 && transform != 0 {
+			if transformIsAsync(transform) {
+				if err := unlockAsyncTransform(transform); err != nil {
+					release(transform)
+					continue
+				}
+			}
 			for j := i + 1; j < count; j++ {
 				release(ptrs[j])
 			}
@@ -297,6 +363,62 @@ func activateHardwareH264() (uintptr, error) {
 type mftRegisterTypeInfo struct {
 	Major windows.GUID
 	Sub   windows.GUID
+}
+
+const (
+	meTransformNeedInput  = 601
+	meTransformHaveOutput = 602
+	mfEventFlagNoWait     = 0x00000001
+)
+
+func unlockAsyncTransform(transform uintptr) error {
+	var attrs uintptr
+	if hr := comCall(transform, 8, uintptr(unsafe.Pointer(&attrs))); hr != 0 || attrs == 0 {
+		return fmt.Errorf("GetAttributes 0x%x", hr)
+	}
+	defer release(attrs)
+	key := guid(0xe5666d6b, 0x3422, 0x4eb6, 0xa4, 0x21, 0xda, 0x7d, 0xb1, 0xf8, 0xe2, 0x07)
+	if hr := comCall(attrs, 21, uintptr(unsafe.Pointer(&key)), 1); hr != 0 {
+		return fmt.Errorf("MF_TRANSFORM_ASYNC_UNLOCK 0x%x", hr)
+	}
+	return nil
+}
+
+func (e *mfEncoder) eventGenerator() uintptr {
+	if e.events != 0 {
+		return e.events
+	}
+	gen, err := queryInterface(e.transform, &iidIMFMediaEventGenerator)
+	if err != nil {
+		return 0
+	}
+	e.events = gen
+	return gen
+}
+
+func (e *mfEncoder) waitAsyncEvent(want uint32, tries int) error {
+	gen := e.eventGenerator()
+	if gen == 0 {
+		return fmt.Errorf("async MFT has no event generator")
+	}
+	for i := 0; i < tries; i++ {
+		var event uintptr
+		hr := comCall(gen, 3, mfEventFlagNoWait, uintptr(unsafe.Pointer(&event)))
+		if hr == 0 && event != 0 {
+			var kind uint32
+			comCall(event, 3, uintptr(unsafe.Pointer(&kind)))
+			release(event)
+			if kind == want {
+				return nil
+			}
+			continue
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if want == meTransformHaveOutput {
+		return errNeedMoreInput
+	}
+	return fmt.Errorf("timed out waiting for MFT event %d", want)
 }
 
 func transformIsAsync(transform uintptr) bool {
@@ -532,22 +654,23 @@ func guid(d1 uint32, d2, d3 uint16, b ...byte) windows.GUID {
 }
 
 var (
-	iidIMFTransform              = guid(0xbf94c121, 0x5b05, 0x4e6f, 0x80, 0x00, 0xba, 0x59, 0x89, 0x61, 0x41, 0x4d)
-	iidICodecAPI                 = guid(0x901db4c7, 0x31ce, 0x41a2, 0x85, 0xdc, 0x8f, 0xa0, 0xbf, 0x41, 0xb8, 0xda)
-	clsidCMSH264EncoderMFT       = guid(0x6ca50344, 0x051a, 0x4ded, 0x97, 0x79, 0xa4, 0x33, 0x05, 0x16, 0x5e, 0x35)
-	guidMFTCategoryVideoEncoder  = guid(0xf79eac7d, 0xe545, 0x4387, 0xbd, 0xee, 0xd6, 0x47, 0xd7, 0xbd, 0xe4, 0x2a)
-	guidMFMediaTypeVideo         = guid(0x73646976, 0x0000, 0x0010, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71)
-	guidMFVideoFormatNV12        = guid(0x3231564e, 0x0000, 0x0010, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71)
-	guidMFVideoFormatH264        = guid(0x34363248, 0x0000, 0x0010, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71)
-	guidMFMTMajorType            = guid(0x48eba18e, 0xf8c9, 0x4687, 0xbf, 0x11, 0x0a, 0x74, 0xc9, 0xf9, 0x6a, 0x8f)
-	guidMFMTSubtype              = guid(0xf7e34c9a, 0x42e8, 0x4714, 0xb7, 0x4b, 0xcb, 0x29, 0xd7, 0x2c, 0x35, 0xe5)
-	guidMFMTAvgBitrate           = guid(0x20332624, 0xfb0d, 0x4d9e, 0xbd, 0x0d, 0xcb, 0xf6, 0x78, 0x6c, 0x10, 0x2e)
-	guidMFMTFrameSize            = guid(0x1652c33d, 0xd6b2, 0x4012, 0xb8, 0x34, 0x72, 0x03, 0x08, 0x49, 0xa3, 0x7d)
-	guidMFMTFrameRate            = guid(0xc459a2e8, 0x3d2c, 0x4e44, 0xb1, 0x32, 0xfe, 0xe5, 0x15, 0x6c, 0x7b, 0xb0)
-	guidMFMTPixelAspect          = guid(0xc6376a1e, 0x8d0a, 0x4027, 0xbe, 0x45, 0x6d, 0x9a, 0x0a, 0xd3, 0x9b, 0xb6)
-	guidMFMTInterlaceMode        = guid(0xe2724bb8, 0xe676, 0x4806, 0xb4, 0xb2, 0xa8, 0xd6, 0xef, 0xb4, 0x4c, 0xcd)
-	guidMFMTMpeg2Profile         = guid(0xad76a80b, 0x2d5c, 0x4e0b, 0xb3, 0x75, 0x64, 0xe5, 0x20, 0x13, 0x70, 0x36)
-	guidAVEncCommonLowLatency    = guid(0x9d3ecd55, 0x89e8, 0x490a, 0x97, 0x0a, 0x0c, 0x95, 0x48, 0xd5, 0xa5, 0x6e)
-	guidAVEncCommonMeanBitRate   = guid(0xf7222374, 0x2144, 0x4815, 0xb5, 0x50, 0xa3, 0x7f, 0x8e, 0x12, 0xee, 0x52)
-	guidAVEncVideoForceKeyFrame  = guid(0x398c1b98, 0x8353, 0x475a, 0x9e, 0xf2, 0x8f, 0x26, 0x5d, 0x26, 0x03, 0x45)
+	iidIMFTransform             = guid(0xbf94c121, 0x5b05, 0x4e6f, 0x80, 0x00, 0xba, 0x59, 0x89, 0x61, 0x41, 0x4d)
+	iidIMFMediaEventGenerator   = guid(0x2cd0bd52, 0xbcd5, 0x4b89, 0xb6, 0x2c, 0xea, 0xdc, 0x0c, 0x03, 0x1e, 0x7d)
+	iidICodecAPI                = guid(0x901db4c7, 0x31ce, 0x41a2, 0x85, 0xdc, 0x8f, 0xa0, 0xbf, 0x41, 0xb8, 0xda)
+	clsidCMSH264EncoderMFT      = guid(0x6ca50344, 0x051a, 0x4ded, 0x97, 0x79, 0xa4, 0x33, 0x05, 0x16, 0x5e, 0x35)
+	guidMFTCategoryVideoEncoder = guid(0xf79eac7d, 0xe545, 0x4387, 0xbd, 0xee, 0xd6, 0x47, 0xd7, 0xbd, 0xe4, 0x2a)
+	guidMFMediaTypeVideo        = guid(0x73646976, 0x0000, 0x0010, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71)
+	guidMFVideoFormatNV12       = guid(0x3231564e, 0x0000, 0x0010, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71)
+	guidMFVideoFormatH264       = guid(0x34363248, 0x0000, 0x0010, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71)
+	guidMFMTMajorType           = guid(0x48eba18e, 0xf8c9, 0x4687, 0xbf, 0x11, 0x0a, 0x74, 0xc9, 0xf9, 0x6a, 0x8f)
+	guidMFMTSubtype             = guid(0xf7e34c9a, 0x42e8, 0x4714, 0xb7, 0x4b, 0xcb, 0x29, 0xd7, 0x2c, 0x35, 0xe5)
+	guidMFMTAvgBitrate          = guid(0x20332624, 0xfb0d, 0x4d9e, 0xbd, 0x0d, 0xcb, 0xf6, 0x78, 0x6c, 0x10, 0x2e)
+	guidMFMTFrameSize           = guid(0x1652c33d, 0xd6b2, 0x4012, 0xb8, 0x34, 0x72, 0x03, 0x08, 0x49, 0xa3, 0x7d)
+	guidMFMTFrameRate           = guid(0xc459a2e8, 0x3d2c, 0x4e44, 0xb1, 0x32, 0xfe, 0xe5, 0x15, 0x6c, 0x7b, 0xb0)
+	guidMFMTPixelAspect         = guid(0xc6376a1e, 0x8d0a, 0x4027, 0xbe, 0x45, 0x6d, 0x9a, 0x0a, 0xd3, 0x9b, 0xb6)
+	guidMFMTInterlaceMode       = guid(0xe2724bb8, 0xe676, 0x4806, 0xb4, 0xb2, 0xa8, 0xd6, 0xef, 0xb4, 0x4c, 0xcd)
+	guidMFMTMpeg2Profile        = guid(0xad76a80b, 0x2d5c, 0x4e0b, 0xb3, 0x75, 0x64, 0xe5, 0x20, 0x13, 0x70, 0x36)
+	guidAVEncCommonLowLatency   = guid(0x9d3ecd55, 0x89e8, 0x490a, 0x97, 0x0a, 0x0c, 0x95, 0x48, 0xd5, 0xa5, 0x6e)
+	guidAVEncCommonMeanBitRate  = guid(0xf7222374, 0x2144, 0x4815, 0xb5, 0x50, 0xa3, 0x7f, 0x8e, 0x12, 0xee, 0x52)
+	guidAVEncVideoForceKeyFrame = guid(0x398c1b98, 0x8353, 0x475a, 0x9e, 0xf2, 0x8f, 0x26, 0x5d, 0x26, 0x03, 0x45)
 )

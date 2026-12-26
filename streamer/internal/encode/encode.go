@@ -5,6 +5,8 @@ import (
 	"image"
 	"image/jpeg"
 	"sync"
+
+	"darkhelpdesk/streamer/internal/diag"
 )
 
 type Encoded struct {
@@ -27,30 +29,57 @@ type Encoder interface {
 
 func Open() Encoder {
 	if enc, err := openHardware(); err == nil && enc != nil {
+		diag.Printf("opened H.264 encoder codec=%s", enc.Codec())
 		return &fallbackEncoder{hardware: enc, software: jpegEncoder{}}
+	} else if err != nil {
+		diag.Printf("H.264 encoder unavailable, using JPEG: %v", err)
 	}
 	return jpegEncoder{}
 }
 
 func JPEG() Encoder { return jpegEncoder{} }
 
+const jpegFallbackAfter = 8
+
 type fallbackEncoder struct {
-	hardware Encoder
-	software jpegEncoder
+	mu        sync.Mutex
+	hardware  Encoder
+	software  jpegEncoder
+	fails     int
+	reason    string
+	usingJPEG bool
 }
 
 func (e *fallbackEncoder) Encode(width, height int, bgra []byte, quality int) (Encoded, error) {
-	if e.hardware != nil {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.hardware != nil && !e.usingJPEG {
 		out, err := e.hardware.Encode(width, height, bgra, quality)
 		if err == nil && out.Buffering {
+			e.fails = 0
 			return out, nil
 		}
 		if err == errNeedMoreInput {
+			e.fails = 0
 			return Encoded{Codec: "h264", Buffering: true, Width: width, Height: height}, nil
 		}
 		if err == nil && len(out.Bytes) > 0 {
+			e.fails = 0
+			e.reason = ""
 			return out, nil
 		}
+		e.fails++
+		if err != nil {
+			e.reason = err.Error()
+		} else {
+			e.reason = "h264 encoder returned an empty frame"
+		}
+		diag.Errorf("h264 encode failed consecutive=%d: %s", e.fails, e.reason)
+		if !ConsecutiveJPEGFallback(e.fails, jpegFallbackAfter) {
+			return Encoded{Codec: e.hardware.Codec(), Buffering: true, Width: width, Height: height}, nil
+		}
+		e.usingJPEG = true
+		diag.Errorf("falling back to JPEG after %d consecutive H.264 failures: %s", e.fails, e.reason)
 	}
 	return e.software.Encode(width, height, bgra, quality)
 }
@@ -62,10 +91,18 @@ func (e *fallbackEncoder) RequestKeyframe() {
 }
 
 func (e *fallbackEncoder) Codec() string {
-	if e.hardware != nil {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.hardware != nil && !e.usingJPEG {
 		return e.hardware.Codec()
 	}
 	return "jpeg"
+}
+
+func (e *fallbackEncoder) Reason() string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.reason
 }
 
 func (e *fallbackEncoder) Close() {
@@ -163,16 +200,40 @@ func ScaleForViewport(width, height int, bgra []byte, monitorID string) (int, in
 		dstH = 1
 	}
 	dst := make([]byte, dstW*dstH*4)
-	for y := 0; y < dstH; y++ {
-		srcY := y * height / dstH
-		for x := 0; x < dstW; x++ {
-			srcX := x * width / dstW
-			si := (srcY*width + srcX) * 4
-			di := (y*dstW + x) * 4
-			copy(dst[di:di+4], bgra[si:si+4])
+	workers := 4
+	var wg sync.WaitGroup
+	rows := (dstH + workers - 1) / workers
+	for w := 0; w < workers; w++ {
+		y0 := w * rows
+		y1 := y0 + rows
+		if y1 > dstH {
+			y1 = dstH
 		}
+		if y0 >= y1 {
+			continue
+		}
+		wg.Add(1)
+		go func(start, end int) {
+			defer wg.Done()
+			for y := start; y < end; y++ {
+				srcY := y * height / dstH
+				srcRow := srcY * width * 4
+				dstRow := y * dstW * 4
+				for x := 0; x < dstW; x++ {
+					si := srcRow + (x*width/dstW)*4
+					di := dstRow + x*4
+					copy(dst[di:di+4], bgra[si:si+4])
+				}
+			}
+		}(y0, y1)
 	}
+	wg.Wait()
 	return dstW, dstH, dst
+}
+
+// ReasonReporter is implemented by encoders that can explain a JPEG fallback.
+type ReasonReporter interface {
+	Reason() string
 }
 
 var errInvalidFrame = errString("invalid frame")

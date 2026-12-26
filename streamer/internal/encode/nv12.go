@@ -35,8 +35,8 @@ func BGRAToNV12(width, height int, bgra []byte) []byte {
 					r := int(bgra[i+2])
 					yPlane[y*width+x] = byte(clamp8((66*r+129*g+25*b+128)>>8 + 16))
 					if y%2 == 0 && x%2 == 0 {
-						u := clamp8(((-38*r-74*g+112*b+128)>>8) + 128)
-						v := clamp8(((112*r-94*g-18*b+128)>>8) + 128)
+						u := clamp8(((-38*r - 74*g + 112*b + 128) >> 8) + 128)
+						v := clamp8(((112*r - 94*g - 18*b + 128) >> 8) + 128)
 						uv := (y/2)*width + x
 						uvPlane[uv] = byte(u)
 						uvPlane[uv+1] = byte(v)

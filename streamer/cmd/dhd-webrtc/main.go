@@ -3,8 +3,8 @@ package main
 import (
 	"flag"
 	"log"
-	"os"
 
+	"darkhelpdesk/streamer/internal/diag"
 	"darkhelpdesk/streamer/internal/protocol"
 	"darkhelpdesk/streamer/internal/session"
 )
@@ -16,7 +16,8 @@ func main() {
 	lowData := flag.Bool("low-data", false, "reduce fps and JPEG quality")
 	flag.Parse()
 
-	log.SetOutput(os.Stderr)
+	diag.Init()
+	defer diag.Close()
 	srv, err := session.New(session.Options{
 		Listen:  *listen,
 		Monitor: *monitor,
@@ -24,10 +25,11 @@ func main() {
 		LowData: *lowData,
 	})
 	if err != nil {
+		diag.Errorf("startup failed: %v", err)
 		log.Fatal(err)
 	}
 	defer srv.Close()
-	log.Printf("DarkHelpDesk WebRTC streamer listening on %s (mic default %v)", *listen, protocol.DefaultMicEnabled())
+	diag.Printf("DarkHelpDesk WebRTC streamer listening on %s codec=%s mic default %v", *listen, srv.Codec(), protocol.DefaultMicEnabled())
 	if err := srv.ListenAndServe(); err != nil {
 		log.Fatal(err)
 	}

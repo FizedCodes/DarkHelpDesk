@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { defaultMicCapture, encodeJson, encodePacket, PacketReader, PacketType } from "../server/src/remote/webrtc-protocol.js";
-import { startWebrtcScript, webrtcCleanupScript } from "../server/src/remote/webrtc.js";
+import { startWebrtcScript, webrtcCleanupScript, webrtcOrphanCleanupScript } from "../server/src/remote/webrtc.js";
 import { PROBE_OFFLINE_STREAK, ProbeService } from "../server/src/hosts/probe.js";
 import { DashboardStore } from "../server/src/dashboard/store.js";
 import { isTransientSshError, openLoopbackForward } from "../server/src/ssh/client.js";
@@ -35,6 +35,10 @@ describe("WebRTC protocol and mixer defaults", () => {
     expect(cleanup).toContain("Unregister-ScheduledTask");
     expect(cleanup).toContain("WEBRTC_CLEANUP_OK");
     expect(cleanup).not.toContain("Remove-Item -Recurse -Force $remoteDir");
+    const orphans = webrtcOrphanCleanupScript();
+    expect(orphans).toContain("State -eq 'Running'");
+    expect(orphans).toContain("$live.Count -eq 0");
+    expect(orphans).not.toContain("Get-ScheduledTask -TaskName 'DHDWebRTC*' -ErrorAction SilentlyContinue | ForEach-Object {\n  Stop-ScheduledTask");
   });
 });
 
