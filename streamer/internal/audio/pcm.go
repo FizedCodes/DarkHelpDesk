@@ -1,0 +1,211 @@
+package audio
+
+import "math"
+
+const (
+	CanonicalRate     = 48000
+	CanonicalChannels = 2
+	PCMURate          = 8000
+)
+
+// Format describes a WASAPI mix format.
+type Format struct {
+	SampleRate int
+	Channels   int
+	Bits       int
+	Float      bool
+}
+
+func (f Format) BytesPerFrame() int {
+	channels := f.Channels
+	if channels < 1 {
+		channels = 1
+	}
+	bits := f.Bits
+	if bits < 8 {
+		bits = 16
+	}
+	return channels * ((bits + 7) / 8)
+}
+
+// DecodeToCanonical converts interleaved PCM/float samples to 48 kHz stereo int16.
+func DecodeToCanonical(raw []byte, format Format) []int16 {
+	if len(raw) == 0 {
+		return nil
+	}
+	channels := format.Channels
+	if channels < 1 {
+		channels = 1
+	}
+	rate := format.SampleRate
+	if rate < 1 {
+		rate = CanonicalRate
+	}
+	frames := len(raw) / format.BytesPerFrame()
+	if frames == 0 {
+		return nil
+	}
+	stereo := make([]int16, frames*2)
+	for i := 0; i < frames; i++ {
+		left := sampleAt(raw, format, i, 0)
+		right := left
+		if channels > 1 {
+			right = sampleAt(raw, format, i, 1)
+		}
+		stereo[i*2] = left
+		stereo[i*2+1] = right
+	}
+	if rate == CanonicalRate {
+		return stereo
+	}
+	return ResampleStereo(stereo, rate, CanonicalRate)
+}
+
+func sampleAt(raw []byte, format Format, frame, channel int) int16 {
+	channels := format.Channels
+	if channels < 1 {
+		channels = 1
+	}
+	if channel >= channels {
+		channel = channels - 1
+	}
+	bits := format.Bits
+	if bits < 8 {
+		bits = 16
+	}
+	width := (bits + 7) / 8
+	offset := (frame*channels + channel) * width
+	if offset+width > len(raw) {
+		return 0
+	}
+	if format.Float && bits == 32 {
+		bits32 := uint32(raw[offset]) | uint32(raw[offset+1])<<8 | uint32(raw[offset+2])<<16 | uint32(raw[offset+3])<<24
+		value := math.Float32frombits(bits32)
+		if value > 1 {
+			value = 1
+		}
+		if value < -1 {
+			value = -1
+		}
+		return int16(value * 32767)
+	}
+	switch width {
+	case 1:
+		return int16(int(raw[offset])-128) << 8
+	case 2:
+		return int16(uint16(raw[offset]) | uint16(raw[offset+1])<<8)
+	case 3:
+		v := int32(raw[offset]) | int32(raw[offset+1])<<8 | int32(raw[offset+2])<<16
+		if v&0x800000 != 0 {
+			v |= ^0xffffff
+		}
+		return int16(v >> 8)
+	default:
+		v := int32(uint32(raw[offset]) | uint32(raw[offset+1])<<8 | uint32(raw[offset+2])<<16 | uint32(raw[offset+3])<<24)
+		return int16(v >> 16)
+	}
+}
+
+// ResampleStereo linearly resamples interleaved stereo int16 audio.
+func ResampleStereo(in []int16, fromRate, toRate int) []int16 {
+	if fromRate <= 0 || toRate <= 0 || len(in) < 2 {
+		return append([]int16(nil), in...)
+	}
+	if fromRate == toRate {
+		return append([]int16(nil), in...)
+	}
+	inFrames := len(in) / 2
+	outFrames := int(math.Round(float64(inFrames) * float64(toRate) / float64(fromRate)))
+	if outFrames < 1 {
+		outFrames = 1
+	}
+	out := make([]int16, outFrames*2)
+	for i := 0; i < outFrames; i++ {
+		src := float64(i) * float64(fromRate) / float64(toRate)
+		i0 := int(src)
+		if i0 >= inFrames {
+			i0 = inFrames - 1
+		}
+		i1 := i0 + 1
+		if i1 >= inFrames {
+			i1 = inFrames - 1
+		}
+		frac := src - float64(i0)
+		for ch := 0; ch < 2; ch++ {
+			a := float64(in[i0*2+ch])
+			b := float64(in[i1*2+ch])
+			out[i*2+ch] = int16(a + (b-a)*frac)
+		}
+	}
+	return out
+}
+
+// MixStereo adds mic into desktop with gain and soft clipping.
+func MixStereo(desktop, mic []int16, micGain float32) []int16 {
+	n := len(desktop)
+	if len(mic) < n {
+		n = len(mic)
+	}
+	n -= n % 2
+	out := make([]int16, len(desktop))
+	copy(out, desktop)
+	for i := 0; i < n; i++ {
+		mixed := float64(desktop[i]) + float64(mic[i])*float64(micGain)
+		out[i] = softClip(mixed)
+	}
+	return out
+}
+
+func softClip(sample float64) int16 {
+	const limit = 32767.0
+	if sample > limit {
+		sample = limit + (sample-limit)/(1+(sample-limit)/limit)
+	} else if sample < -limit {
+		sample = -limit + (sample+limit)/(1+(-sample-limit)/limit)
+	}
+	if sample > 32767 {
+		sample = 32767
+	}
+	if sample < -32768 {
+		sample = -32768
+	}
+	return int16(sample)
+}
+
+// ToPCMUMono downmixes 48 kHz stereo to 8 kHz mono mu-law for the browser player.
+func ToPCMUMono(stereo48 []int16) []byte {
+	if len(stereo48) < 2 {
+		return EncodePCMU(make([]int16, 160))
+	}
+	mono := make([]int16, len(stereo48)/2)
+	for i := 0; i < len(mono); i++ {
+		mono[i] = int16((int32(stereo48[i*2]) + int32(stereo48[i*2+1])) / 2)
+	}
+	down := resampleMono(mono, CanonicalRate, PCMURate)
+	return EncodePCMU(down)
+}
+
+func resampleMono(in []int16, fromRate, toRate int) []int16 {
+	if fromRate == toRate || len(in) == 0 {
+		return in
+	}
+	outFrames := int(math.Round(float64(len(in)) * float64(toRate) / float64(fromRate)))
+	if outFrames < 1 {
+		outFrames = 1
+	}
+	out := make([]int16, outFrames)
+	for i := 0; i < outFrames; i++ {
+		src := float64(i) * float64(fromRate) / float64(toRate)
+		i0 := int(src)
+		if i0 >= len(in) {
+			i0 = len(in) - 1
+		}
+		i1 := i0 + 1
+		if i1 >= len(in) {
+			i1 = len(in) - 1
+		}
+		frac := src - float64(i0)
+		out[i] = int16(float64(in[i0]) + (float64(in[i1])-float64(in[i0]))*frac)
+	}
+	return out
+}

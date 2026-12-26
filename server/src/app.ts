@@ -64,6 +64,7 @@ export async function createContext(env: EnvConfig): Promise<AppContext> {
   const jobs = new JobStore();
   const auth = new AuthService(env.dashboardPin, env.sessionSecret);
   const ssh = new SshGateway(dashboard, env.probeTimeoutMs);
+  probes.setLiveSshCheck((hostId) => ssh.hasLiveConnection(hostId));
   const screenshots = new ScreenshotCache(env.screenshotCacheDir);
   await screenshots.ensure();
   const remote: RemoteServices = {

@@ -49,6 +49,11 @@ type monitorInfo struct {
 
 type gdiCapturer struct {
 	monitors []protocol.Monitor
+	hdc      uintptr
+	mem      uintptr
+	bmp      uintptr
+	width    int
+	height   int
 }
 
 func openGDI() (*gdiCapturer, error) {
@@ -100,23 +105,10 @@ func (c *gdiCapturer) Capture(monitorID string) (Frame, error) {
 	if w <= 0 || h <= 0 {
 		return Frame{}, fmt.Errorf("invalid capture bounds")
 	}
-	hdc, _, _ := procGetDC.Call(0)
-	if hdc == 0 {
-		return Frame{}, fmt.Errorf("GetDC failed")
+	if err := c.ensureSurface(w, h); err != nil {
+		return Frame{}, err
 	}
-	defer procReleaseDC.Call(0, hdc)
-	mem, _, _ := procCreateCompatDC.Call(hdc)
-	if mem == 0 {
-		return Frame{}, fmt.Errorf("CreateCompatibleDC failed")
-	}
-	defer procDeleteDC.Call(mem)
-	bmp, _, _ := procCreateCompatBmp.Call(hdc, uintptr(w), uintptr(h))
-	if bmp == 0 {
-		return Frame{}, fmt.Errorf("CreateCompatibleBitmap failed")
-	}
-	defer procDeleteObject.Call(bmp)
-	procSelectObject.Call(mem, bmp)
-	procBitBlt.Call(mem, 0, 0, uintptr(w), uintptr(h), hdc, uintptr(x), uintptr(y), srccopy)
+	procBitBlt.Call(c.mem, 0, 0, uintptr(w), uintptr(h), c.hdc, uintptr(x), uintptr(y), srccopy)
 
 	bgra := make([]byte, w*h*4)
 	type bitmapInfoHeader struct {
@@ -133,11 +125,51 @@ func (c *gdiCapturer) Capture(monitorID string) (Frame, error) {
 		ClrImportant  uint32
 	}
 	hdr := bitmapInfoHeader{Size: 40, Width: int32(w), Height: -int32(h), Planes: 1, BitCount: 32}
-	procGetDIBits.Call(mem, bmp, 0, uintptr(h), uintptr(unsafe.Pointer(&bgra[0])), uintptr(unsafe.Pointer(&hdr)), dibRGBColors)
+	procGetDIBits.Call(c.mem, c.bmp, 0, uintptr(h), uintptr(unsafe.Pointer(&bgra[0])), uintptr(unsafe.Pointer(&hdr)), dibRGBColors)
 	return Frame{Width: w, Height: h, BGRA: bgra, X: x, Y: y}, nil
 }
 
-func (c *gdiCapturer) Close() {}
+func (c *gdiCapturer) ensureSurface(w, h int) error {
+	if c.hdc != 0 && c.mem != 0 && c.bmp != 0 && c.width == w && c.height == h {
+		return nil
+	}
+	c.releaseSurface()
+	hdc, _, _ := procGetDC.Call(0)
+	if hdc == 0 {
+		return fmt.Errorf("GetDC failed")
+	}
+	mem, _, _ := procCreateCompatDC.Call(hdc)
+	if mem == 0 {
+		procReleaseDC.Call(0, hdc)
+		return fmt.Errorf("CreateCompatibleDC failed")
+	}
+	bmp, _, _ := procCreateCompatBmp.Call(hdc, uintptr(w), uintptr(h))
+	if bmp == 0 {
+		procDeleteDC.Call(mem)
+		procReleaseDC.Call(0, hdc)
+		return fmt.Errorf("CreateCompatibleBitmap failed")
+	}
+	procSelectObject.Call(mem, bmp)
+	c.hdc, c.mem, c.bmp, c.width, c.height = hdc, mem, bmp, w, h
+	return nil
+}
+
+func (c *gdiCapturer) releaseSurface() {
+	if c.bmp != 0 {
+		procDeleteObject.Call(c.bmp)
+		c.bmp = 0
+	}
+	if c.mem != 0 {
+		procDeleteDC.Call(c.mem)
+		c.mem = 0
+	}
+	if c.hdc != 0 {
+		procReleaseDC.Call(0, c.hdc)
+		c.hdc = 0
+	}
+}
+
+func (c *gdiCapturer) Close() { c.releaseSurface() }
 
 func virtualBounds(monitors []protocol.Monitor) (int, int, int, int) {
 	if len(monitors) == 0 {

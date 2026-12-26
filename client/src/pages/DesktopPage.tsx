@@ -10,6 +10,8 @@ import { ProgressBanner } from "../components/ProgressBanner";
 import { useRelay } from "../components/RelayContext";
 import { attachWebrtcViewer, type WebrtcViewerHandle } from "../webrtcSession";
 import { remoteDesktopProgressDetail } from "../webrtcTransport";
+import { desktopAudioState, unlockDesktopAudio } from "../desktopAudio";
+import { canRefreshDisplays, formatLiveStats, monitorPickerVisible } from "../desktopUi";
 import { withHostParam } from "../hostQuery";
 import {
   formatHotkey,
@@ -71,6 +73,8 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
   const [mixerOpen, setMixerOpen] = useState(false);
   const [mixer, setMixer] = useState<MixerState>(DEFAULT_MIXER);
   const [transport, setTransport] = useState<"webrtc" | "ws" | null>(null);
+  const [liveStats, setLiveStats] = useState<{ fps: number; mbps: number } | null>(null);
+  const [audioSuspended, setAudioSuspended] = useState(false);
   const liveRef = useRef(false);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [status, setStatus] = useState<SessionStatus>("Idle");
@@ -106,7 +110,8 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
   }, [relayEnabled]);
 
   const detectMonitors = async () => {
-    if (!selected?.status?.online) return;
+    if (!selected) return;
+    if (!canRefreshDisplays({ online: Boolean(selected.status?.online), live: liveRef.current || status === "Live", connecting })) return;
     setDetecting(true);
     try {
       const data = await api<{ monitors: MonitorBounds[] }>(`/api/hosts/${selected.id}/vnc/monitors`);
@@ -119,10 +124,12 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
   };
 
   useEffect(() => {
-    setMonitors([]);
-    setMonitor("all");
+    if (!liveRef.current && status !== "Live" && !connecting) {
+      setMonitors([]);
+      setMonitor("all");
+    }
     setViewOnly(true);
-    if (selected?.status?.online) void detectMonitors();
+    if (selected) void detectMonitors();
     if (selected) {
       void api<{ latest: CachedCapture | null }>(`/api/hosts/${selected.id}/screenshots/cache`)
         .then((data) => setPreviewCache(data.latest))
@@ -225,6 +232,9 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
               setStatus("Disconnected");
             },
             onTransport: (mode) => setTransport(mode),
+            onStats: (stats) => setLiveStats(stats),
+            quality,
+            monitor,
             onMixer: (raw) => {
               const payloadMixer = raw as {
                 sessions?: MixerState["sessions"];
@@ -303,8 +313,12 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
     if (!selected) return;
     const nextEngine = forced ?? engine;
     if (forced) setEngine(forced);
+    unlockDesktopAudio();
+    setAudioSuspended(desktopAudioState() === "suspended");
     await disconnect();
     setConnecting(true);
+    void reloadHosts().catch(() => undefined);
+    void detectMonitors();
     setStatus("Connecting");
     setSessionError(null);
     try {
@@ -482,7 +496,7 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
   const showPreview = preview && !live;
 
   return (
-    <div className={`flex flex-col gap-3 ${popout ? "h-full" : "h-[calc(100vh-8rem)]"}`}>
+    <div className={`flex flex-col gap-3 ${popout ? "h-full" : "min-h-[calc(100vh-6rem)]"}`}>
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold">Remote Desktop</h1>
@@ -608,6 +622,18 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
                   ? "● Disconnected"
                   : "Idle"}
         </span>
+        {live && liveStats ? <span className="status-pill status-pill-live">{formatLiveStats(liveStats.fps, liveStats.mbps)}</span> : null}
+        {audioSuspended || desktopAudioState() === "suspended" ? (
+          <button
+            className="btn text-xs"
+            onClick={() => {
+              unlockDesktopAudio();
+              setAudioSuspended(false);
+            }}
+          >
+            Click to unmute audio
+          </button>
+        ) : null}
       </div>
       <div className="flex flex-wrap items-center gap-2">
         {monitors.length > 0 ? (
@@ -616,7 +642,13 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
             <div className="text-[10px] text-[var(--muted)]">{monitors.length} displays</div>
           </button>
         ) : (
-          <div className="text-xs text-[var(--muted)]">{detecting ? "Detecting displays…" : "Displays load when the PC is online"}</div>
+          <div className="text-xs text-[var(--muted)]">
+            {detecting
+              ? "Detecting displays…"
+              : monitorPickerVisible({ online: Boolean(selected?.status?.online), live, connecting, monitorCount: monitors.length })
+                ? "Detecting displays…"
+                : "Displays load when the PC is online"}
+          </div>
         )}
         {monitorBoxes.map((item, index) => (
           <button
@@ -633,7 +665,7 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
             </div>
           </button>
         ))}
-        <button className="btn text-xs" onClick={() => void detectMonitors()} disabled={!selected?.status?.online || detecting}>
+        <button className="btn text-xs" onClick={() => void detectMonitors()} disabled={!canRefreshDisplays({ online: Boolean(selected?.status?.online), live, connecting }) || detecting}>
           {detecting ? "Refreshing…" : "Refresh displays"}
         </button>
         {monitors.length > 1 ? (
@@ -664,7 +696,7 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
           Sync local clipboard
         </button>
       </div>
-      <div ref={stageRef} className={`panel relative min-h-0 flex-1 overflow-hidden ${live ? "desktop-live bg-black" : "desktop-preview bg-[#0b1016]"}`}>
+      <div ref={stageRef} className={`panel relative min-h-[62vh] flex-1 overflow-auto ${live ? "desktop-live bg-black" : "desktop-preview bg-[#0b1016]"}`}>
         {showPreview ? (
           <div className="absolute inset-0 z-10 flex gap-2 overflow-auto p-2">
             {(previewMonitors.length > 0 ? previewMonitors : orderedMonitors).length > 0 ? (

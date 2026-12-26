@@ -6,6 +6,7 @@ import { useHosts } from "./HostContext";
 import { HostPicker } from "./HostPicker";
 import { LogDrawer } from "./LogDrawer";
 import { useRelay } from "./RelayContext";
+import { readSidebarCollapsed, writeSidebarCollapsed } from "../desktopUi";
 
 const links = [
   { to: "/", label: "Fleet" },
@@ -33,6 +34,15 @@ export function Layout({
   const { relayEnabled, toggleRelay } = useRelay();
   const pathLabel = socks5Enabled ? "SOCKS5" : "Direct";
   const [device, setDevice] = useState<DeviceIdentity | null>(null);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => readSidebarCollapsed());
+
+  const toggleSidebar = () => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      writeSidebarCollapsed(next);
+      return next;
+    });
+  };
 
   useEffect(() => {
     setDevice(null);
@@ -61,7 +71,7 @@ export function Layout({
 
   return (
     <div className="flex h-screen flex-col overflow-hidden md:flex-row">
-      <aside className="flex w-full shrink-0 flex-col border-b border-[var(--line)] bg-[#10141b] md:h-screen md:w-[230px] md:border-b-0 md:border-r">
+      <aside className={`flex w-full shrink-0 flex-col border-b border-[var(--line)] bg-[#10141b] md:h-screen md:border-b-0 md:border-r ${sidebarCollapsed ? "md:hidden" : "md:w-[230px]"}`}>
         <div className="px-5 py-4 md:py-5">
           <div className="text-xs uppercase tracking-[0.22em] text-[var(--accent)]">Lab Panel</div>
           <div className="mt-1 text-xl font-semibold">DarkHelpDesk</div>
@@ -92,6 +102,9 @@ export function Layout({
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 border-b border-[var(--line)] bg-[#10141b]/95 px-4 py-3 md:px-6">
           <div className="flex min-w-0 flex-wrap items-center gap-3">
+            <button className="btn text-xs" onClick={toggleSidebar}>
+              {sidebarCollapsed ? "Show Sidebar" : "Hide Sidebar"}
+            </button>
             <div>
               <div className="text-[10px] uppercase tracking-[0.16em] text-[var(--muted)]">Client PC</div>
               <HostPicker hosts={visibleHosts} selected={selected} onChange={setHost} />

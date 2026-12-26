@@ -20,6 +20,7 @@ type Options struct {
 	Listen  string
 	Monitor string
 	FPS     int
+	Quality int
 	LowData bool
 }
 
@@ -31,6 +32,7 @@ type Server struct {
 	input   input.Injector
 	mixer   *mixer.State
 	mu      sync.Mutex
+	writeMu sync.Mutex
 	running bool
 }
 
@@ -40,6 +42,9 @@ func New(opt Options) (*Server, error) {
 	}
 	if opt.FPS <= 0 {
 		opt.FPS = 30
+	}
+	if opt.Quality <= 0 {
+		opt.Quality = 6
 	}
 	if opt.LowData && opt.FPS > 12 {
 		opt.FPS = 12
@@ -147,6 +152,9 @@ func (s *Server) handleMessage(conn net.Conn, pc *webrtc.PeerConnection, msg pro
 		if msg.FPS > 0 {
 			s.opt.FPS = msg.FPS
 		}
+		if msg.Quality > 0 {
+			s.opt.Quality = msg.Quality
+		}
 		s.opt.LowData = msg.LowData
 		s.mu.Unlock()
 	case "mouse":
@@ -182,37 +190,105 @@ func (s *Server) handleMessage(conn net.Conn, pc *webrtc.PeerConnection, msg pro
 	}
 }
 
+type capturedFrame struct {
+	frame   capture.Frame
+	monitor string
+	quality int
+}
+
+type encodedFrame struct {
+	kind byte
+	data []byte
+}
+
 func (s *Server) pumpMedia(conn net.Conn, done <-chan struct{}) {
-	for {
-		s.mu.Lock()
-		fps := s.opt.FPS
-		monitor := s.opt.Monitor
-		low := s.opt.LowData
-		s.mu.Unlock()
-		if fps <= 0 {
-			fps = 30
-		}
-		frame, err := s.cap.Capture(monitor)
-		if err == nil {
-			quality := 72
-			if low {
-				quality = 48
+	latestCap := make(chan capturedFrame, 1)
+	latestEnc := make(chan encodedFrame, 1)
+	workers := 3
+	var wg sync.WaitGroup
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		defer close(latestCap)
+		for {
+			s.mu.Lock()
+			fps := s.opt.FPS
+			monitor := s.opt.Monitor
+			low := s.opt.LowData
+			slider := s.opt.Quality
+			s.mu.Unlock()
+			if fps <= 0 {
+				fps = 30
 			}
-			encoded, encErr := s.enc.Encode(frame.Width, frame.Height, frame.BGRA, quality)
-			if encErr == nil {
+			if low && fps > 12 {
+				fps = 12
+			}
+			frame, err := s.cap.Capture(monitor)
+			if err == nil {
+				item := capturedFrame{frame: frame, monitor: monitor, quality: encode.QualityFromSlider(slider, low)}
+				select {
+				case <-latestCap:
+				default:
+				}
+				select {
+				case latestCap <- item:
+				default:
+				}
+			}
+			select {
+			case <-done:
+				return
+			case <-time.After(time.Second / time.Duration(fps)):
+			}
+		}
+	}()
+
+	var encodeWG sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		encodeWG.Add(1)
+		go func() {
+			defer encodeWG.Done()
+			for item := range latestCap {
+				width, height, bgra := encode.ScaleForViewport(item.frame.Width, item.frame.Height, item.frame.BGRA, item.monitor)
+				encoded, err := s.enc.Encode(width, height, bgra, item.quality)
+				if err != nil {
+					continue
+				}
 				kind := protocol.TypeVideo
 				if encoded.JPEG {
 					kind = protocol.TypeJPEG
 				}
-				_ = protocol.WritePacket(conn, kind, encoded.Bytes)
+				out := encodedFrame{kind: kind, data: encoded.Bytes}
+				select {
+				case <-latestEnc:
+				default:
+				}
+				select {
+				case latestEnc <- out:
+				default:
+				}
 			}
-		}
-		select {
-		case <-done:
-			return
-		case <-time.After(time.Second / time.Duration(fps)):
-		}
+		}()
 	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		encodeWG.Wait()
+		close(latestEnc)
+	}()
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for item := range latestEnc {
+			s.writeMu.Lock()
+			_ = protocol.WritePacket(conn, item.kind, item.data)
+			s.writeMu.Unlock()
+		}
+	}()
+
+	wg.Wait()
 }
 
 func (s *Server) pumpAudio(conn net.Conn, done <-chan struct{}) {
@@ -238,7 +314,9 @@ func (s *Server) pumpAudio(conn net.Conn, done <-chan struct{}) {
 					pcm[i] = int16(int(pcm[i]) * snap.Master / 100)
 				}
 			}
+			s.writeMu.Lock()
 			_ = protocol.WritePacket(conn, protocol.TypeAudio, audio.EncodePCMU(pcm))
+			s.writeMu.Unlock()
 		}
 	}
 }
@@ -261,6 +339,8 @@ func (s *Server) writeMixer(w io.Writer) {
 	for _, item := range snap.Mics {
 		mics = append(mics, protocol.MicDevice{ID: item.ID, Name: item.Name})
 	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	_ = protocol.WriteJSON(w, protocol.Message{
 		Type:       "mixer",
 		Sessions:   sessions,

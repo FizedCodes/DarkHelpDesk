@@ -158,6 +158,11 @@ export class SshGateway {
     return pathLabel(this.dashboard.getSocks5().enabled);
   }
 
+  hasLiveConnection(hostId: string): boolean {
+    const pooled = this.pool.get(hostId);
+    return Boolean(pooled && !pooled.closed);
+  }
+
   async resolveReachable(host: FriendHost): Promise<RouteAttempt> {
     const plan = this.plan(host);
     const errors: string[] = [];
@@ -559,7 +564,11 @@ export async function probeAttempt(
   attempt: RouteAttempt,
   timeoutMs: number,
 ): Promise<{ online: boolean; latencyMs: number | null; error: string | null }> {
-  return sshBannerProbe(attempt.endpoint.host, attempt.endpoint.port, timeoutMs, attempt.socks5);
+  const { reachabilityProbe } = await import("./reachability.js");
+  if (attempt.socks5?.enabled) {
+    return sshBannerProbe(attempt.endpoint.host, attempt.endpoint.port, timeoutMs, attempt.socks5);
+  }
+  return reachabilityProbe(attempt.endpoint.host, attempt.endpoint.port, timeoutMs);
 }
 
 export async function connectAttempt(

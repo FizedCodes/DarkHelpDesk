@@ -11,6 +11,7 @@ import (
 	"darkhelpdesk/streamer/internal/mixer"
 	"github.com/go-ole/go-ole"
 	"github.com/moutend/go-wca/pkg/wca"
+	"golang.org/x/sys/windows"
 )
 
 type wasapiCapturer struct {
@@ -18,8 +19,10 @@ type wasapiCapturer struct {
 	enumerator *wca.IMMDeviceEnumerator
 	loopback   *wca.IAudioClient
 	capture    *wca.IAudioCaptureClient
+	loopFormat Format
 	micClient  *wca.IAudioClient
 	micCapture *wca.IAudioCaptureClient
+	micFormat  Format
 	micOpen    bool
 }
 
@@ -57,8 +60,10 @@ func openWASAPI() (*wasapiCapturer, error) {
 
 func (c *wasapiCapturer) openLoopback() error {
 	var device *wca.IMMDevice
-	if err := c.enumerator.GetDefaultAudioEndpoint(wca.ERender, wca.EConsole, &device); err != nil {
-		return err
+	if err := c.enumerator.GetDefaultAudioEndpoint(wca.ERender, wca.EMultimedia, &device); err != nil {
+		if err := c.enumerator.GetDefaultAudioEndpoint(wca.ERender, wca.EConsole, &device); err != nil {
+			return err
+		}
 	}
 	defer device.Release()
 	if err := device.Activate(wca.IID_IAudioClient, wca.CLSCTX_ALL, nil, &c.loopback); err != nil {
@@ -68,6 +73,7 @@ func (c *wasapiCapturer) openLoopback() error {
 	if err := c.loopback.GetMixFormat(&format); err != nil {
 		return err
 	}
+	c.loopFormat = formatFromWave(format)
 	defer ole.CoTaskMemFree(uintptr(unsafe.Pointer(format)))
 	if err := c.loopback.Initialize(wca.AUDCLNT_SHAREMODE_SHARED, wca.AUDCLNT_STREAMFLAGS_LOOPBACK, 10_000_000, 0, format, nil); err != nil {
 		return err
@@ -124,6 +130,7 @@ func (c *wasapiCapturer) openMic(deviceID string) error {
 	if err := c.micClient.GetMixFormat(&format); err != nil {
 		return err
 	}
+	c.micFormat = formatFromWave(format)
 	defer ole.CoTaskMemFree(uintptr(unsafe.Pointer(format)))
 	if err := c.micClient.Initialize(wca.AUDCLNT_SHAREMODE_SHARED, 0, 10_000_000, 0, format, nil); err != nil {
 		return err
@@ -212,6 +219,7 @@ func (c *wasapiCapturer) listSessions() ([]mixer.Session, error) {
 		_ = ctl2.GetProcessId(&pid)
 		var name string
 		_ = ctl.GetDisplayName(&name)
+		name = mixer.FriendlyProcessName(processImageName(pid), name, int(pid))
 		volume := 100
 		muted := false
 		if volRaw, err := queryIface(&ctl.IUnknown, wca.IID_ISimpleAudioVolume); err == nil {
@@ -224,16 +232,13 @@ func (c *wasapiCapturer) listSessions() ([]mixer.Session, error) {
 			muted = mute
 			vol.Release()
 		}
-		if name == "" {
-			name = fmt.Sprintf("PID %d", pid)
-		}
 		if pid != 0 {
 			out = append(out, mixer.Session{PID: int(pid), Name: name, Volume: volume, Muted: muted})
 		}
 		ctl2.Release()
 		ctl.Release()
 	}
-	return out, nil
+	return mixer.DedupSessions(out), nil
 }
 
 func (c *wasapiCapturer) listMics() ([]mixer.Mic, error) {
@@ -254,7 +259,11 @@ func (c *wasapiCapturer) listMics() ([]mixer.Mic, error) {
 		}
 		var id string
 		_ = device.GetId(&id)
-		out = append(out, mixer.Mic{ID: id, Name: id})
+		name := deviceFriendlyName(device)
+		if name == "" {
+			name = "Microphone"
+		}
+		out = append(out, mixer.Mic{ID: id, Name: name})
 		device.Release()
 	}
 	if len(out) == 0 {
@@ -313,44 +322,55 @@ func (c *wasapiCapturer) SetApp(pid int, volume int, muted bool) error {
 func (c *wasapiCapturer) ReadPCM(captureMic bool, micDevice string, micVolume int) ([]int16, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	desktop, err := readClient(c.capture)
+	desktop, err := readClient(c.capture, c.loopFormat)
 	if err != nil {
-		desktop = make([]int16, 160)
+		desktop = nil
 	}
+	canonical := DecodeToCanonical(desktop, c.loopFormat)
+	if len(canonical) == 0 {
+		canonical = make([]int16, CanonicalRate/50*CanonicalChannels)
+	}
+	mono := stereoToPCMUFrames(canonical)
 	if !captureMic {
 		if c.micOpen {
 			c.closeMic()
 		}
-		return desktop, nil
+		return mono, nil
 	}
 	if !c.micOpen {
 		if err := c.openMic(micDevice); err != nil {
-			return desktop, nil
+			return mono, nil
 		}
 	}
-	mic, err := readClient(c.micCapture)
+	micRaw, err := readClient(c.micCapture, c.micFormat)
 	if err != nil {
-		return desktop, nil
+		return mono, nil
 	}
-	gain := float32(micVolume) / 100
-	n := len(desktop)
-	if len(mic) < n {
-		n = len(mic)
-	}
-	for i := 0; i < n; i++ {
-		mixed := int32(desktop[i]) + int32(float32(mic[i])*gain)
-		if mixed > 32767 {
-			mixed = 32767
-		}
-		if mixed < -32768 {
-			mixed = -32768
-		}
-		desktop[i] = int16(mixed)
-	}
-	return desktop, nil
+	mic := DecodeToCanonical(micRaw, c.micFormat)
+	mixed := MixStereo(canonical, mic, float32(micVolume)/100)
+	return stereoToPCMUFrames(mixed), nil
 }
 
-func readClient(capture *wca.IAudioCaptureClient) ([]int16, error) {
+func stereoToPCMUFrames(stereo []int16) []int16 {
+	if len(stereo) < 2 {
+		return make([]int16, 160)
+	}
+	mono := make([]int16, len(stereo)/2)
+	for i := 0; i < len(mono); i++ {
+		mono[i] = int16((int32(stereo[i*2]) + int32(stereo[i*2+1])) / 2)
+	}
+	return resampleMono(mono, CanonicalRate, PCMURate)
+}
+
+func bytesToInt16(raw []byte) []int16 {
+	out := make([]int16, len(raw)/2)
+	for i := 0; i < len(out); i++ {
+		out[i] = int16(uint16(raw[i*2]) | uint16(raw[i*2+1])<<8)
+	}
+	return out
+}
+
+func readClient(capture *wca.IAudioCaptureClient, format Format) ([]byte, error) {
 	if capture == nil {
 		return nil, fmt.Errorf("capture client missing")
 	}
@@ -359,7 +379,7 @@ func readClient(capture *wca.IAudioCaptureClient) ([]int16, error) {
 		return nil, err
 	}
 	if packet == 0 {
-		return make([]int16, 160), nil
+		return nil, nil
 	}
 	var data *byte
 	var frames uint32
@@ -368,15 +388,102 @@ func readClient(capture *wca.IAudioCaptureClient) ([]int16, error) {
 		return nil, err
 	}
 	defer capture.ReleaseBuffer(frames)
-	if frames == 0 || data == nil {
-		return make([]int16, 160), nil
+	if frames == 0 || data == nil || flags&wca.AUDCLNT_BUFFERFLAGS_SILENT != 0 {
+		return nil, nil
 	}
-	raw := unsafe.Slice((*int16)(unsafe.Pointer(data)), int(frames)*2)
-	mono := make([]int16, frames)
-	for i := 0; i < int(frames); i++ {
-		mono[i] = raw[i*2]
+	width := format.BytesPerFrame()
+	if width <= 0 {
+		width = 4
 	}
-	return mono, nil
+	raw := unsafe.Slice(data, int(frames)*width)
+	out := make([]byte, len(raw))
+	copy(out, raw)
+	return out, nil
+}
+
+func formatFromWave(format *wca.WAVEFORMATEX) Format {
+	if format == nil {
+		return Format{SampleRate: CanonicalRate, Channels: 2, Bits: 32, Float: true}
+	}
+	out := Format{
+		SampleRate: int(format.NSamplesPerSec),
+		Channels:   int(format.NChannels),
+		Bits:       int(format.WBitsPerSample),
+		Float:      format.WFormatTag == 3, // WAVE_FORMAT_IEEE_FLOAT
+	}
+	if format.WFormatTag == 0xFFFE && format.CbSize >= 22 { // WAVE_FORMAT_EXTENSIBLE
+		ext := (*waveFormatExtensible)(unsafe.Pointer(format))
+		if ext.SubFormat.Data1 == 3 {
+			out.Float = true
+		}
+		if ext.SubFormat.Data1 == 1 {
+			out.Float = false
+		}
+	}
+	if out.SampleRate == 0 {
+		out.SampleRate = CanonicalRate
+	}
+	if out.Channels == 0 {
+		out.Channels = 2
+	}
+	if out.Bits == 0 {
+		out.Bits = 16
+	}
+	return out
+}
+
+type waveFormatExtensible struct {
+	Format     wca.WAVEFORMATEX
+	Samples    uint16
+	ChannelMask uint32
+	SubFormat  ole.GUID
+}
+
+func processImageName(pid uint32) string {
+	if pid == 0 {
+		return ""
+	}
+	handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if err != nil {
+		return ""
+	}
+	defer windows.CloseHandle(handle)
+	buf := make([]uint16, 260)
+	size := uint32(len(buf))
+	if err := windows.QueryFullProcessImageName(handle, 0, &buf[0], &size); err != nil {
+		return ""
+	}
+	return windows.UTF16ToString(buf[:size])
+}
+
+func deviceFriendlyName(device *wca.IMMDevice) string {
+	var store *wca.IPropertyStore
+	if err := device.OpenPropertyStore(wca.STGM_READ, &store); err != nil || store == nil {
+		return ""
+	}
+	defer store.Release()
+	var value wca.PROPVARIANT
+	key := wca.PKEY_Device_FriendlyName
+	if err := store.GetValue(&key, &value); err != nil {
+		return ""
+	}
+	return propVariantString(value)
+}
+
+func propVariantString(value wca.PROPVARIANT) string {
+	raw := (*[24]byte)(unsafe.Pointer(&value))
+	vt := uint16(raw[0]) | uint16(raw[1])<<8
+	if vt != 31 { // VT_LPWSTR
+		return ""
+	}
+	ptr := uintptr(0)
+	for i := 0; i < 8; i++ {
+		ptr |= uintptr(raw[8+i]) << (8 * i)
+	}
+	if ptr == 0 {
+		return ""
+	}
+	return windows.UTF16PtrToString((*uint16)(unsafe.Pointer(ptr)))
 }
 
 func (c *wasapiCapturer) Close() {

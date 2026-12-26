@@ -1,5 +1,6 @@
 import net from "node:net";
 import type { DashboardStore } from "../dashboard/store.js";
+import { icmpPing, reachabilityProbe } from "../ssh/reachability.js";
 import { socks5Connect } from "../ssh/socks.js";
 import { attemptLabel, planRoutes } from "../ssh/routes.js";
 import type { FriendHost, HostStatus, Socks5Prefs } from "../types.js";
@@ -52,6 +53,18 @@ export async function sshBannerProbe(
   } finally {
     socket?.destroy();
   }
+}
+
+async function probeSocksAfterIcmp(
+  host: string,
+  port: number,
+  timeoutMs: number,
+  socks5: Socks5Prefs,
+  ping: typeof icmpPing = icmpPing,
+): Promise<{ online: boolean; latencyMs: number | null; error: string | null }> {
+  const icmp = await ping(host, Math.max(timeoutMs, 1500));
+  if (icmp.online) return icmp;
+  return sshBannerProbe(host, port, timeoutMs, socks5);
 }
 
 function connectTcp(host: string, port: number, timeoutMs: number): Promise<net.Socket> {
@@ -121,7 +134,13 @@ export class ProbeService {
     private readonly intervalMs: number,
     private readonly listHosts: () => Promise<FriendHost[]>,
     private readonly dashboard: DashboardStore,
+    private liveSsh: ((hostId: string) => boolean) | null = null,
+    private ping: typeof icmpPing = icmpPing,
   ) {}
+
+  setLiveSshCheck(check: (hostId: string) => boolean): void {
+    this.liveSsh = check;
+  }
 
   /**
    * Record a successful SSH session without waiting for the next banner probe.
@@ -186,9 +205,28 @@ export class ProbeService {
       return status;
     }
 
+    if (this.liveSsh?.(host.id)) {
+      this.failStreak.set(host.id, 0);
+      const status: HostStatus = {
+        hostId: host.id,
+        online: true,
+        lastSeen: now,
+        lastChecked: now,
+        latencyMs: previous.latencyMs,
+        error: null,
+        activeRoute: previous.activeRoute ?? "lab",
+        activeRouteLabel: previous.activeRouteLabel ?? "Direct",
+        routeMode: "lab",
+      };
+      this.statuses.set(host.id, status);
+      return status;
+    }
+
     const errors: string[] = [];
     for (const attempt of plan.attempts) {
-      const result = await sshBannerProbe(attempt.endpoint.host, attempt.endpoint.port, this.timeoutMs, attempt.socks5);
+      const result = attempt.socks5?.enabled
+        ? await probeSocksAfterIcmp(attempt.endpoint.host, attempt.endpoint.port, this.timeoutMs, attempt.socks5, this.ping)
+        : await reachabilityProbe(attempt.endpoint.host, attempt.endpoint.port, this.timeoutMs, this.ping);
       if (result.online) {
         this.failStreak.set(host.id, 0);
         const status: HostStatus = {

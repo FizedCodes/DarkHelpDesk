@@ -65,10 +65,16 @@ describe("Remote Desktop errors never mark a host offline", () => {
     const dashboard = new DashboardStore(env.dashboardPath);
     await dashboard.load();
     const host = { id: "rd-host", ...parseHostInput({ ...sampleHost, routes: { lab: { host: "127.0.0.1", port: ssh.port } } }) };
-    const probes = new ProbeService(300, 60000, async () => [host], dashboard);
+    let pingOnline = true;
+    const probes = new ProbeService(300, 60000, async () => [host], dashboard, null, async () => ({
+      online: pingOnline,
+      latencyMs: pingOnline ? 1 : null,
+      error: pingOnline ? null : "icmp failed",
+    }));
     const online = await probes.probeHost(host);
     expect(online.online).toBe(true);
     await ssh.close();
+    pingOnline = false;
     const missed = await probes.probeHost(host);
     expect(missed.online).toBe(true);
     expect(PROBE_OFFLINE_STREAK).toBe(3);

@@ -148,8 +148,10 @@ async function handleWebrtc(
           const msg = JSON.parse(packet.payload.toString("utf8")) as StreamerMessage;
           sendMedia(MediaKind.json, Buffer.from(JSON.stringify(msg), "utf8"));
           if (wsRelay) sendBrowser(msg);
-        } else if (packet.kind === PacketType.jpeg || packet.kind === PacketType.video) {
+        } else if (packet.kind === PacketType.jpeg) {
           sendMedia(MediaKind.jpeg, packet.payload);
+        } else if (packet.kind === PacketType.video) {
+          sendMedia(MediaKind.video, packet.payload);
         } else if (packet.kind === PacketType.audio) {
           sendMedia(MediaKind.audio, packet.payload);
         }

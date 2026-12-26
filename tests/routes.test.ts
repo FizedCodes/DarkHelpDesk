@@ -8,7 +8,10 @@ import { makeTempEnv, sampleHost } from "./helpers.js";
 
 function listenBanner(banner: string | null): Promise<{ port: number; close: () => Promise<void> }> {
   return new Promise((resolve, reject) => {
+    const sockets = new Set<net.Socket>();
     const server = net.createServer((socket) => {
+      sockets.add(socket);
+      socket.on("close", () => sockets.delete(socket));
       if (banner) socket.write(`${banner}\r\n`);
     });
     server.once("error", reject);
@@ -22,6 +25,7 @@ function listenBanner(banner: string | null): Promise<{ port: number; close: () 
         port: address.port,
         close: () =>
           new Promise((done, fail) => {
+            for (const socket of sockets) socket.destroy();
             server.close((err) => (err ? fail(err) : done()));
           }),
       });
@@ -30,7 +34,10 @@ function listenBanner(banner: string | null): Promise<{ port: number; close: () 
 }
 
 function listenSocks(targetPort: number): Promise<{ port: number; close: () => Promise<void> }> {
+  const sockets = new Set<net.Socket>();
   const server = net.createServer((socket) => {
+    sockets.add(socket);
+    socket.on("close", () => sockets.delete(socket));
     let stage: "greeting" | "connect" | "pipe" = "greeting";
     let dest: net.Socket | null = null;
     let pending = Buffer.alloc(0);
@@ -67,6 +74,7 @@ function listenSocks(targetPort: number): Promise<{ port: number; close: () => P
         port: address.port,
         close: () =>
           new Promise((done, fail) => {
+            for (const socket of sockets) socket.destroy();
             server.close((err) => (err ? fail(err) : done()));
           }),
       });
@@ -167,7 +175,11 @@ describe("SSH route planning and Lab SOCKS5 probes", () => {
       id: "probe-host",
       ...parseHostInput(sampleHost),
     };
-    const probes = new ProbeService(300, 60000, async () => [host], dashboard);
+    const probes = new ProbeService(300, 60000, async () => [host], dashboard, null, async () => ({
+      online: false,
+      latencyMs: null,
+      error: "icmp failed",
+    }));
     const offline = await probes.probeHost(host);
     expect(offline.online).toBe(false);
 
@@ -182,7 +194,7 @@ describe("SSH route planning and Lab SOCKS5 probes", () => {
     await sshSocks.close();
   });
 
-  it("marks a direct host online only after the SSH banner arrives", async () => {
+  it("marks a direct host online from ICMP without opening SSH", async () => {
     const ssh = await listenBanner("SSH-2.0-OpenSSH_9.6");
     const { env } = await makeTempEnv();
     const dashboard = new DashboardStore(env.dashboardPath);

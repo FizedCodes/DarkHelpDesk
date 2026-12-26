@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"image"
 	"image/jpeg"
+	"sync"
 )
 
 type Encoded struct {
@@ -21,32 +22,128 @@ type Encoder interface {
 
 func Open() Encoder {
 	if enc, err := openHardware(); err == nil && enc != nil {
-		return enc
+		return &fallbackEncoder{hardware: enc, software: jpegEncoder{}}
 	}
 	return jpegEncoder{}
 }
 
+type fallbackEncoder struct {
+	hardware Encoder
+	software jpegEncoder
+}
+
+func (e *fallbackEncoder) Encode(width, height int, bgra []byte, quality int) (Encoded, error) {
+	if e.hardware != nil {
+		out, err := e.hardware.Encode(width, height, bgra, quality)
+		if err == nil && len(out.Bytes) > 0 {
+			return out, nil
+		}
+	}
+	return e.software.Encode(width, height, bgra, quality)
+}
+
+func (e *fallbackEncoder) Close() {
+	if e.hardware != nil {
+		e.hardware.Close()
+	}
+}
+
 type jpegEncoder struct{}
 
+var rgbaPool = sync.Pool{New: func() any { return []byte(nil) }}
+
 func (jpegEncoder) Encode(width, height int, bgra []byte, quality int) (Encoded, error) {
-	img := image.NewRGBA(image.Rect(0, 0, width, height))
+	if width <= 0 || height <= 0 || len(bgra) < width*height*4 {
+		return Encoded{}, errInvalidFrame
+	}
+	need := width * height * 4
+	buf := rgbaPool.Get().([]byte)
+	if cap(buf) < need {
+		buf = make([]byte, need)
+	} else {
+		buf = buf[:need]
+	}
 	for i := 0; i < width*height; i++ {
-		img.Pix[i*4+0] = bgra[i*4+2]
-		img.Pix[i*4+1] = bgra[i*4+1]
-		img.Pix[i*4+2] = bgra[i*4+0]
-		img.Pix[i*4+3] = 255
+		src := i * 4
+		buf[src+0] = bgra[src+2]
+		buf[src+1] = bgra[src+1]
+		buf[src+2] = bgra[src+0]
+		buf[src+3] = 255
 	}
-	if quality < 30 {
-		quality = 30
-	}
-	if quality > 90 {
-		quality = 90
-	}
-	var buf bytes.Buffer
-	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: quality}); err != nil {
+	img := image.RGBA{Pix: buf, Stride: width * 4, Rect: image.Rect(0, 0, width, height)}
+	quality = clampQuality(quality)
+	var out bytes.Buffer
+	out.Grow(width * height / 4)
+	err := jpeg.Encode(&out, &img, &jpeg.Options{Quality: quality})
+	rgbaPool.Put(buf[:0])
+	if err != nil {
 		return Encoded{}, err
 	}
-	return Encoded{Codec: "jpeg", Bytes: buf.Bytes(), Width: width, Height: height, JPEG: true}, nil
+	return Encoded{Codec: "jpeg", Bytes: out.Bytes(), Width: width, Height: height, JPEG: true}, nil
 }
 
 func (jpegEncoder) Close() {}
+
+func clampQuality(quality int) int {
+	if quality < 30 {
+		return 30
+	}
+	if quality > 90 {
+		return 90
+	}
+	return quality
+}
+
+// QualityFromSlider maps the Remote Desktop 1-9 slider onto JPEG quality.
+func QualityFromSlider(slider int, lowData bool) int {
+	quality := 68
+	switch {
+	case slider <= 1:
+		quality = 40
+	case slider <= 3:
+		quality = 50
+	case slider <= 4:
+		quality = 58
+	case slider <= 6:
+		quality = 68
+	default:
+		quality = 80
+	}
+	if lowData && quality > 48 {
+		quality = 48
+	}
+	return quality
+}
+
+// ScaleForViewport downscales the combined "all monitors" view to about 1920px wide.
+// Single-monitor views keep native resolution.
+func ScaleForViewport(width, height int, bgra []byte, monitorID string) (int, int, []byte) {
+	if monitorID != "" && monitorID != "all" {
+		return width, height, bgra
+	}
+	if width <= 1920 || width <= 0 || height <= 0 {
+		return width, height, bgra
+	}
+	dstW := 1920
+	dstH := height * dstW / width
+	if dstH < 1 {
+		dstH = 1
+	}
+	dst := make([]byte, dstW*dstH*4)
+	for y := 0; y < dstH; y++ {
+		srcY := y * height / dstH
+		for x := 0; x < dstW; x++ {
+			srcX := x * width / dstW
+			si := (srcY*width + srcX) * 4
+			di := (y*dstW + x) * 4
+			copy(dst[di:di+4], bgra[si:si+4])
+		}
+	}
+	return dstW, dstH, dst
+}
+
+var errInvalidFrame = errString("invalid frame")
+
+type errString string
+
+func (e errString) Error() string { return string(e) }
