@@ -1,3 +1,5 @@
+import { MediaKind } from "./webrtcTransport";
+
 export interface H264Frame {
   keyframe: boolean;
   timestampMs: number;
@@ -106,4 +108,12 @@ export function canUseWebCodecs(videoDecoder: unknown = typeof VideoDecoder === 
 export function videoPath(options: { webCodecs: boolean; receivedH264: boolean; decoderFailed: boolean }): "h264" | "jpeg" {
   if (options.webCodecs && options.receivedH264 && !options.decoderFailed) return "h264";
   return "jpeg";
+}
+
+export function mediaDecodeTarget(kind: number): "h264" | "jpeg" | "audio" | "json" | "other" {
+  if (kind === MediaKind.json) return "json";
+  if (kind === MediaKind.audio) return "audio";
+  if (kind === MediaKind.videoH264) return "h264";
+  if (kind === MediaKind.jpeg || kind === MediaKind.video) return "jpeg";
+  return "other";
 }

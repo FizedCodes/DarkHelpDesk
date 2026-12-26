@@ -25,6 +25,8 @@ type wasapiCapturer struct {
 	micCapture *wca.IAudioCaptureClient
 	micFormat  Format
 	micOpen    bool
+	loopFIFO   SampleFIFO
+	micFIFO    SampleFIFO
 }
 
 type silentCapturer struct{}
@@ -94,6 +96,7 @@ func (c *wasapiCapturer) openLoopbackOn(deviceID string) error {
 		return err
 	}
 	c.loopFormat = formatFromWave(format)
+	c.loopFIFO.Reset()
 	defer ole.CoTaskMemFree(uintptr(unsafe.Pointer(format)))
 	if err := c.loopback.Initialize(wca.AUDCLNT_SHAREMODE_SHARED, wca.AUDCLNT_STREAMFLAGS_LOOPBACK, 10_000_000, 0, format, nil); err != nil {
 		return err
@@ -209,6 +212,7 @@ func (c *wasapiCapturer) closeMic() {
 		c.micClient = nil
 	}
 	c.micOpen = false
+	c.micFIFO.Reset()
 }
 
 func (c *wasapiCapturer) Refresh() ([]mixer.Session, []mixer.Mic, error) {
@@ -441,13 +445,11 @@ func (c *wasapiCapturer) ReadPCM(captureMic bool, micDevice string, micVolume in
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	desktop, err := readClient(c.capture, c.loopFormat)
-	if err != nil {
+	if err != nil && len(desktop) == 0 {
 		desktop = nil
 	}
-	canonical := DecodeToCanonical(desktop, c.loopFormat)
-	if len(canonical) == 0 {
-		canonical = make([]int16, CanonicalRate/50*CanonicalChannels)
-	}
+	c.loopFIFO.Push(DecodeToCanonical(desktop, c.loopFormat))
+	canonical := c.loopFIFO.TakeFrames(CanonicalChunkFrames)
 	if !captureMic {
 		if c.micOpen {
 			c.closeMic()
@@ -460,10 +462,11 @@ func (c *wasapiCapturer) ReadPCM(captureMic bool, micDevice string, micVolume in
 		}
 	}
 	micRaw, err := readClient(c.micCapture, c.micFormat)
-	if err != nil {
-		return canonical, nil
+	if err != nil && len(micRaw) == 0 {
+		micRaw = nil
 	}
-	mic := DecodeToCanonical(micRaw, c.micFormat)
+	c.micFIFO.Push(DecodeToCanonical(micRaw, c.micFormat))
+	mic := c.micFIFO.TakeFrames(CanonicalChunkFrames)
 	return MixStereo(canonical, mic, float32(micVolume)/100), nil
 }
 
@@ -471,32 +474,34 @@ func readClient(capture *wca.IAudioCaptureClient, format Format) ([]byte, error)
 	if capture == nil {
 		return nil, fmt.Errorf("capture client missing")
 	}
-	var packet uint32
-	if err := capture.GetNextPacketSize(&packet); err != nil {
-		return nil, err
+	var out []byte
+	for {
+		var packet uint32
+		if err := capture.GetNextPacketSize(&packet); err != nil {
+			return out, err
+		}
+		if packet == 0 {
+			return out, nil
+		}
+		var data *byte
+		var frames uint32
+		var flags uint32
+		if err := capture.GetBuffer(&data, &frames, &flags, nil, nil); err != nil {
+			return out, err
+		}
+		width := format.BytesPerFrame()
+		if width <= 0 {
+			width = 4
+		}
+		var raw []byte
+		if flags&wca.AUDCLNT_BUFFERFLAGS_SILENT == 0 && data != nil && frames > 0 {
+			raw = unsafe.Slice(data, int(frames)*width)
+		}
+		out = append(out, CaptureBytes(raw, int(frames), format, flags)...)
+		if err := capture.ReleaseBuffer(frames); err != nil {
+			return out, err
+		}
 	}
-	if packet == 0 {
-		return nil, nil
-	}
-	var data *byte
-	var frames uint32
-	var flags uint32
-	if err := capture.GetBuffer(&data, &frames, &flags, nil, nil); err != nil {
-		return nil, err
-	}
-	defer capture.ReleaseBuffer(frames)
-	if frames == 0 {
-		return nil, nil
-	}
-	width := format.BytesPerFrame()
-	if width <= 0 {
-		width = 4
-	}
-	var raw []byte
-	if flags&wca.AUDCLNT_BUFFERFLAGS_SILENT == 0 && data != nil {
-		raw = unsafe.Slice(data, int(frames)*width)
-	}
-	return CaptureBytes(raw, int(frames), format, flags), nil
 }
 
 func formatFromWave(format *wca.WAVEFORMATEX) Format {

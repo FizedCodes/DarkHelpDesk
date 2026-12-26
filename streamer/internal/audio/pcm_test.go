@@ -58,6 +58,45 @@ func TestDownsampleStereoLowData(t *testing.T) {
 	}
 }
 
+func stereoPacket(frames int, start int16) []byte {
+	raw := make([]byte, frames*4)
+	for i := 0; i < frames; i++ {
+		sample := start + int16(i)
+		binary.LittleEndian.PutUint16(raw[i*4:], uint16(sample))
+		binary.LittleEndian.PutUint16(raw[i*4+2:], uint16(sample+1))
+	}
+	return raw
+}
+
+func TestDrainTenMsPacketsIntoTwentyMsFrames(t *testing.T) {
+	format := Format{SampleRate: 48000, Channels: 2, Bits: 16}
+	first := stereoPacket(480, 1000)
+	second := stereoPacket(480, 1480)
+	drained := DrainCapturePackets([]CapturePacket{
+		{Data: first, Frames: 480},
+		{Data: second, Frames: 480},
+	}, format)
+	if len(drained) != CanonicalChunkFrames*CanonicalChannels {
+		t.Fatalf("drained samples=%d", len(drained))
+	}
+	var fifo SampleFIFO
+	fifo.Push(drained)
+	chunk := fifo.TakeFrames(CanonicalChunkFrames)
+	if fifo.Len() != 0 {
+		t.Fatalf("fifo leftover=%d", fifo.Len())
+	}
+	if chunk[0] != 1000 || chunk[1] != 1001 {
+		t.Fatalf("first frame lost: %d %d", chunk[0], chunk[1])
+	}
+	if chunk[479*2] != 1479 || chunk[480*2] != 1480 {
+		t.Fatalf("packet boundary dropped: %d %d", chunk[479*2], chunk[480*2])
+	}
+	last := CanonicalChunkFrames - 1
+	if chunk[last*2] != 1959 || chunk[last*2+1] != 1960 {
+		t.Fatalf("last frame lost: %d %d", chunk[last*2], chunk[last*2+1])
+	}
+}
+
 func TestSilentWasapiBufferIsZeros(t *testing.T) {
 	dirty := []byte{1, 2, 3, 4, 5, 6, 7, 8}
 	got := CaptureBytes(dirty, 2, Format{SampleRate: 48000, Channels: 2, Bits: 16}, 0x2)

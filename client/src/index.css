@@ -261,12 +261,12 @@ select {
 
 .mixer-drawer {
   position: fixed;
-  z-index: 40;
-  right: 16px;
-  top: 88px;
+  z-index: 50;
+  right: 1rem;
+  top: 4rem;
   width: min(380px, calc(100vw - 32px));
-  max-height: calc(100vh - 120px);
-  overflow: auto;
+  max-height: calc(100vh - 5rem);
+  overflow-y: auto;
   padding: 14px;
 }
 

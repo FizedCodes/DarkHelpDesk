@@ -13,6 +13,7 @@ import {
   avcDecoderDescription,
   canUseWebCodecs,
   codecFromSps,
+  mediaDecodeTarget,
   parseH264Frame,
 } from "./webrtcVideo";
 
@@ -68,6 +69,7 @@ export async function attachWebrtcViewer(options: {
       live = true;
       options.onLive();
     }
+    sendControl({ type: "keyframe" });
   };
 
   const sendSignal = (payload: unknown) => {
@@ -88,6 +90,7 @@ export async function attachWebrtcViewer(options: {
     transport = "ws";
     options.onTransport?.("ws");
     sendSignal({ type: "transport", mode: "ws" });
+    sendControl({ type: "keyframe" });
   };
 
   const noteFrame = (payloadBytes: number, nextCodec: string) => {
@@ -215,17 +218,20 @@ export async function attachWebrtcViewer(options: {
       }
       return;
     }
-    if (frame.kind === MediaKind.audio) {
+    const target = mediaDecodeTarget(frame.kind);
+    if (target === "audio") {
       bytes += frame.payload.byteLength;
       playPcm(frame.payload);
       return;
     }
-    if (frame.kind === MediaKind.videoH264 || frame.kind === MediaKind.video) {
+    if (target === "h264") {
       drawH264(frame.payload);
       return;
     }
-    drawJpeg(options.canvas, frame.payload);
-    noteFrame(frame.payload.byteLength, "JPEG");
+    if (target === "jpeg") {
+      drawJpeg(options.canvas, frame.payload);
+      noteFrame(frame.payload.byteLength, "JPEG");
+    }
   };
 
   channel.onopen = () => markLive("webrtc");

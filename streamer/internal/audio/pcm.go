@@ -174,6 +174,57 @@ func softClip(sample float64) int16 {
 
 const bufferFlagSilent = 0x2
 
+// CanonicalChunkFrames is one 20 ms stereo chunk at 48 kHz.
+const CanonicalChunkFrames = CanonicalRate / 50
+
+// CapturePacket is one WASAPI GetBuffer result.
+type CapturePacket struct {
+	Data   []byte
+	Frames int
+	Flags  uint32
+}
+
+// SampleFIFO holds canonical 48 kHz stereo samples between capture ticks.
+type SampleFIFO struct {
+	buf []int16
+}
+
+func (f *SampleFIFO) Push(samples []int16) {
+	if len(samples) == 0 {
+		return
+	}
+	f.buf = append(f.buf, samples...)
+}
+
+func (f *SampleFIFO) Len() int { return len(f.buf) }
+
+func (f *SampleFIFO) Reset() { f.buf = f.buf[:0] }
+
+// TakeFrames returns exactly frames*2 samples, zero-filling only on underrun.
+func (f *SampleFIFO) TakeFrames(frames int) []int16 {
+	if frames < 0 {
+		frames = 0
+	}
+	need := frames * CanonicalChannels
+	out := make([]int16, need)
+	n := copy(out, f.buf)
+	if n >= len(f.buf) {
+		f.buf = f.buf[:0]
+		return out
+	}
+	f.buf = append([]int16(nil), f.buf[n:]...)
+	return out
+}
+
+// DrainCapturePackets concatenates every queued WASAPI packet, zeroing SILENT buffers.
+func DrainCapturePackets(packets []CapturePacket, format Format) []int16 {
+	var raw []byte
+	for _, packet := range packets {
+		raw = append(raw, CaptureBytes(packet.Data, packet.Frames, format, packet.Flags)...)
+	}
+	return DecodeToCanonical(raw, format)
+}
+
 // CaptureBytes copies a WASAPI packet. Silent buffers become zeros and never read the capture pointer.
 func CaptureBytes(data []byte, frames int, format Format, flags uint32) []byte {
 	width := format.BytesPerFrame()

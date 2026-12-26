@@ -8,9 +8,13 @@ import {
   avcDecoderDescription,
   canUseWebCodecs,
   codecFromSps,
+  mediaDecodeTarget,
   parseH264Frame,
   videoPath,
 } from "../client/src/webrtcVideo.js";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { MediaKind as ServerMediaKind, chunkMessage as serverChunkMessage, ChunkAssembler as ServerAssembler } from "../server/src/remote/webrtc-transport.js";
 
 function framePcm(sampleRate: number, channels: number, samples: number[]): Uint8Array {
@@ -95,6 +99,20 @@ describe("live H.264, 48 kHz audio, outputs, and canvas alignment", () => {
     expect(DEFAULT_MIXER.outputDevice).toBe("default");
     expect(next.outputs.map((item) => item.name)).toContain("SteelSeries Sonar - Media");
     expect(next.outputDevice).toBe("sonar-media");
+  });
+
+  it("routes MediaKind.videoH264 to drawH264 and MediaKind.video JPEG to drawJpeg", async () => {
+    expect(mediaDecodeTarget(MediaKind.videoH264)).toBe("h264");
+    expect(mediaDecodeTarget(MediaKind.video)).toBe("jpeg");
+    expect(mediaDecodeTarget(MediaKind.jpeg)).toBe("jpeg");
+    const source = await readFile(path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "client/src/webrtcSession.ts"), "utf8");
+    expect(source).toContain('mediaDecodeTarget(frame.kind)');
+    expect(source).toContain('if (target === "h264")');
+    expect(source).toContain("drawH264(frame.payload)");
+    expect(source).toContain('if (target === "jpeg")');
+    expect(source).toContain("drawJpeg(options.canvas, frame.payload)");
+    expect(source).not.toContain("frame.kind === MediaKind.videoH264 || frame.kind === MediaKind.video");
+    expect(source).toContain('sendControl({ type: "keyframe" })');
   });
 
   it("aligns single-monitor WebRTC frames at the top without VNC crop padding", () => {

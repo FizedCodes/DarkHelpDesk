@@ -49,7 +49,7 @@ export function AudioMixer({
 }) {
   if (!open) return null;
   return (
-    <div className="mixer-drawer panel" role="dialog" aria-label="Audio Mixer">
+    <div className="mixer-drawer panel fixed top-16 right-4 z-50 max-h-[calc(100vh-5rem)] overflow-y-auto" role="dialog" aria-label="Audio Mixer">
       <div className="mb-3 flex items-center justify-between gap-2">
         <div>
           <h2 className="font-semibold">Audio Mixer</h2>
