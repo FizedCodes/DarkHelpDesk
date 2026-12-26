@@ -17,6 +17,8 @@ type Encoded struct {
 
 type Encoder interface {
 	Encode(width, height int, bgra []byte, quality int) (Encoded, error)
+	RequestKeyframe()
+	Codec() string
 	Close()
 }
 
@@ -26,6 +28,8 @@ func Open() Encoder {
 	}
 	return jpegEncoder{}
 }
+
+func JPEG() Encoder { return jpegEncoder{} }
 
 type fallbackEncoder struct {
 	hardware Encoder
@@ -40,6 +44,19 @@ func (e *fallbackEncoder) Encode(width, height int, bgra []byte, quality int) (E
 		}
 	}
 	return e.software.Encode(width, height, bgra, quality)
+}
+
+func (e *fallbackEncoder) RequestKeyframe() {
+	if e.hardware != nil {
+		e.hardware.RequestKeyframe()
+	}
+}
+
+func (e *fallbackEncoder) Codec() string {
+	if e.hardware != nil {
+		return e.hardware.Codec()
+	}
+	return "jpeg"
 }
 
 func (e *fallbackEncoder) Close() {
@@ -71,6 +88,9 @@ func (jpegEncoder) Encode(width, height int, bgra []byte, quality int) (Encoded,
 		buf[src+3] = 255
 	}
 	img := image.RGBA{Pix: buf, Stride: width * 4, Rect: image.Rect(0, 0, width, height)}
+	if quality > 0 && quality <= 9 {
+		quality = QualityFromSlider(quality, false)
+	}
 	quality = clampQuality(quality)
 	var out bytes.Buffer
 	out.Grow(width * height / 4)
@@ -81,6 +101,10 @@ func (jpegEncoder) Encode(width, height int, bgra []byte, quality int) (Encoded,
 	}
 	return Encoded{Codec: "jpeg", Bytes: out.Bytes(), Width: width, Height: height, JPEG: true}, nil
 }
+
+func (jpegEncoder) RequestKeyframe() {}
+
+func (jpegEncoder) Codec() string { return "jpeg" }
 
 func (jpegEncoder) Close() {}
 

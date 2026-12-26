@@ -30,3 +30,19 @@ func TestPerAppVolumeAndMicToggle(t *testing.T) {
 		t.Fatal("mic should close when toggled off")
 	}
 }
+
+func TestOutputDeviceListingAndSwitch(t *testing.T) {
+	state := New()
+	state.ReplaceDevices(nil, nil, []Mic{
+		{ID: "default", Name: "Default Output"},
+		{ID: "sonar-media", Name: "SteelSeries Sonar - Media"},
+	})
+	if state.Snapshot().OutputDevice != "default" {
+		t.Fatalf("default output=%s", state.Snapshot().OutputDevice)
+	}
+	state.SetOutput("sonar-media")
+	snap := state.Snapshot()
+	if snap.OutputDevice != "sonar-media" || len(snap.Outputs) != 2 {
+		t.Fatalf("output switch failed: %+v", snap)
+	}
+}

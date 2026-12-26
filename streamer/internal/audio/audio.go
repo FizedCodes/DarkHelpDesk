@@ -4,6 +4,8 @@ import "darkhelpdesk/streamer/internal/mixer"
 
 type Capturer interface {
 	Refresh() ([]mixer.Session, []mixer.Mic, error)
+	Outputs() []mixer.Mic
+	SetOutput(deviceID string) error
 	SetApp(pid int, volume int, muted bool) error
 	ReadPCM(captureMic bool, micDevice string, micVolume int) ([]int16, error)
 	Close()

@@ -25,7 +25,8 @@ describe("live Remote Desktop fixes", () => {
   });
 
   it("formats the live FPS and Mbps badge", () => {
-    expect(formatLiveStats(24.4, 3.26)).toBe("24 FPS · 3.3 Mbps");
+    expect(formatLiveStats(24.4, 3.26, "H.264")).toBe("24 FPS · 3.3 Mbps · H.264");
+    expect(formatLiveStats(5, 5.6, "JPEG")).toBe("5 FPS · 5.6 Mbps · JPEG");
   });
 
   it("probes with ICMP before any TCP port-22 check", async () => {

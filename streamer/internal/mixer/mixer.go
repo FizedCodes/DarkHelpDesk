@@ -20,13 +20,15 @@ type State struct {
 	Muted      bool
 	CaptureMic bool
 	MicVolume  int
-	MicDevice  string
-	Sessions   []Session
-	Mics       []Mic
+	MicDevice    string
+	OutputDevice string
+	Sessions     []Session
+	Mics         []Mic
+	Outputs      []Mic
 }
 
 func New() *State {
-	return &State{Master: 100, MicVolume: 80, CaptureMic: false}
+	return &State{Master: 100, MicVolume: 80, CaptureMic: false, OutputDevice: "default"}
 }
 
 func (s *State) Snapshot() State {
@@ -37,9 +39,11 @@ func (s *State) Snapshot() State {
 		Muted:      s.Muted,
 		CaptureMic: s.CaptureMic,
 		MicVolume:  s.MicVolume,
-		MicDevice:  s.MicDevice,
-		Sessions:   append([]Session(nil), s.Sessions...),
-		Mics:       append([]Mic(nil), s.Mics...),
+		MicDevice:    s.MicDevice,
+		OutputDevice: s.OutputDevice,
+		Sessions:     append([]Session(nil), s.Sessions...),
+		Mics:         append([]Mic(nil), s.Mics...),
+		Outputs:      append([]Mic(nil), s.Outputs...),
 	}
 	return out
 }
@@ -63,6 +67,14 @@ func (s *State) SetMic(enabled bool, volume int, device string) {
 	}
 }
 
+func (s *State) SetOutput(deviceID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if deviceID != "" {
+		s.OutputDevice = deviceID
+	}
+}
+
 func (s *State) SetApp(pid int, volume int, muted bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -77,9 +89,17 @@ func (s *State) SetApp(pid int, volume int, muted bool) {
 
 func (s *State) ReplaceSessions(sessions []Session, mics []Mic) {
 	s.mu.Lock()
+	outputs := append([]Mic(nil), s.Outputs...)
+	s.mu.Unlock()
+	s.ReplaceDevices(sessions, mics, outputs)
+}
+
+func (s *State) ReplaceDevices(sessions []Session, mics []Mic, outputs []Mic) {
+	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.Sessions = append([]Session(nil), sessions...)
 	s.Mics = append([]Mic(nil), mics...)
+	s.Outputs = append([]Mic(nil), outputs...)
 }
 
 func clamp(v int) int {

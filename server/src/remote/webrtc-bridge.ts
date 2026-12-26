@@ -151,7 +151,7 @@ async function handleWebrtc(
         } else if (packet.kind === PacketType.jpeg) {
           sendMedia(MediaKind.jpeg, packet.payload);
         } else if (packet.kind === PacketType.video) {
-          sendMedia(MediaKind.video, packet.payload);
+          sendMedia(MediaKind.videoH264, packet.payload);
         } else if (packet.kind === PacketType.audio) {
           sendMedia(MediaKind.audio, packet.payload);
         }

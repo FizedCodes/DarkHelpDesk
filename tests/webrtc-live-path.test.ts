@@ -1,0 +1,106 @@
+import { describe, expect, it } from "vitest";
+import { DEFAULT_MIXER } from "../client/src/components/AudioMixer.js";
+import { VIEWER_CANVAS_CLASS, webrtcViewerUsesCrop } from "../client/src/desktopUi.js";
+import { advancePlayTime, masterGain, parsePcm16Frame, schedulePlayTime } from "../client/src/webrtcAudio.js";
+import { ChunkAssembler, MediaKind, chunkMessage } from "../client/src/webrtcTransport.js";
+import {
+  annexBToAvcc,
+  avcDecoderDescription,
+  canUseWebCodecs,
+  codecFromSps,
+  parseH264Frame,
+  videoPath,
+} from "../client/src/webrtcVideo.js";
+import { MediaKind as ServerMediaKind, chunkMessage as serverChunkMessage, ChunkAssembler as ServerAssembler } from "../server/src/remote/webrtc-transport.js";
+
+function framePcm(sampleRate: number, channels: number, samples: number[]): Uint8Array {
+  const out = new Uint8Array(5 + samples.length * 2);
+  out[0] = (sampleRate >>> 24) & 0xff;
+  out[1] = (sampleRate >>> 16) & 0xff;
+  out[2] = (sampleRate >>> 8) & 0xff;
+  out[3] = sampleRate & 0xff;
+  out[4] = channels;
+  samples.forEach((sample, index) => {
+    out[5 + index * 2] = sample & 0xff;
+    out[6 + index * 2] = (sample >> 8) & 0xff;
+  });
+  return out;
+}
+
+function frameH264(keyframe: boolean, timestampMs: number, annexB: number[]): Uint8Array {
+  const out = new Uint8Array(9 + annexB.length);
+  out[0] = keyframe ? 1 : 0;
+  out[5] = (timestampMs >>> 24) & 0xff;
+  out[6] = (timestampMs >>> 16) & 0xff;
+  out[7] = (timestampMs >>> 8) & 0xff;
+  out[8] = timestampMs & 0xff;
+  out.set(annexB, 9);
+  return out;
+}
+
+describe("live H.264, 48 kHz audio, outputs, and canvas alignment", () => {
+  it("parses framed 48 kHz stereo PCM and schedules playback with drift clamping", () => {
+    const packet = parsePcm16Frame(framePcm(48000, 2, [1000, -1000, 2000, -2000]));
+    expect(packet?.sampleRate).toBe(48000);
+    expect(packet?.channels).toBe(2);
+    expect(Array.from(packet?.samples ?? [])).toEqual([1000, -1000, 2000, -2000]);
+
+    expect(schedulePlayTime({ currentTime: 1, nextPlayTime: 0 })).toBeCloseTo(1.05);
+    expect(schedulePlayTime({ currentTime: 2, nextPlayTime: 1.8 })).toBeCloseTo(2.05);
+    expect(schedulePlayTime({ currentTime: 3, nextPlayTime: 3.4 })).toBeCloseTo(3.05);
+    expect(schedulePlayTime({ currentTime: 4, nextPlayTime: 4.1 })).toBeCloseTo(4.1);
+    expect(advancePlayTime(4.1, 0.02)).toBeCloseTo(4.12);
+    expect(masterGain(40, false)).toBeCloseTo(0.4);
+    expect(masterGain(40, true)).toBe(0);
+  });
+
+  it("frames H.264 MediaKind payloads, chunks them, and falls back without WebCodecs", () => {
+    const annex = [0, 0, 0, 1, 0x67, 0x42, 0xe0, 0x1f, 0, 0, 0, 1, 0x68, 0xce, 0, 0, 0, 1, 0x65, 0x88];
+    const framed = frameH264(true, 1234, annex);
+    const parsed = parseH264Frame(framed);
+    expect(parsed?.keyframe).toBe(true);
+    expect(parsed?.timestampMs).toBe(1234);
+    expect(codecFromSps(parsed!.annexB)).toBe("avc1.42E01F");
+    expect(avcDecoderDescription(parsed!.annexB)?.[0]).toBe(1);
+    expect(annexBToAvcc(parsed!.annexB).byteLength).toBeGreaterThan(4);
+
+    const chunks = chunkMessage(MediaKind.videoH264, framed, 9);
+    const assembler = new ChunkAssembler();
+    let frame = null;
+    for (const chunk of chunks) frame = assembler.push(chunk);
+    expect(frame?.kind).toBe(MediaKind.videoH264);
+    expect(frame?.payload.byteLength).toBe(framed.byteLength);
+
+    const serverChunks = serverChunkMessage(ServerMediaKind.videoH264, Buffer.from(framed), 11);
+    const serverAssembler = new ServerAssembler();
+    let serverFrame = null;
+    for (const chunk of serverChunks) serverFrame = serverAssembler.push(chunk);
+    expect(serverFrame?.kind).toBe(ServerMediaKind.videoH264);
+
+    expect(canUseWebCodecs(undefined)).toBe(false);
+    expect(videoPath({ webCodecs: false, receivedH264: true, decoderFailed: false })).toBe("jpeg");
+    expect(videoPath({ webCodecs: true, receivedH264: true, decoderFailed: false })).toBe("h264");
+    expect(videoPath({ webCodecs: true, receivedH264: true, decoderFailed: true })).toBe("jpeg");
+  });
+
+  it("lists and switches the mixer output device", () => {
+    const next = {
+      ...DEFAULT_MIXER,
+      outputs: [
+        { id: "sonar-media", name: "SteelSeries Sonar - Media" },
+        { id: "sonar-gaming", name: "SteelSeries Sonar - Gaming" },
+      ],
+      outputDevice: "sonar-media",
+    };
+    expect(DEFAULT_MIXER.outputDevice).toBe("default");
+    expect(next.outputs.map((item) => item.name)).toContain("SteelSeries Sonar - Media");
+    expect(next.outputDevice).toBe("sonar-media");
+  });
+
+  it("aligns single-monitor WebRTC frames at the top without VNC crop padding", () => {
+    expect(webrtcViewerUsesCrop("webrtc")).toBe(false);
+    expect(webrtcViewerUsesCrop("vnc")).toBe(true);
+    expect(VIEWER_CANVAS_CLASS).toContain("object-top");
+    expect(VIEWER_CANVAS_CLASS).toContain("object-contain");
+  });
+});

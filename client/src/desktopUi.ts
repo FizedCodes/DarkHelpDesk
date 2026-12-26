@@ -21,6 +21,12 @@ export function writeSidebarCollapsed(collapsed: boolean, storage: Pick<Storage,
   storage?.setItem(SIDEBAR_STORAGE_KEY, collapsed ? "1" : "0");
 }
 
-export function formatLiveStats(fps: number, mbps: number): string {
-  return `${Math.max(0, Math.round(fps))} FPS · ${mbps.toFixed(1)} Mbps`;
+export function formatLiveStats(fps: number, mbps: number, codec = "JPEG"): string {
+  return `${Math.max(0, Math.round(fps))} FPS · ${mbps.toFixed(1)} Mbps · ${codec}`;
 }
+
+export function webrtcViewerUsesCrop(engine: "webrtc" | "vnc"): boolean {
+  return engine === "vnc";
+}
+
+export const VIEWER_CANVAS_CLASS = "h-full w-full object-contain object-top";

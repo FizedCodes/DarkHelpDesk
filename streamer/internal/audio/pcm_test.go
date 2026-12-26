@@ -44,8 +44,29 @@ func TestInt16StereoAndSoftMix(t *testing.T) {
 	if mixed[0] <= 30000 || mixed[0] > 32767 {
 		t.Fatalf("soft clip failed: %d", mixed[0])
 	}
-	pcmu := ToPCMUMono(out)
-	if len(pcmu) == 0 {
-		t.Fatal("expected pcmu payload")
+	framed := FramePCM16(48000, 2, out)
+	if len(framed) != 5+len(out)*2 || framed[4] != 2 {
+		t.Fatalf("framed pcm header %v", framed[:5])
+	}
+}
+
+func TestDownsampleStereoLowData(t *testing.T) {
+	in := []int16{1, 2, 3, 4, 5, 6, 7, 8}
+	out := DownsampleStereo(in)
+	if len(out) != 4 || out[0] != 1 || out[1] != 2 || out[2] != 5 || out[3] != 6 {
+		t.Fatalf("downsample=%v", out)
+	}
+}
+
+func TestSilentWasapiBufferIsZeros(t *testing.T) {
+	dirty := []byte{1, 2, 3, 4, 5, 6, 7, 8}
+	got := CaptureBytes(dirty, 2, Format{SampleRate: 48000, Channels: 2, Bits: 16}, 0x2)
+	if len(got) != 8 {
+		t.Fatalf("silent len=%d", len(got))
+	}
+	for _, b := range got {
+		if b != 0 {
+			t.Fatalf("silent buffer was not zero: %v", got)
+		}
 	}
 }

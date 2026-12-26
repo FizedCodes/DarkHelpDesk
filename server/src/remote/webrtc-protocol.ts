@@ -21,6 +21,7 @@ export interface StreamerMessage {
   captureMic?: boolean;
   micDevice?: string;
   micVolume?: number;
+  outputDevice?: string;
   master?: number;
   muted?: boolean;
   pid?: number;
@@ -37,6 +38,7 @@ export interface StreamerMessage {
   height?: number;
   sessions?: Array<{ pid: number; name: string; volume: number; muted: boolean }>;
   mics?: Array<{ id: string; name: string }>;
+  outputs?: Array<{ id: string; name: string }>;
   monitors?: Array<{ id: string; name: string; x: number; y: number; width: number; height: number; primary: boolean }>;
 }
 

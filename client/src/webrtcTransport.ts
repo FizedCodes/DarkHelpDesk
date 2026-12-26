@@ -9,6 +9,7 @@ export const MediaKind = {
   jpeg: 2,
   audio: 3,
   video: 4,
+  videoH264: 5,
 } as const;
 
 export interface MediaFrame {

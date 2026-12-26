@@ -11,7 +11,7 @@ import { useRelay } from "../components/RelayContext";
 import { attachWebrtcViewer, type WebrtcViewerHandle } from "../webrtcSession";
 import { remoteDesktopProgressDetail } from "../webrtcTransport";
 import { desktopAudioState, unlockDesktopAudio } from "../desktopAudio";
-import { canRefreshDisplays, formatLiveStats, monitorPickerVisible } from "../desktopUi";
+import { VIEWER_CANVAS_CLASS, canRefreshDisplays, formatLiveStats, monitorPickerVisible, webrtcViewerUsesCrop } from "../desktopUi";
 import { withHostParam } from "../hostQuery";
 import {
   formatHotkey,
@@ -73,7 +73,7 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
   const [mixerOpen, setMixerOpen] = useState(false);
   const [mixer, setMixer] = useState<MixerState>(DEFAULT_MIXER);
   const [transport, setTransport] = useState<"webrtc" | "ws" | null>(null);
-  const [liveStats, setLiveStats] = useState<{ fps: number; mbps: number } | null>(null);
+  const [liveStats, setLiveStats] = useState<{ fps: number; mbps: number; codec?: string } | null>(null);
   const [audioSuspended, setAudioSuspended] = useState(false);
   const liveRef = useRef(false);
   const [sessionId, setSessionId] = useState<string | null>(null);
@@ -108,6 +108,12 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
   useEffect(() => {
     if (!qualityTouched.current) setQuality(relayEnabled ? 4 : 6);
   }, [relayEnabled]);
+
+  useEffect(() => {
+    if (!liveRef.current) return;
+    webrtcRef.current?.send({ type: "config", monitor, quality, fps: 30 });
+    webrtcRef.current?.send({ type: "keyframe" });
+  }, [monitor, quality]);
 
   const detectMonitors = async () => {
     if (!selected) return;
@@ -235,21 +241,27 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
             onStats: (stats) => setLiveStats(stats),
             quality,
             monitor,
+            master: mixer.master,
+            muted: mixer.muted,
             onMixer: (raw) => {
               const payloadMixer = raw as {
                 sessions?: MixerState["sessions"];
                 mics?: MixerState["mics"];
+                outputs?: MixerState["outputs"];
                 captureMic?: boolean;
                 micVolume?: number;
                 micDevice?: string;
+                outputDevice?: string;
               };
               setMixer((prev) => ({
                 ...prev,
                 sessions: payloadMixer.sessions ?? prev.sessions,
                 mics: payloadMixer.mics ?? prev.mics,
+                outputs: payloadMixer.outputs ?? prev.outputs,
                 captureMic: payloadMixer.captureMic ?? prev.captureMic,
                 micVolume: payloadMixer.micVolume ?? prev.micVolume,
                 micDevice: payloadMixer.micDevice ?? prev.micDevice,
+                outputDevice: payloadMixer.outputDevice ?? prev.outputDevice,
               }));
             },
             onError: (message) => {
@@ -377,12 +389,14 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
   const applyMixer = (next: MixerState) => {
     setMixer(next);
     webrtcRef.current?.send({ type: "mixer-master", master: next.master, muted: next.muted });
+    webrtcRef.current?.setMaster(next.master, next.muted);
     webrtcRef.current?.send({
       type: "mixer-mic",
       captureMic: next.captureMic,
       micVolume: next.micVolume,
       micDevice: next.micDevice,
     });
+    webrtcRef.current?.send({ type: "mixer-output", outputDevice: next.outputDevice });
     for (const session of next.sessions) {
       webrtcRef.current?.send({ type: "mixer-app", pid: session.pid, volume: session.volume, muted: session.muted });
     }
@@ -622,7 +636,7 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
                   ? "● Disconnected"
                   : "Idle"}
         </span>
-        {live && liveStats ? <span className="status-pill status-pill-live">{formatLiveStats(liveStats.fps, liveStats.mbps)}</span> : null}
+        {live && liveStats ? <span className="status-pill status-pill-live">{formatLiveStats(liveStats.fps, liveStats.mbps, liveStats.codec ?? "JPEG")}</span> : null}
         {audioSuspended || desktopAudioState() === "suspended" ? (
           <button
             className="btn text-xs"
@@ -696,7 +710,7 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
           Sync local clipboard
         </button>
       </div>
-      <div ref={stageRef} className={`panel relative min-h-[62vh] flex-1 overflow-auto ${live ? "desktop-live bg-black" : "desktop-preview bg-[#0b1016]"}`}>
+      <div ref={stageRef} className={`panel relative flex min-h-[62vh] flex-1 flex-col overflow-hidden ${live ? "desktop-live bg-black" : "desktop-preview bg-[#0b1016]"}`}>
         {showPreview ? (
           <div className="absolute inset-0 z-10 flex gap-2 overflow-auto p-2">
             {(previewMonitors.length > 0 ? previewMonitors : orderedMonitors).length > 0 ? (
@@ -753,9 +767,12 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
             ))}
           </div>
         ) : null}
-        <div className={`h-full w-full ${sideBySide || showPreview ? "pointer-events-none opacity-0" : ""} ${frozen ? "opacity-50" : ""}`} style={sideBySide ? undefined : cropStyle}>
+        <div
+          className={`flex h-full w-full items-start justify-center overflow-hidden ${sideBySide || showPreview ? "pointer-events-none opacity-0" : ""} ${frozen ? "opacity-50" : ""}`}
+          style={sideBySide || !webrtcViewerUsesCrop(engine) ? undefined : cropStyle}
+        >
           <div ref={screenRef} className={`h-full w-full ${engine === "webrtc" ? "hidden" : ""}`} />
-          <canvas ref={canvasRef} className={`h-full w-full object-contain ${engine === "webrtc" ? "" : "hidden"}`} />
+          <canvas ref={canvasRef} className={`${VIEWER_CANVAS_CLASS} ${engine === "webrtc" ? "" : "hidden"}`} />
         </div>
         {frozen ? (
           <div className="pointer-events-none absolute inset-0 z-20 flex items-start justify-center bg-black/35 pt-6">

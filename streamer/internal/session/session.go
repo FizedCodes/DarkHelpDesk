@@ -30,10 +30,12 @@ type Server struct {
 	enc     encode.Encoder
 	audio   audio.Capturer
 	input   input.Injector
-	mixer   *mixer.State
-	mu      sync.Mutex
-	writeMu sync.Mutex
-	running bool
+	mixer     *mixer.State
+	jpeg      encode.Encoder
+	forceJPEG bool
+	mu        sync.Mutex
+	writeMu   sync.Mutex
+	running   bool
 }
 
 func New(opt Options) (*Server, error) {
@@ -62,6 +64,7 @@ func New(opt Options) (*Server, error) {
 		opt:   opt,
 		cap:   cap,
 		enc:   encode.Open(),
+		jpeg:  encode.JPEG(),
 		audio: aud,
 		input: input.Open(),
 		mixer: mixer.New(),
@@ -87,7 +90,7 @@ func (s *Server) handle(conn net.Conn) {
 	defer conn.Close()
 	_ = protocol.WriteJSON(conn, protocol.Message{
 		Type:     "ready",
-		Codec:    "webrtc",
+		Codec:    s.enc.Codec(),
 		Monitors: s.cap.Monitors(),
 	})
 	s.refreshMixer()
@@ -157,6 +160,13 @@ func (s *Server) handleMessage(conn net.Conn, pc *webrtc.PeerConnection, msg pro
 		}
 		s.opt.LowData = msg.LowData
 		s.mu.Unlock()
+		s.enc.RequestKeyframe()
+	case "keyframe":
+		s.enc.RequestKeyframe()
+	case "fallback-jpeg":
+		s.mu.Lock()
+		s.forceJPEG = true
+		s.mu.Unlock()
 	case "mouse":
 		s.input.Move(msg.X, msg.Y)
 	case "button":
@@ -184,6 +194,11 @@ func (s *Server) handleMessage(conn net.Conn, pc *webrtc.PeerConnection, msg pro
 		s.mixer.SetApp(msg.PID, msg.Volume, muted)
 	case "mixer-mic":
 		s.mixer.SetMic(msg.CaptureMic, msg.MicVolume, msg.MicDevice)
+	case "mixer-output":
+		s.mixer.SetOutput(msg.OutputDevice)
+		_ = s.audio.SetOutput(msg.OutputDevice)
+		s.refreshMixer()
+		s.writeMixer(conn)
 	case "mixer-refresh":
 		s.refreshMixer()
 		s.writeMixer(conn)
@@ -194,6 +209,7 @@ type capturedFrame struct {
 	frame   capture.Frame
 	monitor string
 	quality int
+	lowData bool
 }
 
 type encodedFrame struct {
@@ -204,7 +220,7 @@ type encodedFrame struct {
 func (s *Server) pumpMedia(conn net.Conn, done <-chan struct{}) {
 	latestCap := make(chan capturedFrame, 1)
 	latestEnc := make(chan encodedFrame, 1)
-	workers := 3
+	workers := 1
 	var wg sync.WaitGroup
 
 	wg.Add(1)
@@ -226,7 +242,7 @@ func (s *Server) pumpMedia(conn net.Conn, done <-chan struct{}) {
 			}
 			frame, err := s.cap.Capture(monitor)
 			if err == nil {
-				item := capturedFrame{frame: frame, monitor: monitor, quality: encode.QualityFromSlider(slider, low)}
+				item := capturedFrame{frame: frame, monitor: monitor, quality: slider, lowData: low}
 				select {
 				case <-latestCap:
 				default:
@@ -251,7 +267,18 @@ func (s *Server) pumpMedia(conn net.Conn, done <-chan struct{}) {
 			defer encodeWG.Done()
 			for item := range latestCap {
 				width, height, bgra := encode.ScaleForViewport(item.frame.Width, item.frame.Height, item.frame.BGRA, item.monitor)
-				encoded, err := s.enc.Encode(width, height, bgra, item.quality)
+				quality := item.quality
+				if item.lowData && quality > 3 {
+					quality = 3
+				}
+				s.mu.Lock()
+				forceJPEG := s.forceJPEG
+				s.mu.Unlock()
+				encoder := s.enc
+				if forceJPEG {
+					encoder = s.jpeg
+				}
+				encoded, err := encoder.Encode(width, height, bgra, quality)
 				if err != nil {
 					continue
 				}
@@ -306,16 +333,30 @@ func (s *Server) pumpAudio(conn net.Conn, done <-chan struct{}) {
 		case <-ticker.C:
 			snap := s.mixer.Snapshot()
 			pcm, err := s.audio.ReadPCM(snap.CaptureMic, snap.MicDevice, snap.MicVolume)
-			if err != nil || snap.Muted {
-				continue
+			if err != nil {
+				pcm = nil
 			}
-			if snap.Master < 100 {
+			rate := audio.CanonicalRate
+			s.mu.Lock()
+			low := s.opt.LowData
+			s.mu.Unlock()
+			if low {
+				pcm = audio.DownsampleStereo(pcm)
+				rate = 24000
+			}
+			need := rate / 50 * audio.CanonicalChannels
+			if len(pcm) < need {
+				padded := make([]int16, need)
+				copy(padded, pcm)
+				pcm = padded
+			}
+			if snap.Muted {
 				for i := range pcm {
-					pcm[i] = int16(int(pcm[i]) * snap.Master / 100)
+					pcm[i] = 0
 				}
 			}
 			s.writeMu.Lock()
-			_ = protocol.WritePacket(conn, protocol.TypeAudio, audio.EncodePCMU(pcm))
+			_ = protocol.WritePacket(conn, protocol.TypeAudio, audio.FramePCM16(rate, audio.CanonicalChannels, pcm))
 			s.writeMu.Unlock()
 		}
 	}
@@ -326,7 +367,7 @@ func (s *Server) refreshMixer() {
 	if err != nil {
 		return
 	}
-	s.mixer.ReplaceSessions(sessions, mics)
+	s.mixer.ReplaceDevices(sessions, mics, s.audio.Outputs())
 }
 
 func (s *Server) writeMixer(w io.Writer) {
@@ -339,20 +380,29 @@ func (s *Server) writeMixer(w io.Writer) {
 	for _, item := range snap.Mics {
 		mics = append(mics, protocol.MicDevice{ID: item.ID, Name: item.Name})
 	}
+	outputs := make([]protocol.MicDevice, 0, len(snap.Outputs))
+	for _, item := range snap.Outputs {
+		outputs = append(outputs, protocol.MicDevice{ID: item.ID, Name: item.Name})
+	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	_ = protocol.WriteJSON(w, protocol.Message{
-		Type:       "mixer",
-		Sessions:   sessions,
-		Mics:       mics,
-		CaptureMic: snap.CaptureMic,
-		MicVolume:  snap.MicVolume,
-		MicDevice:  snap.MicDevice,
+		Type:         "mixer",
+		Sessions:     sessions,
+		Mics:         mics,
+		Outputs:      outputs,
+		CaptureMic:   snap.CaptureMic,
+		MicVolume:    snap.MicVolume,
+		MicDevice:    snap.MicDevice,
+		OutputDevice: snap.OutputDevice,
 	})
 }
 
 func (s *Server) Close() {
 	s.enc.Close()
+	if s.jpeg != nil {
+		s.jpeg.Close()
+	}
 	s.audio.Close()
 	s.cap.Close()
 }

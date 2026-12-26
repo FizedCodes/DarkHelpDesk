@@ -7,10 +7,19 @@ import {
   viewerConnectTimedOut,
 } from "./webrtcTransport";
 import { desktopAudioContext, unlockDesktopAudio } from "./desktopAudio";
+import { advancePlayTime, masterGain, parsePcm16Frame, schedulePlayTime } from "./webrtcAudio";
+import {
+  annexBToAvcc,
+  avcDecoderDescription,
+  canUseWebCodecs,
+  codecFromSps,
+  parseH264Frame,
+} from "./webrtcVideo";
 
 export interface WebrtcViewerHandle {
   close: () => void;
   send: (payload: unknown) => void;
+  setMaster: (volume: number, muted: boolean) => void;
 }
 
 export async function attachWebrtcViewer(options: {
@@ -22,9 +31,11 @@ export async function attachWebrtcViewer(options: {
   onMixer: (payload: unknown) => void;
   onError: (message: string) => void;
   onTransport?: (mode: "webrtc" | "ws") => void;
-  onStats?: (stats: { fps: number; mbps: number }) => void;
+  onStats?: (stats: { fps: number; mbps: number; codec: string }) => void;
   quality?: number;
   monitor?: string;
+  master?: number;
+  muted?: boolean;
 }): Promise<WebrtcViewerHandle> {
   const proto = window.location.protocol === "https:" ? "wss" : "ws";
   const socket = new WebSocket(`${proto}://${window.location.host}/ws/webrtc?sessionId=${encodeURIComponent(options.sessionId)}`);
@@ -34,12 +45,19 @@ export async function attachWebrtcViewer(options: {
   channel.binaryType = "arraybuffer";
   const assembler = new ChunkAssembler();
   let audioCtx: AudioContext | null = desktopAudioContext();
+  let gain: GainNode | null = null;
+  let nextPlayTime = 0;
   let frames = 0;
   let bytes = 0;
   let statsAt = Date.now();
   let live = false;
   let closed = false;
   let transport: "webrtc" | "ws" = "webrtc";
+  let codec = "JPEG";
+  let decoder: VideoDecoder | null = null;
+  let decoderReady = false;
+  let decoderFailed = !canUseWebCodecs();
+  let configuredCodec = "";
   const startedAt = Date.now();
 
   const markLive = (mode: "webrtc" | "ws") => {
@@ -72,6 +90,118 @@ export async function attachWebrtcViewer(options: {
     sendSignal({ type: "transport", mode: "ws" });
   };
 
+  const noteFrame = (payloadBytes: number, nextCodec: string) => {
+    codec = nextCodec;
+    frames += 1;
+    bytes += payloadBytes;
+    const now = Date.now();
+    if (now - statsAt >= 1000) {
+      const elapsed = (now - statsAt) / 1000;
+      options.onStats?.({ fps: frames / elapsed, mbps: (bytes * 8) / elapsed / 1_000_000, codec });
+      frames = 0;
+      bytes = 0;
+      statsAt = now;
+    }
+    if (!live) markLive(transport);
+  };
+
+  const ensureAudio = () => {
+    audioCtx = desktopAudioContext() ?? unlockDesktopAudio();
+    if (audioCtx.state === "suspended") void audioCtx.resume();
+    if (!gain) {
+      gain = audioCtx.createGain();
+      gain.gain.value = masterGain(options.master ?? 100, Boolean(options.muted));
+      gain.connect(audioCtx.destination);
+    }
+    return audioCtx;
+  };
+
+  const playPcm = (payload: Uint8Array) => {
+    const packet = parsePcm16Frame(payload);
+    if (!packet) return;
+    const ctx = ensureAudio();
+    const framesCount = packet.samples.length / packet.channels;
+    if (framesCount <= 0) return;
+    const buffer = ctx.createBuffer(packet.channels, framesCount, packet.sampleRate);
+    for (let channelIndex = 0; channelIndex < packet.channels; channelIndex += 1) {
+      const channelData = new Float32Array(framesCount);
+      for (let i = 0; i < framesCount; i += 1) {
+        channelData[i] = (packet.samples[i * packet.channels + channelIndex] ?? 0) / 32768;
+      }
+      buffer.copyToChannel(channelData, channelIndex);
+    }
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    src.connect(gain ?? ctx.destination);
+    nextPlayTime = schedulePlayTime({ currentTime: ctx.currentTime, nextPlayTime });
+    src.start(nextPlayTime);
+    nextPlayTime = advancePlayTime(nextPlayTime, buffer.duration);
+  };
+
+  const drawVideoFrame = (frame: VideoFrame) => {
+    const canvas = options.canvas;
+    canvas.width = frame.displayWidth || frame.codedWidth;
+    canvas.height = frame.displayHeight || frame.codedHeight;
+    canvas.getContext("2d")?.drawImage(frame, 0, 0);
+    frame.close();
+  };
+
+  const ensureDecoder = (annexB: Uint8Array) => {
+    if (decoderFailed || !canUseWebCodecs()) return null;
+    const description = avcDecoderDescription(annexB);
+    const nextCodec = codecFromSps(annexB);
+    if (decoder && decoderReady && configuredCodec === nextCodec) return decoder;
+    try {
+      decoder?.close();
+    } catch {
+      // ignore
+    }
+    decoder = new VideoDecoder({
+      output: drawVideoFrame,
+      error: () => {
+        decoderFailed = true;
+        decoderReady = false;
+        sendControl({ type: "fallback-jpeg" });
+      },
+    });
+    const config: VideoDecoderConfig = {
+      codec: nextCodec,
+      hardwareAcceleration: "prefer-hardware",
+      optimizeForLatency: true,
+    };
+    if (description) config.description = description;
+    decoder.configure(config);
+    configuredCodec = nextCodec;
+    decoderReady = true;
+    return decoder;
+  };
+
+  const drawH264 = (payload: Uint8Array) => {
+    const frame = parseH264Frame(payload);
+    if (!frame) return;
+    if (decoderFailed) {
+      sendControl({ type: "keyframe" });
+      return;
+    }
+    const active = frame.keyframe || !decoderReady ? ensureDecoder(frame.annexB) : decoder;
+    if (!active || !decoderReady) return;
+    const data = annexBToAvcc(frame.annexB);
+    if (data.byteLength === 0 && !frame.keyframe) return;
+    try {
+      active.decode(
+        new EncodedVideoChunk({
+          type: frame.keyframe ? "key" : "delta",
+          timestamp: frame.timestampMs * 1000,
+          data: data.byteLength > 0 ? data : frame.annexB,
+        }),
+      );
+      noteFrame(payload.byteLength, "H.264");
+    } catch {
+      decoderFailed = true;
+      sendControl({ type: "fallback-jpeg" });
+    }
+  };
+
   const handleMedia = (raw: ArrayBuffer | Uint8Array) => {
     const packet = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
     const frame = assembler.push(packet);
@@ -87,21 +217,15 @@ export async function attachWebrtcViewer(options: {
     }
     if (frame.kind === MediaKind.audio) {
       bytes += frame.payload.byteLength;
-      playPcmu(frame.payload);
+      playPcm(frame.payload);
+      return;
+    }
+    if (frame.kind === MediaKind.videoH264 || frame.kind === MediaKind.video) {
+      drawH264(frame.payload);
       return;
     }
     drawJpeg(options.canvas, frame.payload);
-    frames += 1;
-    bytes += frame.payload.byteLength;
-    const now = Date.now();
-    if (now - statsAt >= 1000) {
-      const elapsed = (now - statsAt) / 1000;
-      options.onStats?.({ fps: frames / elapsed, mbps: (bytes * 8) / elapsed / 1_000_000 });
-      frames = 0;
-      bytes = 0;
-      statsAt = now;
-    }
-    if (!live) markLive(transport);
+    noteFrame(frame.payload.byteLength, "JPEG");
   };
 
   channel.onopen = () => markLive("webrtc");
@@ -135,19 +259,6 @@ export async function attachWebrtcViewer(options: {
     }
   };
 
-  const playPcmu = (payload: Uint8Array) => {
-    audioCtx = desktopAudioContext() ?? unlockDesktopAudio();
-    if (audioCtx.state === "suspended") void audioCtx.resume();
-    const pcm = new Float32Array(payload.length);
-    for (let i = 0; i < payload.length; i += 1) pcm[i] = ulawToFloat(payload[i] ?? 0);
-    const buffer = audioCtx.createBuffer(1, pcm.length, 8000);
-    buffer.copyToChannel(pcm, 0);
-    const src = audioCtx.createBufferSource();
-    src.buffer = buffer;
-    src.connect(audioCtx.destination);
-    src.start();
-  };
-
   socket.onmessage = async (event) => {
     if (event.data instanceof ArrayBuffer) {
       handleMedia(event.data);
@@ -162,6 +273,8 @@ export async function attachWebrtcViewer(options: {
     };
     if (msg.type === "hello") {
       sendControl({ type: "config", monitor: options.monitor ?? "all", quality: options.quality ?? 6, fps: 30 });
+      sendControl({ type: "keyframe" });
+      if (!canUseWebCodecs()) sendControl({ type: "fallback-jpeg" });
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
       sendSignal({ type: "offer", sdp: offer.sdp });
@@ -225,6 +338,10 @@ export async function attachWebrtcViewer(options: {
 
   return {
     send: (payload: unknown) => sendControl(payload),
+    setMaster: (volume: number, muted: boolean) => {
+      ensureAudio();
+      if (gain) gain.gain.setTargetAtTime(masterGain(volume, muted), audioCtx?.currentTime ?? 0, 0.015);
+    },
     close: () => {
       closed = true;
       window.clearTimeout(fallbackTimer);
@@ -233,13 +350,22 @@ export async function attachWebrtcViewer(options: {
       canvas.removeEventListener("mousedown", onDown);
       canvas.removeEventListener("mouseup", onUp);
       try {
+        decoder?.close();
+      } catch {
+        // ignore
+      }
+      try {
         channel.close();
       } catch {
         // ignore
       }
       pc.close();
       socket.close();
-      void audioCtx?.close();
+      try {
+        gain?.disconnect();
+      } catch {
+        // ignore
+      }
     },
   };
 }
@@ -258,14 +384,3 @@ function drawJpeg(canvas: HTMLCanvasElement, bytes: Uint8Array): void {
   };
   image.src = url;
 }
-
-function ulawToFloat(value: number): number {
-  const u = ~value & 0xff;
-  const sign = u & 0x80;
-  const exponent = (u >> 4) & 0x07;
-  const mantissa = u & 0x0f;
-  let sample = ((mantissa << 3) + 0x84) << exponent;
-  sample -= 0x84;
-  return (sign ? -sample : sample) / 32768;
-}
-

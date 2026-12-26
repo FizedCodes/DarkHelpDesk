@@ -16,8 +16,10 @@ export interface MixerState {
   captureMic: boolean;
   micVolume: number;
   micDevice: string;
+  outputDevice: string;
   sessions: MixerSession[];
   mics: MixerMic[];
+  outputs: MixerMic[];
 }
 
 export const DEFAULT_MIXER: MixerState = {
@@ -26,8 +28,10 @@ export const DEFAULT_MIXER: MixerState = {
   captureMic: false,
   micVolume: 80,
   micDevice: "default",
+  outputDevice: "default",
   sessions: [],
   mics: [],
+  outputs: [],
 };
 
 export function AudioMixer({
@@ -49,7 +53,7 @@ export function AudioMixer({
       <div className="mb-3 flex items-center justify-between gap-2">
         <div>
           <h2 className="font-semibold">Audio Mixer</h2>
-          <p className="text-xs text-[var(--muted)]">Master stream, per-app volume, and optional mic capture.</p>
+          <p className="text-xs text-[var(--muted)]">Master stream, output device, per-app volume, and optional mic capture.</p>
         </div>
         <div className="flex gap-2">
           <button className="btn text-xs" onClick={onRefresh}>
@@ -74,6 +78,21 @@ export function AudioMixer({
       <label className="mb-4 flex items-center gap-2 text-sm text-[var(--muted)]">
         <input type="checkbox" checked={state.muted} onChange={(e) => onChange({ ...state, muted: e.target.checked })} />
         Mute master stream
+      </label>
+      <label className="mb-4 block text-sm text-[var(--muted)]">
+        Output Device
+        <select
+          className="input mt-1"
+          value={state.outputDevice}
+          onChange={(e) => onChange({ ...state, outputDevice: e.target.value })}
+        >
+          <option value="default">Default Output</option>
+          {state.outputs.map((output) => (
+            <option key={output.id} value={output.id}>
+              {output.name}
+            </option>
+          ))}
+        </select>
       </label>
       <div className="mb-3 text-xs uppercase tracking-[0.16em] text-[var(--muted)]">Per-app sessions</div>
       {state.sessions.length === 0 ? (

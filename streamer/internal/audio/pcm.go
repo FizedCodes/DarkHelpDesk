@@ -172,6 +172,56 @@ func softClip(sample float64) int16 {
 	return int16(sample)
 }
 
+const bufferFlagSilent = 0x2
+
+// CaptureBytes copies a WASAPI packet. Silent buffers become zeros and never read the capture pointer.
+func CaptureBytes(data []byte, frames int, format Format, flags uint32) []byte {
+	width := format.BytesPerFrame()
+	if width <= 0 {
+		width = 4
+	}
+	if frames < 0 {
+		frames = 0
+	}
+	need := frames * width
+	out := make([]byte, need)
+	if flags&bufferFlagSilent != 0 || len(data) == 0 {
+		return out
+	}
+	if len(data) < need {
+		need = len(data)
+	}
+	copy(out, data[:need])
+	return out
+}
+
+// FramePCM16 prefixes interleaved PCM16 with sample rate and channel count.
+func FramePCM16(sampleRate, channels int, samples []int16) []byte {
+	out := make([]byte, 5+len(samples)*2)
+	out[0] = byte(sampleRate >> 24)
+	out[1] = byte(sampleRate >> 16)
+	out[2] = byte(sampleRate >> 8)
+	out[3] = byte(sampleRate)
+	out[4] = byte(channels)
+	for i, sample := range samples {
+		out[5+i*2] = byte(sample)
+		out[6+i*2] = byte(sample >> 8)
+	}
+	return out
+}
+
+// DownsampleStereo halves 48 kHz stereo to 24 kHz stereo for Low-Data Mode.
+func DownsampleStereo(in []int16) []int16 {
+	frames := len(in) / 2
+	outFrames := frames / 2
+	out := make([]int16, outFrames*2)
+	for i := 0; i < outFrames; i++ {
+		out[i*2] = in[i*4]
+		out[i*2+1] = in[i*4+1]
+	}
+	return out
+}
+
 // ToPCMUMono downmixes 48 kHz stereo to 8 kHz mono mu-law for the browser player.
 func ToPCMUMono(stereo48 []int16) []byte {
 	if len(stereo48) < 2 {

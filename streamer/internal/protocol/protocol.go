@@ -31,8 +31,9 @@ type Message struct {
 	LowData    bool            `json:"lowData,omitempty"`
 	ViewOnly   bool            `json:"viewOnly,omitempty"`
 	CaptureMic bool            `json:"captureMic,omitempty"`
-	MicDevice  string          `json:"micDevice,omitempty"`
-	MicVolume  int             `json:"micVolume,omitempty"`
+	MicDevice    string          `json:"micDevice,omitempty"`
+	MicVolume    int             `json:"micVolume,omitempty"`
+	OutputDevice string          `json:"outputDevice,omitempty"`
 	Master     *int            `json:"master,omitempty"`
 	Muted      *bool           `json:"muted,omitempty"`
 	PID        int             `json:"pid,omitempty"`
@@ -49,6 +50,7 @@ type Message struct {
 	Height     int             `json:"height,omitempty"`
 	Sessions   []AudioSession  `json:"sessions,omitempty"`
 	Mics       []MicDevice     `json:"mics,omitempty"`
+	Outputs    []MicDevice     `json:"outputs,omitempty"`
 	Monitors   []Monitor       `json:"monitors,omitempty"`
 }
 
