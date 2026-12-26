@@ -90,11 +90,14 @@ export interface ArchiveSession {
   empty?: boolean;
   failed?: boolean;
   screenshots?: string[];
+  sizeBytes?: number;
+  date?: string;
 }
 
 export interface ArchiveFriend {
   folder: string;
   sessions: ArchiveSession[];
+  sizeBytes?: number;
 }
 
 export interface AppSettings {

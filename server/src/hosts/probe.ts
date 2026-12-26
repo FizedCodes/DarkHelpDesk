@@ -40,11 +40,13 @@ export async function sshBannerProbe(
     socket = socks5?.enabled
       ? await socks5Connect({ host: socks5.host, port: socks5.port }, { host, port }, timeoutMs)
       : await connectTcp(host, port, timeoutMs);
+    // Report TCP/SOCKS connect RTT, not the later SSH banner wait.
+    const latencyMs = Date.now() - started;
     const banner = await readSshBanner(socket, timeoutMs);
     if (!banner.startsWith("SSH-2.0-")) {
       return { online: false, latencyMs: null, error: "No SSH-2.0 banner" };
     }
-    return { online: true, latencyMs: Date.now() - started, error: null };
+    return { online: true, latencyMs, error: null };
   } catch (err) {
     return { online: false, latencyMs: null, error: err instanceof Error ? err.message : String(err) };
   } finally {
@@ -65,6 +67,7 @@ function connectTcp(host: string, port: number, timeoutMs: number): Promise<net.
     });
     socket.once("error", (err) => {
       clearTimeout(timer);
+      socket.destroy();
       reject(err);
     });
   });

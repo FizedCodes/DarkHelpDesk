@@ -13,13 +13,12 @@ This is a local code-only application. Do not publish it to a public web host.
 - Visible repair runner that opens a PowerShell/CMD window on the friend's desktop, then removes the one-shot task
 - Live tail of `live-session.log` and a file browser for per-friend session archives
 - Optional dashboard PIN, localhost bind by default, and Windows helper scripts
-- Lab Docker SOCKS5 bridge (`127.0.0.1:1080`) as the default path to friend `10.241.x.x:22` SSH endpoints
+- Direct native Windows ZeroTier SSH to `10.241.x.x:22` by default, with optional custom SOCKS5
 - On-demand Remote Desktop over SSH-tunneled VNC/`noVNC`, with a temporary SYSTEM service and automatic cleanup
 - SFTP file browser plus a one-level TreeSize Lite scanner and Quick Bloat Check
 - Processes tab: silent live process table (CPU, RAM, GPU, disk impact, executable path), Show in Files, and guarded Kill
 - One-click Network Check for SSH latency, throughput, Wi-Fi/adapter details, and Remote Desktop readiness
 - Temporary LAN/router passthrough tunnels over the Lab SOCKS5 or Direct SSH path, plus a dashboard reverse proxy so router pages work from Tailscale/LTE
-- Server Tools for Lab port forwards through the `zerotier-socks5` container and temporary friend-PC co-op firewall ports
 - Low-Data Mode for weak Wi-Fi/NAT or LTE, plus optional ZeroTier Central auto-discovery
 
 ## Requirements
@@ -63,7 +62,7 @@ Each host can also define a direct Lab SSH endpoint:
 
 Older `hosts.json` files may still contain `routes.grokbot`, `routeOverride`, `primaryRoute`, and `autoFailover`. DarkHelpDesk loads those fields without error and ignores them for routing.
 
-`config/dashboard.json` stores the Lab Docker SOCKS5 bridge (`socks5Enabled`, default `true`, `socks5Host` `127.0.0.1`, `socks5Port` `1080`) and Low-Data Mode (`relayMode`: `off` or `on`, default `off`). Status checks, the browser console, silent scans, screenshots, files, processes, Network Check, LAN tunnels, Remote Desktop, and `/api/status` all go through SOCKS5 to `10.241.x.x:22` while SOCKS5 is enabled. Turn SOCKS5 off only when Lab can reach those addresses directly. Cards and the console show `via SOCKS5` or `via Direct`. A host is Online only after DarkHelpDesk receives an `SSH-2.0-` banner.
+`config/dashboard.json` stores the optional custom SOCKS5 proxy (`socks5Enabled`, default `false`, `socks5Host` `127.0.0.1`, `socks5Port` `1080`) and Low-Data Mode (`relayMode`: `off` or `on`, default `off`). Status checks, the browser console, silent scans, screenshots, files, processes, Network Check, LAN tunnels, Remote Desktop, and `/api/status` connect directly over native Windows ZeroTier while SOCKS5 is off. Cards and the console show `via Direct` or `via SOCKS5`. A host is Online only after DarkHelpDesk receives an `SSH-2.0-` banner. Fleet and top-bar latency report TCP connect RTT, not the later SSH banner wait.
 
 ## Local development
 
@@ -100,8 +99,9 @@ Example install: `D:\Lab\DarkHelpDesk`
    - `BIND_HOST=127.0.0.1` if you only open the UI on Lab
    - `BIND_HOST=<Lab Tailscale IP>` and a strong `DASHBOARD_PIN` if you open the UI from another Tailscale device
 3. Create `config\hosts.json` with the real friend PCs and Lab-local SSH key paths.
-4. Run `scripts\Setup-Lab-Firewall.ps1` in an elevated PowerShell window. This blocks **inbound** traffic from `10.241.0.0/16` so friend PCs cannot initiate connections back into Lab.
-5. Start with `scripts\start-darkhelpdesk.cmd`.
+4. Run `scripts\Setup-Lab-Firewall.ps1` in an elevated PowerShell window. This blocks **inbound** traffic from `10.241.0.0/16` so managed PCs cannot initiate connections back into Lab.
+5. On each target PC, run `scripts\Setup-Target-PC.ps1` (or `scripts\DarkTech-Support-Setup.bat`) as Administrator. This removes any legacy `DarkTech-ZeroTier-Block-Peers` rule, including a hardcoded Lab address, and keeps SSH scoped to `10.241.0.0/16` with key-only authentication.
+6. Start with `scripts\start-darkhelpdesk.cmd`.
 
 The start script creates missing `.env` / `hosts.json` files from the examples, installs dependencies if needed, builds if `dist` is missing, and launches `node dist\server\index.js`.
 
@@ -161,19 +161,13 @@ Search by name, PID, or path, sort by Name, PID, CPU, RAM, GPU, or Disk, and tog
 
 ## Network Check
 
-**Network Check (~5s)** measures SSH round-trip latency and jitter, a short SFTP throughput probe, and a Cloudflare download from the friend PC. It also runs read-only adapter/Wi-Fi inspection, ZeroTier path status (Direct P2P vs Relay), and a 3-hop test: default gateway, `1.1.1.1`, then DNS. The result includes adapter name, local IP, DNS servers, negotiated link speed, Wi-Fi SSID/band/signal, a **Remote Desktop Ready** badge (`Smooth`, `Low-Quality Only`, `Relay / Low-Data OK`, or `CLI Only`) and a plain-English verdict such as weak Wi-Fi, local link with no internet, DNS failure, or healthy Remote Desktop readiness. Adapter details come from the default-route physical uplink, Wi-Fi fields appear only on Wi-Fi, and DNS timing uses a warmed `[System.Net.Dns]::GetHostAddresses` lookup.
-
-## Server Tools
-
-**Server → Friends Port Forwarding** opens selected Lab-hosted ports through the isolated `zerotier-socks5` container while every other inbound ZeroTier port stays blocked. Presets cover Minecraft (`TCP+UDP 25565`) and Jellyfin (`TCP 8096` / `TCP 8920`). Custom forwards take a label, port, and `TCP` / `UDP` / `BOTH`. Failed applies roll back to the previous persisted set.
-
-**Co-op Game Hosting** temporarily opens one port on a friend PC for ZeroTier peers (`10.241.0.0/16`). DarkHelpDesk coordinates with `DarkTech-ZeroTier-Block-Peers` by replacing the blanket block with complementary port-range blocks while a session is active, then restores the original block when the last co-op port closes. Read-only firewall inspection stays silent. Opening or closing a port always asks for confirmation.
+**Network Check (~5s)** is grouped into Wi-Fi / Connection, IP & Router / Hop Stats, and Speed & Ping gauges. It measures SSH latency and jitter, a short SFTP throughput probe, and a Cloudflare download from the target PC. Adapter/Wi-Fi inspection, ZeroTier path status (`DIRECT` vs `RELAY`), and a 3-hop test (default gateway, `1.1.1.1`, then DNS) stay read-only. When SOCKS5 is off, ZeroTier path comes from Lab's native Windows CLI (`zerotier-cli.bat peers` or `zerotier-one_x64.exe -q peers`). The result includes a **Remote Desktop Ready** badge (`Smooth`, `Low-Quality Only`, `Relay / Low-Data OK`, or `CLI Only`) and a plain-English verdict.
 
 ## LAN / router tunnel
 
 The LAN Tunnel panel detects the friend PC default gateway and can open router admin on ports 80 or 443. You can also enter a custom private LAN target such as `192.168.100.1:80`. DarkHelpDesk still binds a temporary listener on Lab using `BIND_HOST` and a free port from `TUNNEL_PORT_START`–`TUNNEL_PORT_END`, then forwards that port over Lab SOCKS5 or Direct SSH. HTTP and HTTPS tunnels also bind a root-path reverse proxy on `0.0.0.0` at that same temporary port, so Tailscale/LTE browsers can open `http://<dashboard-host>:<port>/` with native router SPA paths. The proxy forwards WebSocket upgrades, accepts self-signed router certificates, and strips `X-Frame-Options` plus CSP `frame-ancestors` so the embedded preview can render. **Close Tunnel** tears the listener down immediately, and idle tunnels expire automatically.
 
-Lab runs an isolated ZeroTier + SOCKS5 Docker container at `127.0.0.1:1080`. DarkHelpDesk uses that bridge by default to reach any `10.241.x.x:22` friend PC. Optional ZeroTier Central API credentials in Settings enable **Sync / Discover from ZeroTier**.
+Lab reaches `10.241.x.x:22` over native Windows ZeroTier by default. Optional ZeroTier Central API credentials in Settings enable **Sync / Discover from ZeroTier**. A custom SOCKS5 proxy remains available under Settings → Advanced and stays off unless enabled.
 
 **Low-Data Mode** is OFF by default. OFF uses lossless PNG screenshots, Quality 6 VNC, and 5 s Processes load polling. ON uses quality-85 JPEG screenshots, Quality 4 VNC, cached `%TEMP%\DarkHelpDesk-VNC\` binaries, and 10 s Processes load polling.
 
@@ -221,4 +215,4 @@ You can also run custom PowerShell. The remote window prints each step and close
 npm test
 ```
 
-The suite covers host config CRUD/validation, live-log formatting and archiving, archive path-traversal protection, Lab SOCKS5 route planning, SSH-banner probes, Low-Data Mode defaults, the main API endpoints, SFTP path validation, physical monitor sorting, log colorizer parsing, SSH KEX exclusion, SOCKS5 socket handoff, Server Tools validation/rules, network verdicts, tunnel lifecycle/cleanup, Remote Desktop / Files / Network / LAN Tunnel routes, the tunnel reverse proxy, the SOCKS5 dialer, scan/VNC progress, and ZeroTier discovery.
+The suite covers host config CRUD/validation, live-log formatting and archiving, archive path-traversal protection and cleanup, Lab SOCKS5 route planning, SSH-banner probes with TCP RTT latency, Low-Data Mode defaults, the main API endpoints, SFTP path validation, physical monitor sorting, log colorizer parsing, SSH KEX exclusion, SOCKS5 socket handoff, target PC firewall setup, network verdicts, tunnel lifecycle/cleanup, Remote Desktop / Files / Network / LAN Tunnel routes, the tunnel reverse proxy, the SOCKS5 dialer, scan/VNC progress, and ZeroTier discovery.

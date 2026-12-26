@@ -7,9 +7,10 @@ import type { AppSettings } from "../types";
 export function SettingsPage({ onSettingsSaved }: { onSettingsSaved?: () => void }) {
   const { relayEnabled, setRelayMode } = useRelay();
   const [settings, setSettings] = useState<AppSettings | null>(null);
-  const [socksEnabled, setSocksEnabled] = useState(true);
+  const [socksEnabled, setSocksEnabled] = useState(false);
   const [socksHost, setSocksHost] = useState("127.0.0.1");
   const [socksPort, setSocksPort] = useState(1080);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [networkId, setNetworkId] = useState("");
   const [token, setToken] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
@@ -23,6 +24,7 @@ export function SettingsPage({ onSettingsSaved }: { onSettingsSaved?: () => void
     setSocksHost(data.socks5Host);
     setSocksPort(data.socks5Port);
     setNetworkId(data.zerotierNetworkId);
+    if (data.socks5Enabled) setAdvancedOpen(true);
   };
 
   useEffect(() => {
@@ -42,6 +44,7 @@ export function SettingsPage({ onSettingsSaved }: { onSettingsSaved?: () => void
     ["VNC tools directory", settings.vncToolsDir],
     ["Portable VNC binary", settings.vncToolsReady ? "Ready" : "Missing — see tools/vnc/README.md"],
     ["LAN tunnel ports", `${settings.tunnelPortStart}–${settings.tunnelPortEnd}`],
+    ["ZeroTier path", settings.socks5Enabled ? "Custom SOCKS5 proxy" : "Direct (native ZeroTier)"],
   ];
 
   const saveSocks = async () => {
@@ -51,7 +54,7 @@ export function SettingsPage({ onSettingsSaved }: { onSettingsSaved?: () => void
         method: "PUT",
         body: JSON.stringify({ enabled: socksEnabled, host: socksHost, port: socksPort }),
       });
-      setNotice("SOCKS5 settings saved.");
+      setNotice(socksEnabled ? "Custom SOCKS5 proxy saved." : "Direct ZeroTier path saved.");
       await load();
       onSettingsSaved?.();
     } catch (err) {
@@ -115,27 +118,40 @@ export function SettingsPage({ onSettingsSaved }: { onSettingsSaved?: () => void
         </div>
       </div>
       <div className="panel mb-4 p-4">
-        <div className="mb-2 text-sm font-medium">Lab Docker SOCKS5 Bridge</div>
-        <p className="mb-3 text-sm text-[var(--muted)]">
-          DarkHelpDesk connects to fleet 10.241.x.x:22 endpoints through Lab&apos;s isolated local ZeroTier container (127.0.0.1:1080). Turn this off only when Lab can reach those ZeroTier addresses directly.
+        <div className="mb-2 text-sm font-medium">ZeroTier connection</div>
+        <p className="text-sm text-[var(--muted)]">
+          DarkHelpDesk connects directly to fleet <span className="mono">10.241.x.x:22</span> endpoints over native Windows ZeroTier on Lab. SOCKS5 stays off unless you enable a custom proxy below.
         </p>
-        <label className="mb-3 flex items-center gap-2 text-sm">
-          <input type="checkbox" checked={socksEnabled} onChange={(e) => setSocksEnabled(e.target.checked)} />
-          Enable Lab Docker SOCKS5
-        </label>
-        <div className="grid gap-3 md:grid-cols-2">
-          <label className="text-sm">
-            SOCKS5 host
-            <input className="input mt-1 mono" value={socksHost} onChange={(e) => setSocksHost(e.target.value)} />
-          </label>
-          <label className="text-sm">
-            SOCKS5 port
-            <input className="input mt-1" type="number" value={socksPort} onChange={(e) => setSocksPort(Number(e.target.value))} />
-          </label>
-        </div>
-        <button className="btn btn-accent mt-3" onClick={() => void saveSocks()}>
-          Save SOCKS5
+      </div>
+      <div className="panel mb-4 p-4">
+        <button className="flex w-full items-center justify-between text-left" onClick={() => setAdvancedOpen((prev) => !prev)}>
+          <span className="text-sm font-medium">Advanced: Custom SOCKS5 Proxy (Optional)</span>
+          <span className="text-sm text-[var(--muted)]">{advancedOpen ? "Hide" : "Show"}</span>
         </button>
+        {advancedOpen ? (
+          <div className="mt-3">
+            <p className="mb-3 text-sm text-[var(--muted)]">
+              Default is OFF. Turn this on only when Lab must reach ZeroTier addresses through a local SOCKS5 proxy.
+            </p>
+            <label className="mb-3 flex items-center gap-2 text-sm">
+              <input type="checkbox" checked={socksEnabled} onChange={(e) => setSocksEnabled(e.target.checked)} />
+              Enable custom SOCKS5 proxy
+            </label>
+            <div className="grid gap-3 md:grid-cols-2">
+              <label className="text-sm">
+                SOCKS5 host
+                <input className="input mt-1 mono" value={socksHost} onChange={(e) => setSocksHost(e.target.value)} />
+              </label>
+              <label className="text-sm">
+                SOCKS5 port
+                <input className="input mt-1" type="number" value={socksPort} onChange={(e) => setSocksPort(Number(e.target.value))} />
+              </label>
+            </div>
+            <button className="btn btn-accent mt-3" onClick={() => void saveSocks()}>
+              Save proxy
+            </button>
+          </div>
+        ) : null}
       </div>
       <div className="panel mb-4 p-4">
         <div className="mb-2 text-sm font-medium">ZeroTier auto-discovery</div>

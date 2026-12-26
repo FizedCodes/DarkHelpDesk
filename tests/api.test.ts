@@ -82,7 +82,7 @@ describe("API endpoints", () => {
     expect(settings.body.port).toBe(3844);
     expect(settings.body.authEnabled).toBe(false);
     expect(settings.body.sshRoute).toBe("auto");
-    expect(settings.body.socks5Enabled).toBe(true);
+    expect(settings.body.socks5Enabled).toBe(false);
     expect(settings.body.socks5Host).toBe("127.0.0.1");
     expect(settings.body.socks5Port).toBe(1080);
     expect(settings.body.relayMode).toBe("off");
@@ -105,7 +105,7 @@ describe("API endpoints", () => {
 
     const settings = await request(app).get("/api/settings");
     expect(settings.body.sshRoute).toBe("grokbot");
-    expect(settings.body.socks5Enabled).toBe(true);
+    expect(settings.body.socks5Enabled).toBe(false);
   });
 
   it("reports /api/status from SSH-banner probes", async () => {

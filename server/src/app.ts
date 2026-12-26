@@ -22,9 +22,6 @@ import { ScreenshotCache } from "./screenshots/cache.js";
 import { parseCaptureMetadata } from "./screenshots/layout.js";
 import { DEVICE_QUERY_SCRIPT, parseDeviceOutput } from "./hosts/device.js";
 import { execCommand, powershellCommand } from "./ssh/client.js";
-import { registerServerToolsRoutes, type ServerToolsServices } from "./tools/routes.js";
-import { DockerForwardApplier, LabForwardManager, MemoryForwardApplier } from "./tools/lab-forward.js";
-import { ServerToolsStore } from "./tools/store.js";
 import { registerRemoteRoutes, type RemoteServices } from "./remote/routes.js";
 import { proxyTunnelHttp } from "./remote/proxy.js";
 import { SizeScanStore } from "./remote/scan.js";
@@ -48,7 +45,6 @@ export interface AppContext {
   ssh: SshGateway;
   remote: RemoteServices;
   screenshots: ScreenshotCache;
-  tools: ServerToolsServices;
   deviceCache: Map<string, { at: number; device: DeviceIdentity }>;
   inflight: Map<string, Promise<unknown>>;
 }
@@ -68,15 +64,6 @@ export async function createContext(env: EnvConfig): Promise<AppContext> {
   const ssh = new SshGateway(dashboard, env.probeTimeoutMs);
   const screenshots = new ScreenshotCache(env.screenshotCacheDir);
   await screenshots.ensure();
-  const toolsStore = new ServerToolsStore(env.serverToolsPath);
-  await toolsStore.load();
-  const tools: ServerToolsServices = {
-    store: toolsStore,
-    forwards: new LabForwardManager(
-      process.env.VITEST ? new MemoryForwardApplier() : new DockerForwardApplier(env.ztSocksContainer),
-      env.ztSocksContainer,
-    ),
-  };
   const remote: RemoteServices = {
     vnc: new VncSessionManager(ssh, env.vncToolsDir),
     tunnels: new TunnelManager(ssh, env.bindHost, env.tunnelPortStart, env.tunnelPortEnd, env.tunnelIdleMs, (req) =>
@@ -106,7 +93,6 @@ export async function createContext(env: EnvConfig): Promise<AppContext> {
     ssh,
     remote,
     screenshots,
-    tools,
     deviceCache: new Map(),
     inflight: new Map(),
   };
@@ -503,7 +489,37 @@ export function createApp(ctx: AppContext): express.Express {
 
   app.get("/api/archives", async (_req, res, next) => {
     try {
-      res.json({ friends: await ctx.archives.list(), logRoot: ctx.env.logRoot });
+      const listed = await ctx.archives.listWithUsage();
+      res.json({ friends: listed.friends, logRoot: ctx.env.logRoot, usedBytes: listed.usedBytes });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post("/api/archives/delete", async (req, res, next) => {
+    try {
+      const paths = Array.isArray(req.body?.paths) ? req.body.paths.map((item: unknown) => String(item)) : [];
+      res.json(await ctx.archives.deletePaths(paths));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post("/api/archives/delete-old", async (req, res, next) => {
+    try {
+      const folder = typeof req.body?.folder === "string" && req.body.folder.trim() ? req.body.folder.trim() : undefined;
+      const olderThanDays = req.body?.olderThanDays == null ? undefined : Number(req.body.olderThanDays);
+      const keepLatest = req.body?.keepLatest == null ? undefined : Number(req.body.keepLatest);
+      res.json(await ctx.archives.deleteOld({ folder, olderThanDays, keepLatest }));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post("/api/archives/delete-all", async (req, res, next) => {
+    try {
+      const folder = typeof req.body?.folder === "string" && req.body.folder.trim() ? req.body.folder.trim() : undefined;
+      res.json(await ctx.archives.deleteAll(folder));
     } catch (err) {
       next(err);
     }
@@ -594,7 +610,6 @@ export function createApp(ctx: AppContext): express.Express {
 
   registerRemoteRoutes(app, ctx, ctx.remote);
   registerProcessRoutes(app, ctx);
-  registerServerToolsRoutes(app, ctx, ctx.tools);
 
   app.use("/api/tunnels/:id/proxy", (req, res, next) => {
     void proxyTunnelHttp(ctx.remote.tunnels, String(req.params.id), req, res).catch(next);

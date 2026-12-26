@@ -14,7 +14,6 @@ import { LoginPage } from "./pages/LoginPage";
 import { LogsPage } from "./pages/LogsPage";
 import { NetworkPage } from "./pages/NetworkPage";
 import { ProcessesPage } from "./pages/ProcessesPage";
-import { ServerToolsPage } from "./pages/ServerToolsPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { TunnelPage } from "./pages/TunnelPage";
 import type { AppSettings } from "./types";
@@ -23,7 +22,7 @@ export default function App() {
   const [ready, setReady] = useState(false);
   const [authEnabled, setAuthEnabled] = useState(false);
   const [authenticated, setAuthenticated] = useState(false);
-  const [socks5Enabled, setSocks5Enabled] = useState(true);
+  const [socks5Enabled, setSocks5Enabled] = useState(false);
   const [params] = useSearchParams();
   const popout = params.get("popout") === "1";
 
@@ -33,7 +32,7 @@ export default function App() {
     setAuthenticated(status.authenticated);
     if (!status.enabled || status.authenticated) {
       const settings = await api<AppSettings>("/api/settings");
-      setSocks5Enabled(settings.socks5Enabled ?? true);
+      setSocks5Enabled(settings.socks5Enabled ?? false);
     }
     setReady(true);
   };
@@ -78,7 +77,6 @@ export default function App() {
               <Route path="/processes" element={<ProcessesPage />} />
               <Route path="/network" element={<NetworkPage />} />
               <Route path="/tunnel" element={<TunnelPage />} />
-              <Route path="/tools" element={<ServerToolsPage />} />
               <Route path="/logs" element={<LogsPage />} />
               <Route path="/archives" element={<ArchivesPage />} />
               <Route path="/settings" element={<SettingsPage onSettingsSaved={() => void refreshAuth()} />} />

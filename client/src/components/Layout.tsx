@@ -15,7 +15,6 @@ const links = [
   { to: "/processes", label: "Processes" },
   { to: "/network", label: "Network" },
   { to: "/tunnel", label: "LAN Tunnel" },
-  { to: "/tools", label: "Server Tools" },
   { to: "/logs", label: "Live Logs" },
   { to: "/archives", label: "Archives" },
   { to: "/settings", label: "Settings" },

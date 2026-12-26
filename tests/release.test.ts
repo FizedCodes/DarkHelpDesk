@@ -1,4 +1,7 @@
+import fs from "node:fs/promises";
 import net from "node:net";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { classifyChassis, parseDeviceOutput, DEVICE_JSON_MARKER } from "../server/src/hosts/device.js";
 import { parseLogLine } from "../server/src/logs/colorize.js";
@@ -8,14 +11,6 @@ import { parsePlacesOutput } from "../server/src/remote/places.js";
 import { decorateMonitorLayouts, physicalPositionTag, sortMonitorsByPhysical } from "../server/src/screenshots/layout.js";
 import { BLOCKED_KEX_ALGORITHM, sshKexAlgorithms } from "../server/src/ssh/kex.js";
 import { handoffSocksSocket, socks5Connect } from "../server/src/ssh/socks.js";
-import { coopEnableScript, coopReconcileBlockScript } from "../server/src/tools/coop.js";
-import { labForwardCommands } from "../server/src/tools/lab-forward.js";
-import {
-  complementaryPortRanges,
-  ServerToolsValidationError,
-  validateCoopInput,
-  validateForwardInput,
-} from "../server/src/tools/schema.js";
 describe("physical monitor sorting and layout tags", () => {
   it("sorts by x then y instead of DISPLAY enumeration order", () => {
     const monitors = parseMonitorBounds(`
@@ -153,37 +148,15 @@ describe("SSH KEX exclusion and SOCKS5 handoff", () => {
   });
 });
 
-describe("Server Tools validation and rules", () => {
-  it("accepts presets and custom forwards, and rejects bad ports or protocols", () => {
-    expect(validateForwardInput({ label: "Minecraft", port: 25565, protocol: "BOTH" })).toMatchObject({
-      port: 25565,
-      protocol: "BOTH",
-      enabled: true,
-    });
-    expect(() => validateForwardInput({ port: 70000, protocol: "TCP" })).toThrow(ServerToolsValidationError);
-    expect(() => validateForwardInput({ port: 80, protocol: "ICMP" })).toThrow(/TCP, UDP, or BOTH/);
-    expect(validateCoopInput({ hostId: "abc", port: 25565, protocol: "UDP" })).toEqual({
-      hostId: "abc",
-      port: 25565,
-      protocol: "UDP",
-    });
-  });
-
-  it("builds Lab DNAT rules and co-op firewall coordination without opening extra ports", () => {
-    const commands = labForwardCommands([
-      { id: "a", label: "Minecraft", port: 25565, protocol: "BOTH", enabled: true, targetHost: "127.0.0.1", targetPort: 25565 },
-      { id: "b", label: "Off", port: 8096, protocol: "TCP", enabled: false, targetHost: "127.0.0.1", targetPort: 8096 },
-    ]);
-    expect(commands.some((line) => line.includes("--dport 25565") && line.includes("DNAT"))).toBe(true);
-    expect(commands.some((line) => line.includes("--dport 8096"))).toBe(false);
-    expect(complementaryPortRanges([25565])).toEqual([
-      { start: 1, end: 25564 },
-      { start: 25566, end: 65535 },
-    ]);
-    const script = coopEnableScript({ id: "session-1", port: 25565, protocol: "BOTH" }, [{ port: 25565, protocol: "BOTH" }]);
-    expect(script).toContain("DarkHelpDesk-Coop-");
+describe("target PC ZeroTier firewall setup", () => {
+  it("resets legacy peer blocks and scopes SSH to the ZeroTier subnet", async () => {
+    const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+    const script = await fs.readFile(path.join(root, "scripts", "Setup-Target-PC.ps1"), "utf8");
+    expect(script).toContain("DarkTech-ZeroTier-Block-Peers");
+    expect(script).toContain("Remove-NetFirewallRule");
     expect(script).toContain("10.241.0.0/16");
-    expect(coopReconcileBlockScript([{ port: 25565, protocol: "TCP" }])).toContain("DarkTech-ZeroTier-Block-Peers");
+    expect(script).not.toMatch(/10\.241\.72\.\d+/);
+    expect(script).toContain("PasswordAuthentication no");
   });
 });
 
@@ -210,5 +183,10 @@ describe("device identity and network extras", () => {
     expect(places.drives.map((drive) => drive.path)).toEqual(["C:\\", "D:\\"]);
     expect(parseZeroTierPath("abcdef1234 10.241.0.10 12 DIRECT 3").path).toBe("direct");
     expect(parseZeroTierPath("abcdef1234 10.241.0.10 40 RELAY").path).toBe("relay");
+    expect(parseZeroTierPath("fcbaeb9b6c 1.14.2 LEAF 8 DIRECT 192.168.1.20/9993")).toMatchObject({
+      path: "direct",
+      latencyMs: 8,
+      peer: "fcbaeb9b6c",
+    });
   });
 });

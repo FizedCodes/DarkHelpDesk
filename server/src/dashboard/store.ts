@@ -6,7 +6,7 @@ import { resolveRelayMode } from "../types.js";
 
 const prefsSchema = z.object({
   sshRoute: z.enum(["auto", "grokbot", "lab"]).default("auto"),
-  socks5Enabled: z.boolean().default(true),
+  socks5Enabled: z.boolean().default(false),
   socks5Host: z.string().trim().min(1).max(253).default("127.0.0.1"),
   socks5Port: z.coerce.number().int().min(1).max(65535).default(1080),
   zerotierNetworkId: z.string().trim().max(32).default(""),
@@ -16,7 +16,7 @@ const prefsSchema = z.object({
 
 export const DEFAULT_PREFS: DashboardPrefs = {
   sshRoute: "auto",
-  socks5Enabled: true,
+  socks5Enabled: false,
   socks5Host: "127.0.0.1",
   socks5Port: 1080,
   zerotierNetworkId: "",

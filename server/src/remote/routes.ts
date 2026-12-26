@@ -383,7 +383,12 @@ Write-Output 'Root=C:\\'
   app.post("/api/hosts/:id/network-check", async (req, res, next) => {
     try {
       const host = await requireHost(ctx, String(req.params.id));
-      const result = await ctx.ssh.withSsh(host, (conn) => runNetworkCheck(conn));
+      const result = await ctx.ssh.withSsh(host, (conn) =>
+        runNetworkCheck(conn, {
+          zerotierIp: host.zerotierIp,
+          socks5Enabled: ctx.dashboard.getSocks5().enabled,
+        }),
+      );
       res.json({ result });
     } catch (err) {
       next(err);

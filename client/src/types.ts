@@ -76,7 +76,16 @@ export interface JobRecord {
 
 export interface ArchiveFriend {
   folder: string;
-  sessions: Array<{ id: string; files: string[]; empty?: boolean; failed?: boolean; screenshots?: string[] }>;
+  sizeBytes?: number;
+  sessions: Array<{
+    id: string;
+    files: string[];
+    empty?: boolean;
+    failed?: boolean;
+    screenshots?: string[];
+    sizeBytes?: number;
+    date?: string;
+  }>;
 }
 
 export interface MonitorLayout {

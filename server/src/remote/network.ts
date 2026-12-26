@@ -1,5 +1,6 @@
 import type { Client } from "ssh2";
 import { execCommand, powershellCommand } from "../ssh/client.js";
+import { readLabZeroTierPathRaw } from "../zerotier/lab-peers.js";
 import { withSftp, sftpWriteFile, sftpReadFile } from "./sftp.js";
 import { buildNetworkVerdict, parseLinkSpeedMbps, parseWifiSignal, type RemoteDesktopReady } from "./verdict.js";
 
@@ -107,12 +108,22 @@ try {
 } catch {}
 Write-Output ("DNS_SERVERS=" + ($dns -join ','))
 Write-Output '=== ZEROTIER ==='
-try {
-  $peers = & zerotier-cli listpeers 2>$null | Out-String
-  Write-Output $peers
-} catch {
-  Write-Output 'ZEROTIER_CLI=unavailable'
+$ztOut = $null
+$ztCandidates = @(
+  @{ File = 'zerotier-cli'; Args = @('peers') },
+  @{ File = 'C:\Program Files (x86)\ZeroTier\One\zerotier-cli.bat'; Args = @('peers') },
+  @{ File = 'C:\Program Files\ZeroTier\One\zerotier-cli.bat'; Args = @('peers') },
+  @{ File = 'C:\Program Files (x86)\ZeroTier\One\zerotier-one_x64.exe'; Args = @('-q', 'peers') },
+  @{ File = 'C:\Program Files\ZeroTier\One\zerotier-one_x64.exe'; Args = @('-q', 'peers') }
+)
+foreach ($candidate in $ztCandidates) {
+  try {
+    if ($candidate.File -ne 'zerotier-cli' -and -not (Test-Path -LiteralPath $candidate.File)) { continue }
+    $ztOut = & $candidate.File @($candidate.Args) 2>$null | Out-String
+    if ($ztOut -and $ztOut.Trim()) { break }
+  } catch {}
 }
+if ($ztOut -and $ztOut.Trim()) { Write-Output $ztOut } else { Write-Output 'ZEROTIER_CLI=unavailable' }
 function Ping-Ms([string]$Target) {
   if (-not $Target) { return '' }
   $r = Test-Connection -ComputerName $Target -Count 1 -ErrorAction SilentlyContinue
@@ -150,7 +161,10 @@ export function parseAdapterType(raw: string): "Wi-Fi" | "Ethernet" | "Unknown" 
   return "Unknown";
 }
 
-export async function runNetworkCheck(conn: Client): Promise<NetworkCheckResult> {
+export async function runNetworkCheck(
+  conn: Client,
+  options: { zerotierIp?: string; socks5Enabled?: boolean } = {},
+): Promise<NetworkCheckResult> {
   const samples: number[] = [];
   for (let i = 0; i < 4; i += 1) {
     const started = Date.now();
@@ -171,7 +185,19 @@ export async function runNetworkCheck(conn: Client): Promise<NetworkCheckResult>
     .split(",")
     .map((item) => item.trim())
     .filter(Boolean);
-  const zerotier = parseZeroTierPath(raw);
+  let zerotier = parseZeroTierPath(raw);
+  if (options.socks5Enabled === false && options.zerotierIp) {
+    const lab = await readLabZeroTierPathRaw(options.zerotierIp);
+    if (lab.peers) {
+      const matched = lab.nodeId
+        ? lab.peers
+            .split(/\r?\n/)
+            .map((line) => line.trim())
+            .find((line) => line.toLowerCase().startsWith(lab.nodeId!))
+        : null;
+      zerotier = parseZeroTierPath(matched ?? lab.peers);
+    }
+  }
   const gatewayIp = raw.match(/GATEWAY=([0-9.]+)/)?.[1] ?? null;
   const gatewayMs = parseHop(raw, "HOP_GW");
   const internetMs = parseHop(raw, "HOP_INET");
@@ -220,13 +246,18 @@ export async function runNetworkCheck(conn: Client): Promise<NetworkCheckResult>
 export function parseZeroTierPath(raw: string): NetworkCheckResult["zerotier"] {
   const lines = raw.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   const peerLines = lines.filter((line) => /^[0-9a-f]{10}\s/i.test(line) || /\b(DIRECT|RELAY)\b/i.test(line));
-  const direct = peerLines.find((line) => /\bDIRECT\b/i.test(line));
-  const relay = peerLines.find((line) => /\bRELAY\b/i.test(line));
-  const chosen = direct ?? relay ?? peerLines[0];
+  const leafLines = peerLines.filter((line) => !/\bPLANET\b/i.test(line) && !/\bMOON\b/i.test(line));
+  const pool = leafLines.length > 0 ? leafLines : peerLines;
+  const direct = pool.find((line) => /\bDIRECT\b/i.test(line));
+  const relay = pool.find((line) => /\bRELAY\b/i.test(line));
+  const chosen = direct ?? relay ?? pool[0];
   if (!chosen) {
     return { path: "unknown", latencyMs: null, peer: null, detail: raw.includes("ZEROTIER_CLI=unavailable") ? "zerotier-cli unavailable" : null };
   }
-  const latencyMatch = chosen.match(/\b(\d+)\s*ms\b/i) ?? chosen.match(/\s(\d+)\s+(DIRECT|RELAY)\b/i);
+  const latencyMatch =
+    chosen.match(/\b(\d+)\s*ms\b/i) ??
+    chosen.match(/\s(\d+)\s+(DIRECT|RELAY)\b/i) ??
+    chosen.match(/\b(?:LEAF|PLANET|MOON)\s+(\d+)\b/i);
   const peer = chosen.split(/\s+/)[0] ?? null;
   return {
     path: /\bDIRECT\b/i.test(chosen) ? "direct" : /\bRELAY\b/i.test(chosen) ? "relay" : "unknown",

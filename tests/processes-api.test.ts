@@ -44,7 +44,7 @@ describe("processes API", () => {
     }));
     const res = await request(app).get(`/api/hosts/${id}/processes`);
     expect(res.status).toBe(200);
-    expect(res.body.routeLabel).toBe("SOCKS5");
+    expect(res.body.routeLabel).toBe("Direct");
     expect(res.body.gpuAvailable).toBe(false);
     expect(res.body.processes[0]).toMatchObject({ pid: 321, cpuPercent: 2.3, ramMb: 10, gpuPercent: null, folder: "C:\\Windows" });
     expect(scripts[0]).toContain("Win32_Process");
