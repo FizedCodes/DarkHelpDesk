@@ -9,10 +9,10 @@ import { Lightbox } from "../components/Lightbox";
 import { ProgressBanner } from "../components/ProgressBanner";
 import { useRelay } from "../components/RelayContext";
 import { attachWebrtcViewer, type WebrtcViewerHandle } from "../webrtcSession";
-import { createReconnectController, type ReconnectController, type ReconnectReason } from "../webrtcReconnect";
+import { createReconnectController, VIEWER_REPLACED_MESSAGE, type ReconnectController, type ReconnectReason } from "../webrtcReconnect";
 import { remoteDesktopProgressDetail } from "../webrtcTransport";
 import { closeDesktopAudio, desktopAudioState, unlockDesktopAudio } from "../desktopAudio";
-import { VIEWER_CANVAS_CLASS, canRefreshDisplays, formatLiveStats, holdMixerControls, mixerControlHeld, mixerDeltaMessages, monitorPickerVisible, nativeCanvasHidden, sideBySideLayoutVisible, sideBySideTileSource, webrtcViewerUsesCrop } from "../desktopUi";
+import { VIEWER_CANVAS_CLASS, canRefreshDisplays, formatLiveStats, holdMixerControls, mixerControlHeld, mixerDeltaMessages, monitorPickerVisible, nativeCanvasHidden, readClickToTrack, sideBySideLayoutVisible, sideBySideTileSource, webrtcViewerUsesCrop, writeClickToTrack } from "../desktopUi";
 import { withHostParam } from "../hostQuery";
 import {
   formatHotkey,
@@ -84,6 +84,8 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [status, setStatus] = useState<SessionStatus>("Idle");
   const [viewOnly, setViewOnly] = useState(true);
+  const [clickToTrack, setClickToTrack] = useState(() => readClickToTrack());
+  const [replacedByViewer, setReplacedByViewer] = useState(false);
   const [quality, setQuality] = useState(relayEnabled ? 4 : 6);
   const [monitors, setMonitors] = useState<MonitorBounds[]>([]);
   const [monitor, setMonitor] = useState("all");
@@ -105,10 +107,13 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
   const [previewCache, setPreviewCache] = useState<CachedCapture | null>(null);
   const [previewBusy, setPreviewBusy] = useState(false);
   const viewOnlyRef = useRef(viewOnly);
+  const clickToTrackRef = useRef(clickToTrack);
+  const replacedRef = useRef(false);
   const qualityRef = useRef(quality);
   const monitorRef = useRef(monitor);
   const mixerRef = useRef(mixer);
   viewOnlyRef.current = viewOnly;
+  clickToTrackRef.current = clickToTrack;
   qualityRef.current = quality;
   monitorRef.current = monitor;
   mixerRef.current = mixer;
@@ -227,6 +232,7 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
   };
 
   const restoreLive = (generation: number) => {
+    if (replacedRef.current) return;
     if (reconnectRef.current && !reconnectRef.current.isCurrent(generation)) return;
     reconnectRef.current?.noteLive(generation);
     liveRef.current = true;
@@ -256,11 +262,26 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
       canvas,
       stage: stageRef.current,
       viewOnly: viewOnlyRef.current,
+      clickToTrack: clickToTrackRef.current,
       monitors: monitors,
       layout,
+      onReplaced: () => {
+        if (!reconnectRef.current?.isCurrent(generation)) return;
+        replacedRef.current = true;
+        reconnectRef.current.markReplaced();
+        closeViewer();
+        liveRef.current = false;
+        setHasFrame(false);
+        setConnecting(false);
+        setReplacedByViewer(true);
+        setStatus("Disconnected");
+        setSessionError(null);
+        setLiveStats({ fps: 0, mbps: 0, codec: "H.264" });
+      },
       onLive: () => restoreLive(generation),
       onFrame: () => restoreLive(generation),
       onDisconnect: () => {
+        if (replacedRef.current) return;
         if (!reconnectRef.current?.isCurrent(generation)) return;
         if (!liveRef.current) {
           failSession("WebRTC viewer disconnected before video started");
@@ -269,11 +290,13 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
         reconnectRef.current.requestReconnect("disconnect", generation);
       },
       onStall: () => {
+        if (replacedRef.current) return;
         if (!reconnectRef.current?.isCurrent(generation)) return;
         setLiveStats((prev) => ({ fps: 0, mbps: prev?.mbps ?? 0, codec: prev?.codec ?? "H.264" }));
         reconnectRef.current.requestReconnect("stall", generation);
       },
       onSessionGone: () => {
+        if (replacedRef.current) return;
         if (!reconnectRef.current?.isCurrent(generation)) return;
         reconnectRef.current.requestReconnect("session-gone", generation);
       },
@@ -438,6 +461,8 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
     unlockDesktopAudio();
     setAudioSuspended(desktopAudioState() === "suspended");
     await disconnect();
+    replacedRef.current = false;
+    setReplacedByViewer(false);
     setConnecting(true);
     setHasFrame(false);
     void reloadHosts().catch(() => undefined);
@@ -581,6 +606,11 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
   }, [viewOnly]);
 
   useEffect(() => {
+    writeClickToTrack(clickToTrack);
+    webrtcRef.current?.setClickToTrack(clickToTrack);
+  }, [clickToTrack]);
+
+  useEffect(() => {
     webrtcRef.current?.setInputContext({ monitors, monitor, layout });
   }, [monitors, monitor, layout]);
 
@@ -679,6 +709,9 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
       {engine === "webrtc" && webrtcTools && !webrtcTools.ready ? (
         <div className="panel p-3 text-sm text-[var(--warn)]">{webrtcTools.hint}</div>
       ) : null}
+      {replacedByViewer ? (
+        <div className="panel p-3 text-sm">{VIEWER_REPLACED_MESSAGE}. Connect again to take control back.</div>
+      ) : null}
       {sessionError ? (
         <div className="rd-error flex flex-wrap items-center justify-between gap-2 text-sm">
           <span>Remote Desktop error: {sessionError}. The PC stays online if SSH is still reachable.</span>
@@ -758,6 +791,17 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
           <input type="checkbox" checked={viewOnly} onChange={(e) => setViewOnly(e.target.checked)} />
           View-Only
         </label>
+        <label className="flex items-center gap-2 text-sm text-[var(--muted)]" title={clickToTrack ? "Click screen to track" : "Live hover tracking"}>
+          <input
+            type="checkbox"
+            checked={clickToTrack}
+            onChange={(e) => setClickToTrack(e.target.checked)}
+          />
+          Click to track
+        </label>
+        {!viewOnly ? (
+          <span className="status-pill status-pill-control">{clickToTrack ? "Click screen to track" : "Live hover tracking"}</span>
+        ) : null}
         <button className="btn text-xs" onClick={() => setRecordingHotkey(true)} title="Click, then press a new shortcut">
           {recordingHotkey ? "Press shortcut…" : `Toggle ${formatHotkey(hotkey)}`}
         </button>
@@ -791,7 +835,9 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
                 : status === "Stalled"
                   ? "Stalled · Reconnecting..."
                   : status === "Disconnected"
-                    ? "● Disconnected"
+                    ? replacedByViewer
+                      ? VIEWER_REPLACED_MESSAGE
+                      : "● Disconnected"
                     : "Idle"}
         </span>
         {(live || status === "Stalled") && liveStats ? <span className="status-pill status-pill-live">{formatLiveStats(liveStats.fps, liveStats.mbps, liveStats.codec ?? "JPEG")}</span> : null}

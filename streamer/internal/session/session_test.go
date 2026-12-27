@@ -124,9 +124,31 @@ func TestSingleActiveViewerReplacesPrevious(t *testing.T) {
 		defer close(secondDone)
 		srv.handle(secondServer)
 	}()
+	replacedCh := make(chan protocol.Message, 1)
+	replacedErr := make(chan error, 1)
+	go func() {
+		msg, err := readUntilType(firstClient, "replaced")
+		if err != nil {
+			replacedErr <- err
+			return
+		}
+		replacedCh <- msg
+	}()
 	_ = secondClient.SetDeadline(time.Now().Add(3 * time.Second))
 	if err := drainUntil(secondClient, "ready"); err != nil {
 		t.Fatal(err)
+	}
+
+	var replaced protocol.Message
+	select {
+	case replaced = <-replacedCh:
+	case err := <-replacedErr:
+		t.Fatal(err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for replaced")
+	}
+	if replaced.Reason != "Taken over by another viewer" {
+		t.Fatalf("replaced reason=%q", replaced.Reason)
 	}
 
 	deadline := time.Now().Add(2 * time.Second)

@@ -19,6 +19,26 @@ export function createWebrtcWss(): WebSocketServer {
   return new WebSocketServer({ noServer: true });
 }
 
+export const VIEWER_REPLACED_CODE = 4009;
+export const VIEWER_REPLACED_REASON = "replaced by another viewer";
+export const VIEWER_REPLACED_MESSAGE = "Taken over by another viewer";
+
+const activeViewers = new Map<string, WebSocket>();
+
+export function replaceActiveViewer(sessionId: string, socket: WebSocket): void {
+  const previous = activeViewers.get(sessionId);
+  activeViewers.set(sessionId, socket);
+  if (!previous || previous === socket) return;
+  if (previous.readyState === previous.OPEN) {
+    previous.send(JSON.stringify({ type: "replaced", reason: VIEWER_REPLACED_MESSAGE }));
+    previous.close(VIEWER_REPLACED_CODE, VIEWER_REPLACED_REASON);
+  }
+}
+
+export function forgetActiveViewer(sessionId: string, socket: WebSocket): void {
+  if (activeViewers.get(sessionId) === socket) activeViewers.delete(sessionId);
+}
+
 let nextBridgeId = 1;
 
 function webrtcLog(message: string): void {
@@ -81,6 +101,7 @@ async function handleWebrtc(
   }
 
   sessions.markAttached(session.id);
+  replaceActiveViewer(sessionId, socket);
   const bridgeId = nextBridgeId++;
   const pc = new RTCPeerConnection({ iceServers: [] });
   const reader = new PacketReader();
@@ -88,6 +109,7 @@ async function handleWebrtc(
   let channel: RTCDataChannel | null = null;
   let dataChannelOpen = false;
   let wsRelay = false;
+  let replaced = false;
   let nextMessageId = 1;
   const startedAt = Date.now();
   const highWater = 1_000_000;
@@ -205,6 +227,11 @@ async function handleWebrtc(
         if (packet.kind === PacketType.json) {
           const msg = JSON.parse(packet.payload.toString("utf8")) as StreamerMessage;
           sendMedia(MediaKind.json, Buffer.from(JSON.stringify(msg), "utf8"));
+          if (msg.type === "replaced") {
+            replaced = true;
+            sendBrowser({ type: "replaced", reason: msg.reason || VIEWER_REPLACED_MESSAGE });
+            if (socket.readyState === socket.OPEN) socket.close(VIEWER_REPLACED_CODE, VIEWER_REPLACED_REASON);
+          }
         } else if (packet.kind === PacketType.jpeg) {
           sendMedia(MediaKind.jpeg, packet.payload);
         } else if (packet.kind === PacketType.video) {
@@ -259,6 +286,7 @@ async function handleWebrtc(
 
   const close = (reason: string) => {
     webrtcLog(`bridge close session=${sessionId} conn=${bridgeId}: ${reason}`);
+    forgetActiveViewer(sessionId, socket);
     clearTimeout(fallbackTimer);
     dataChannelOpen = false;
     try {
@@ -274,7 +302,10 @@ async function handleWebrtc(
   socket.on("error", (err: Error) => close(`viewer socket error: ${err.message}`));
   stream.on("close", () => {
     webrtcLog(`tunnel closed session=${sessionId} conn=${bridgeId}`);
-    if (socket.readyState === socket.OPEN) socket.close();
+    if (socket.readyState === socket.OPEN) {
+      if (replaced) socket.close(VIEWER_REPLACED_CODE, VIEWER_REPLACED_REASON);
+      else socket.close();
+    }
   });
   stream.on("error", (err: Error) => close(`tunnel error: ${err.message}`));
 

@@ -3,6 +3,13 @@ export const MAX_RECONNECT_ATTEMPTS = RECONNECT_BACKOFF_MS.length;
 export const RECONNECT_DEBOUNCE_MS = 250;
 
 export type ReconnectReason = "stall" | "disconnect" | "error" | "session-gone";
+export const VIEWER_REPLACED_CODE = 4009;
+export const VIEWER_REPLACED_REASON = "replaced by another viewer";
+export const VIEWER_REPLACED_MESSAGE = "Taken over by another viewer";
+
+export function isViewerReplaced(options: { type?: string; code?: number }): boolean {
+  return options.type === "replaced" || options.code === VIEWER_REPLACED_CODE;
+}
 
 export interface ReconnectClock {
   now: () => number;
@@ -31,6 +38,7 @@ export interface ReconnectController {
   noteLive: (generation: number) => boolean;
   requestReconnect: (reason: ReconnectReason, generation?: number) => void;
   cancelPending: () => void;
+  markReplaced: () => void;
   dispose: () => void;
 }
 
@@ -59,6 +67,7 @@ export function createReconnectController(options: ReconnectControllerOptions): 
   let inFlight = false;
   let generationLive = false;
   let needFresh = false;
+  let replaced = false;
 
   const cancelPending = () => {
     if (pending == null) return;
@@ -96,6 +105,7 @@ export function createReconnectController(options: ReconnectControllerOptions): 
     isCurrent: (value) => !disposed && value === generation,
     begin: () => {
       disposed = false;
+      replaced = false;
       cancelPending();
       attempts = 0;
       generationLive = false;
@@ -113,7 +123,7 @@ export function createReconnectController(options: ReconnectControllerOptions): 
       return true;
     },
     requestReconnect: (reason, value) => {
-      if (disposed) return;
+      if (disposed || replaced) return;
       if (value != null && value !== generation) return;
       const now = clock.now();
       if (pending != null && now - lastTriggerAt < debounceMs) return;
@@ -137,6 +147,10 @@ export function createReconnectController(options: ReconnectControllerOptions): 
       }, delay);
     },
     cancelPending,
+    markReplaced: () => {
+      replaced = true;
+      cancelPending();
+    },
     dispose: () => {
       disposed = true;
       cancelPending();

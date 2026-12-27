@@ -9,12 +9,14 @@ import {
 import { desktopAudioContext, unlockDesktopAudio } from "./desktopAudio";
 import {
   classifyWebrtcJson,
+  createClickToTrack,
   createViewOnlyGate,
   isTypingTarget,
   mapPointerToDesktop,
   mixerWarningText,
   type DesktopMonitorRect,
 } from "./desktopUi";
+import { isViewerReplaced, VIEWER_REPLACED_CODE } from "./webrtcReconnect";
 import {
   ICE_GRACE_MS,
   createBufferSourcePlayer,
@@ -52,6 +54,7 @@ export interface WebrtcViewerHandle {
   setMaster: (volume: number, muted: boolean) => void;
   setViewOnly: (viewOnly: boolean) => void;
   setInputContext: (next: { monitors?: DesktopMonitorRect[]; monitor?: string; layout?: "native" | "side" }) => void;
+  setClickToTrack: (enabled: boolean) => void;
 }
 
 export async function attachWebrtcViewer(options: {
@@ -71,6 +74,8 @@ export async function attachWebrtcViewer(options: {
   onStall?: () => void;
   onFrame?: () => void;
   onSessionGone?: () => void;
+  onReplaced?: () => void;
+  clickToTrack?: boolean;
   onCodec?: (codec: string, reason?: string) => void;
   quality?: number;
   monitor?: string;
@@ -146,6 +151,12 @@ export async function attachWebrtcViewer(options: {
     if (kind === "heartbeat" || kind === "codec") noteBeat();
     if (kind === "codec" && payload.codec) options.onCodec?.(payload.codec, payload.reason);
     if (kind === "fatal-error" && payload.error) options.onError(payload.error);
+    if (kind === "replaced" || isViewerReplaced({ type: payload.type })) {
+      if (closed) return;
+      closed = true;
+      options.onReplaced?.();
+      return;
+    }
   };
 
   const markLive = (mode: "webrtc" | "ws") => {
@@ -465,6 +476,7 @@ export async function attachWebrtcViewer(options: {
       scheduleIceGrace();
       return;
     }
+    if (closed) return;
     if (iceStateFailed(pc.iceConnectionState)) options.onStall?.();
   };
   pc.onconnectionstatechange = () => {
@@ -484,7 +496,7 @@ export async function attachWebrtcViewer(options: {
       return;
     }
     if (pc.connectionState === "failed") {
-      options.onStall?.();
+      if (!closed) options.onStall?.();
       enableWsFallback();
     }
   };
@@ -532,6 +544,11 @@ export async function attachWebrtcViewer(options: {
   };
   socket.onclose = (event) => {
     if (closed) return;
+    if (isViewerReplaced({ code: event.code }) || event.code === VIEWER_REPLACED_CODE) {
+      closed = true;
+      options.onReplaced?.();
+      return;
+    }
     if (event.code === 4404) {
       options.onSessionGone?.();
       if (!live) options.onError("WebRTC session not found");
@@ -544,6 +561,7 @@ export async function attachWebrtcViewer(options: {
   };
 
   const pingTimer = window.setInterval(() => {
+    if (closed) return;
     sendControl({ type: "ping" });
     if (!live) return;
     const now = Date.now();
@@ -565,6 +583,8 @@ export async function attachWebrtcViewer(options: {
 
   const canvas = options.canvas;
   const viewGate = createViewOnlyGate(options.viewOnly);
+  const clickTrack = createClickToTrack(options.clickToTrack ?? true);
+  clickTrack.setViewOnly(options.viewOnly);
   let monitors = options.monitors ?? [];
   let activeMonitor = options.monitor ?? "all";
   let layout = options.layout ?? "native";
@@ -596,13 +616,16 @@ export async function attachWebrtcViewer(options: {
     });
   };
   const applyCursor = () => {
-    const cursor = viewGate.allowsInput() ? "crosshair" : "default";
+    const cursor = !viewGate.allowsInput() ? "default" : clickTrack.shouldSendMove() ? "crosshair" : "pointer";
     canvas.style.cursor = cursor;
+    canvas.title = clickTrack.cue();
     options.stage?.querySelectorAll("canvas").forEach((node) => {
       (node as HTMLCanvasElement).style.cursor = cursor;
+      (node as HTMLCanvasElement).title = clickTrack.cue();
     });
   };
   const onMove = (event: Event) => {
+    if (!clickTrack.shouldSendMove()) return;
     const mouse = event as MouseEvent;
     const point = pointFromEvent(mouse, event.target);
     if (!point) return;
@@ -615,8 +638,20 @@ export async function attachWebrtcViewer(options: {
     const mouse = event as MouseEvent;
     const point = pointFromEvent(mouse, event.target);
     if (!point) return;
+    clickTrack.onCanvasDown();
+    applyCursor();
     sendInput({ type: "mouse", x: point.x, y: point.y });
     sendInput({ type: "button", button: mouse.button, down: true });
+  };
+  const onWindowDown = (event: Event) => {
+    const target = event.target;
+    if (target instanceof HTMLCanvasElement && (target === canvas || Boolean(target.dataset.monitorId))) return;
+    clickTrack.onOutside();
+    applyCursor();
+  };
+  const onBlur = () => {
+    clickTrack.onBlur();
+    applyCursor();
   };
   const onUp = (event: Event) => {
     const mouse = event as MouseEvent;
@@ -651,6 +686,8 @@ export async function attachWebrtcViewer(options: {
   controlRoot.addEventListener("contextmenu", onContextMenu);
   window.addEventListener("keydown", onKey);
   window.addEventListener("keyup", onKey);
+  window.addEventListener("mousedown", onWindowDown);
+  window.addEventListener("blur", onBlur);
 
   return {
     send: (payload: unknown) => {
@@ -664,6 +701,11 @@ export async function attachWebrtcViewer(options: {
     },
     setViewOnly: (next: boolean) => {
       viewGate.setViewOnly(next);
+      clickTrack.setViewOnly(next);
+      applyCursor();
+    },
+    setClickToTrack: (enabled: boolean) => {
+      clickTrack.setEnabled(enabled);
       applyCursor();
     },
     setInputContext: (next) => {
@@ -685,8 +727,11 @@ export async function attachWebrtcViewer(options: {
       controlRoot.removeEventListener("mouseup", onUp);
       controlRoot.removeEventListener("wheel", onWheel);
       controlRoot.removeEventListener("contextmenu", onContextMenu);
+      clickTrack.onDisconnect();
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("keyup", onKey);
+      window.removeEventListener("mousedown", onWindowDown);
+      window.removeEventListener("blur", onBlur);
       try {
         decoder?.close();
       } catch {

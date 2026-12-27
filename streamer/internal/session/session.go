@@ -35,8 +35,9 @@ type Server struct {
 	mu        sync.Mutex
 	writeMu   sync.Mutex
 	running   bool
-	active    net.Conn
-	nextConn  uint64
+	active       net.Conn
+	activeWriter *packetWriter
+	nextConn     uint64
 	lastMixer string
 	lastCodec string
 }
@@ -101,10 +102,19 @@ func (s *Server) handle(conn net.Conn) {
 	s.nextConn++
 	connID := s.nextConn
 	prev := s.active
+	prevWriter := s.activeWriter
 	s.active = conn
+	s.activeWriter = nil
 	s.mu.Unlock()
 	if prev != nil && prev != conn {
 		diag.Printf("viewer replace conn=%d closing previous", connID)
+		replaced := protocol.Message{Type: "replaced", Reason: "Taken over by another viewer"}
+		_ = prev.SetWriteDeadline(time.Now().Add(750 * time.Millisecond))
+		if prevWriter != nil {
+			prevWriter.writeJSONNow(replaced)
+		} else {
+			_ = protocol.WriteJSON(prev, replaced)
+		}
 		_ = prev.Close()
 	}
 	diag.Printf("viewer connect conn=%d remote=%s", connID, conn.RemoteAddr())
@@ -112,6 +122,7 @@ func (s *Server) handle(conn net.Conn) {
 		s.mu.Lock()
 		if s.active == conn {
 			s.active = nil
+			s.activeWriter = nil
 		}
 		s.mu.Unlock()
 		diag.Printf("viewer close conn=%d", connID)
@@ -126,6 +137,11 @@ func (s *Server) handle(conn net.Conn) {
 	done := make(chan struct{})
 	writer := newPacketWriter(conn)
 	writer.connID = connID
+	s.mu.Lock()
+	if s.active == conn {
+		s.activeWriter = writer
+	}
+	s.mu.Unlock()
 	writer.onVideoDrop = func() {
 		s.enc.RequestKeyframe()
 	}

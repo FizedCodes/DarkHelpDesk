@@ -36,6 +36,7 @@ export interface StreamerMessage {
   key?: string;
   down?: boolean;
   error?: string;
+  reason?: string;
   codec?: string;
   width?: number;
   height?: number;

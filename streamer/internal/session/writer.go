@@ -122,6 +122,14 @@ func (w *packetWriter) run(done <-chan struct{}) {
 	}
 }
 
+func (w *packetWriter) writeJSONNow(msg protocol.Message) {
+	payload, err := json.Marshal(msg)
+	if err != nil {
+		return
+	}
+	_ = w.write(outboundPacket{kind: protocol.TypeJSON, payload: payload})
+}
+
 func (w *packetWriter) write(pkt outboundPacket) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()

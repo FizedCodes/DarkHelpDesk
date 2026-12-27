@@ -109,14 +109,75 @@ export function mixerDeltaMessages(prev: MixerDeltaState, next: MixerDeltaState)
   return messages;
 }
 
-export type WebrtcJsonKind = "mixer" | "mixer-warning" | "fatal-error" | "heartbeat" | "codec" | "other";
+export type WebrtcJsonKind = "mixer" | "mixer-warning" | "fatal-error" | "heartbeat" | "codec" | "replaced" | "other";
 
 export function classifyWebrtcJson(payload: { type?: string; error?: string }): WebrtcJsonKind {
   if (payload.type === "mixer-error") return "mixer-warning";
   if (payload.type === "mixer") return payload.error ? "mixer-warning" : "mixer";
   if (payload.type === "error" && payload.error) return "fatal-error";
+  if (payload.type === "replaced") return "replaced";
   if (payload.type === "pong" || payload.type === "codec") return payload.type === "codec" ? "codec" : "heartbeat";
   return "other";
+}
+
+export const CLICK_TO_TRACK_KEY = "dhd.clickToTrack";
+
+export function readClickToTrack(storage: Pick<Storage, "getItem"> | null = typeof localStorage === "undefined" ? null : localStorage): boolean {
+  const raw = storage?.getItem(CLICK_TO_TRACK_KEY);
+  if (raw == null) return true;
+  return raw !== "0";
+}
+
+export function writeClickToTrack(enabled: boolean, storage: Pick<Storage, "setItem"> | null = typeof localStorage === "undefined" ? null : localStorage): void {
+  storage?.setItem(CLICK_TO_TRACK_KEY, enabled ? "1" : "0");
+}
+
+export function createClickToTrack(initialEnabled = true): {
+  enabled: () => boolean;
+  engaged: () => boolean;
+  setEnabled: (next: boolean) => void;
+  setViewOnly: (viewOnly: boolean) => void;
+  onCanvasDown: () => void;
+  onOutside: () => void;
+  onBlur: () => void;
+  onDisconnect: () => void;
+  shouldSendMove: () => boolean;
+  cue: () => string;
+} {
+  let enabled = initialEnabled;
+  let engaged = false;
+  let viewOnly = true;
+  const release = () => {
+    engaged = false;
+  };
+  return {
+    enabled: () => enabled,
+    engaged: () => engaged,
+    setEnabled: (next: boolean) => {
+      enabled = next;
+      if (!enabled) release();
+    },
+    setViewOnly: (next: boolean) => {
+      viewOnly = next;
+      if (viewOnly) release();
+    },
+    onCanvasDown: () => {
+      if (!viewOnly && enabled) engaged = true;
+    },
+    onOutside: release,
+    onBlur: release,
+    onDisconnect: release,
+    shouldSendMove: () => {
+      if (viewOnly) return false;
+      if (!enabled) return true;
+      return engaged;
+    },
+    cue: () => {
+      if (viewOnly) return "";
+      if (!enabled) return "Live hover tracking";
+      return engaged ? "Tracking mouse" : "Click screen to track";
+    },
+  };
 }
 
 export function mixerWarningText(payload: { type?: string; error?: string }): string | null {
