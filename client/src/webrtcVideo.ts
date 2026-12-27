@@ -25,24 +25,20 @@ export function parseH264Frame(payload: Uint8Array): H264Frame | null {
 }
 
 export function splitAnnexB(data: Uint8Array): Uint8Array[] {
-  const starts: number[] = [];
+  const starts: { dataStart: number; codeStart: number }[] = [];
   for (let i = 0; i + 3 < data.length; i += 1) {
     if (data[i] === 0 && data[i + 1] === 0 && data[i + 2] === 1) {
-      starts.push(i + 3);
+      starts.push({ dataStart: i + 3, codeStart: i });
       i += 2;
     } else if (i + 4 < data.length && data[i] === 0 && data[i + 1] === 0 && data[i + 2] === 0 && data[i + 3] === 1) {
-      starts.push(i + 4);
+      starts.push({ dataStart: i + 4, codeStart: i });
       i += 3;
     }
   }
   const nals: Uint8Array[] = [];
   for (let i = 0; i < starts.length; i += 1) {
-    const start = starts[i]!;
-    let end = data.length;
-    if (i + 1 < starts.length) {
-      const next = starts[i + 1]!;
-      end = data[next - 1] === 0 && next >= 4 && data[next - 4] === 0 && data[next - 3] === 0 && data[next - 2] === 0 ? next - 4 : next - 3;
-    }
+    const start = starts[i]!.dataStart;
+    const end = i + 1 < starts.length ? starts[i + 1]!.codeStart : data.length;
     if (end > start) nals.push(data.subarray(start, end));
   }
   return nals;
@@ -130,6 +126,36 @@ export function nextH264DecodeFailure(consecutive: number, reason: string): { co
     fallback: next >= H264_DECODE_FAIL_LIMIT,
     reason: reason || "VideoDecoder error",
   };
+}
+
+/** WebCodecs reports decode errors asynchronously, so a queued chunk is not a successful decode. */
+export function h264DecodeFailureCount(consecutive: number, event: "queued" | "decoded" | "failed", reason = ""): number {
+  if (event === "decoded") return 0;
+  if (event === "failed") return nextH264DecodeFailure(consecutive, reason).consecutive;
+  return consecutive;
+}
+
+export function avcDescriptionKey(description: Uint8Array | null | undefined): string {
+  if (!description || description.byteLength === 0) return "";
+  let key = "";
+  for (let i = 0; i < description.byteLength; i += 1) {
+    key += description[i]!.toString(16).padStart(2, "0");
+  }
+  return key;
+}
+
+export function shouldReuseH264Decoder(options: {
+  decoderReady: boolean;
+  configuredCodec: string;
+  nextCodec: string;
+  configuredDescriptionKey: string;
+  nextDescriptionKey: string;
+}): boolean {
+  return (
+    options.decoderReady &&
+    options.configuredCodec === options.nextCodec &&
+    options.configuredDescriptionKey === options.nextDescriptionKey
+  );
 }
 
 export function canUseWebCodecs(videoDecoder: unknown = typeof VideoDecoder === "undefined" ? undefined : VideoDecoder): boolean {

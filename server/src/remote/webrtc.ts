@@ -119,6 +119,7 @@ export class WebrtcSessionManager {
         if (cached) {
           onStage?.("upload", { label: "Using cached WebRTC streamer" });
         } else {
+          await execCommand(resolved.conn, powershellCommand(webrtcUnlockBinaryScript()), { timeoutMs: SETUP_TIMEOUT_MS });
           const data = await fs.readFile(tools.binary);
           await withSftp(resolved.conn, (sftp) => sftpWriteFile(sftp, `${remoteDir}\\dhd-webrtc.exe`, data));
         }
@@ -341,6 +342,19 @@ if ($live.Count -eq 0) {
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 }
 Write-Output 'WEBRTC_CLEANUP_OK'
+`.trim();
+}
+
+export function webrtcUnlockBinaryScript(): string {
+  return `
+$ErrorActionPreference = 'Continue'
+$ProgressPreference = 'SilentlyContinue'
+$exe = Join-Path ${REMOTE_DIR_PS} 'dhd-webrtc.exe'
+Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+  Where-Object { $_.ExecutablePath -and $_.ExecutablePath.Equals($exe, [StringComparison]::OrdinalIgnoreCase) } |
+  ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+Start-Sleep -Milliseconds 200
+Write-Output 'WEBRTC_UNLOCK_OK'
 `.trim();
 }
 

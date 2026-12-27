@@ -77,14 +77,19 @@ func FrameH264(keyframe bool, timestampMs uint64, annexB []byte) []byte {
 	return out
 }
 
+type annexBStart struct {
+	dataStart int
+	codeStart int
+}
+
 func annexBNALUnits(data []byte) [][]byte {
-	var starts []int
+	var starts []annexBStart
 	for i := 0; i+3 < len(data); i++ {
 		if data[i] == 0 && data[i+1] == 0 && data[i+2] == 1 {
-			starts = append(starts, i+3)
+			starts = append(starts, annexBStart{dataStart: i + 3, codeStart: i})
 			i += 2
 		} else if i+4 < len(data) && data[i] == 0 && data[i+1] == 0 && data[i+2] == 0 && data[i+3] == 1 {
-			starts = append(starts, i+4)
+			starts = append(starts, annexBStart{dataStart: i + 4, codeStart: i})
 			i += 3
 		}
 	}
@@ -92,14 +97,10 @@ func annexBNALUnits(data []byte) [][]byte {
 	for i, start := range starts {
 		end := len(data)
 		if i+1 < len(starts) {
-			next := starts[i+1]
-			end = next - 3
-			if next >= 4 && data[next-4] == 0 && data[next-3] == 0 && data[next-2] == 0 {
-				end = next - 4
-			}
+			end = starts[i+1].codeStart
 		}
-		if end > start {
-			nals = append(nals, data[start:end])
+		if end > start.dataStart {
+			nals = append(nals, data[start.dataStart:end])
 		}
 	}
 	return nals

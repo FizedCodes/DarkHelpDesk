@@ -35,6 +35,15 @@ func (solidEncoder) RequestKeyframe() {}
 func (solidEncoder) Codec() string    { return "h264" }
 func (solidEncoder) Close()           {}
 
+func TestStickyHardwareFailureSkipsHardwareOnReconfigure(t *testing.T) {
+	if UseSoftwareH264(false) {
+		t.Fatal("hardware should still be attempted before a timeout fallback")
+	}
+	if !UseSoftwareH264(true) {
+		t.Fatal("after a hardware MFT timeout, later reconfigure must stay on software H.264")
+	}
+}
+
 func TestHardwareTimeoutFallsBackToSoftwareH264(t *testing.T) {
 	enc := &fallbackEncoder{
 		hardware:     failingEncoder{err: errString("timed out waiting for MFT event 601")},

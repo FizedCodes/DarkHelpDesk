@@ -24,6 +24,31 @@ func TestNV12SizeAndH264FrameHeader(t *testing.T) {
 	}
 }
 
+func TestAnnexBFourByteStartCodesKeepExactNALBytes(t *testing.T) {
+	sps := []byte{0x67, 0x42, 0xe0, 0x1f, 0xda, 0x01, 0x40}
+	pps := []byte{0x68, 0xce, 0x3c, 0x80}
+	idr := []byte{0x65, 0x88, 0x84, 0x21}
+	annex := append([]byte{0, 0, 0, 1}, sps...)
+	annex = append(annex, 0, 0, 0, 1)
+	annex = append(annex, pps...)
+	annex = append(annex, 0, 0, 0, 1)
+	annex = append(annex, idr...)
+	nals := annexBNALUnits(annex)
+	if len(nals) != 3 {
+		t.Fatalf("nal count=%d", len(nals))
+	}
+	if string(nals[0]) != string(sps) || string(nals[1]) != string(pps) || string(nals[2]) != string(idr) {
+		t.Fatalf("4-byte start codes left trailing bytes: sps=%x pps=%x idr=%x", nals[0], nals[1], nals[2])
+	}
+	gotSPS, gotPPS := AnnexBParameterSets(annex)
+	if string(gotSPS) != string(sps) || string(gotPPS) != string(pps) {
+		t.Fatalf("parameter sets sps=%x pps=%x", gotSPS, gotPPS)
+	}
+	if !AnnexBHasIDRWithParameterSets(annex) {
+		t.Fatal("expected SPS+PPS+IDR")
+	}
+}
+
 func TestAnnexBKeyframeGetsSPSPPS(t *testing.T) {
 	idrOnly := []byte{0, 0, 0, 1, 0x65, 0x88}
 	if AnnexBHasIDRWithParameterSets(idrOnly) {

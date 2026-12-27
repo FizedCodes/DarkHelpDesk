@@ -27,6 +27,12 @@ type Encoder interface {
 	Close()
 }
 
+// UseSoftwareH264 reports whether a previous hardware async MFT timeout should
+// keep later monitor, quality, and FPS reconfigurations on software H.264.
+func UseSoftwareH264(hwFailed bool) bool {
+	return hwFailed
+}
+
 func Open() Encoder {
 	if enc, err := openHardware(); err == nil && enc != nil {
 		diag.Printf("opened H.264 encoder codec=%s", enc.Codec())

@@ -45,6 +45,7 @@ type mfEncoder struct {
 	events            uintptr
 	needInputTimeouts int
 	hardware          bool
+	hwFailed          bool
 }
 
 type mftOutputStreamInfo struct {
@@ -95,11 +96,18 @@ func openHardwareOnThread() (Encoder, error) {
 }
 
 func (e *mfEncoder) openTransform() error {
-	transform, err := activateHardwareH264()
-	hardware := err == nil
-	if err != nil {
-		diag.Printf("hardware H.264 MFT unavailable: %v", err)
+	var transform uintptr
+	var err error
+	hardware := false
+	if UseSoftwareH264(e.hwFailed) {
 		transform, err = activateSoftwareH264()
+	} else {
+		transform, err = activateHardwareH264()
+		hardware = err == nil
+		if err != nil {
+			diag.Printf("hardware H.264 MFT unavailable: %v", err)
+			transform, err = activateSoftwareH264()
+		}
 	}
 	if err != nil {
 		return err
@@ -306,6 +314,7 @@ func isNeedInputTimeout(err error) bool {
 
 func (e *mfEncoder) switchToSoftware(width, height, bitrate int) error {
 	diag.Errorf("falling back from hardware H.264 to software H.264")
+	e.hwFailed = true
 	if e.events != 0 {
 		release(e.events)
 		e.events = 0

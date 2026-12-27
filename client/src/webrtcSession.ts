@@ -23,12 +23,15 @@ import {
   annexBHasIdrSpsPps,
   annexBToAvcc,
   avcDecoderDescription,
+  avcDescriptionKey,
   canUseWebCodecs,
   codecFromSps,
+  h264DecodeFailureCount,
   h264DecodePlan,
   mediaDecodeTarget,
   nextH264DecodeFailure,
   parseH264Frame,
+  shouldReuseH264Decoder,
 } from "./webrtcVideo";
 
 export interface WebrtcViewerHandle {
@@ -78,6 +81,7 @@ export async function attachWebrtcViewer(options: {
   let decoderReady = false;
   let decoderFailed = !canUseWebCodecs();
   let configuredCodec = "";
+  let configuredDescriptionKey = "";
   let waitingForKeyframe = true;
   let decodeFailures = 0;
   const startedAt = Date.now();
@@ -199,6 +203,7 @@ export async function attachWebrtcViewer(options: {
   };
 
   const drawVideoFrame = (frame: VideoFrame) => {
+    decodeFailures = h264DecodeFailureCount(decodeFailures, "decoded");
     const canvas = options.canvas;
     canvas.width = frame.displayWidth || frame.codedWidth;
     canvas.height = frame.displayHeight || frame.codedHeight;
@@ -210,6 +215,7 @@ export async function attachWebrtcViewer(options: {
   const resetDecoder = () => {
     decoderReady = false;
     configuredCodec = "";
+    configuredDescriptionKey = "";
     waitingForKeyframe = true;
     try {
       decoder?.close();
@@ -234,7 +240,19 @@ export async function attachWebrtcViewer(options: {
     if (decoderFailed || !canUseWebCodecs()) return null;
     const description = avcDecoderDescription(annexB);
     const nextCodec = codecFromSps(annexB);
-    if (decoder && decoderReady && configuredCodec === nextCodec) return decoder;
+    const nextDescriptionKey = avcDescriptionKey(description);
+    if (
+      decoder &&
+      shouldReuseH264Decoder({
+        decoderReady,
+        configuredCodec,
+        nextCodec,
+        configuredDescriptionKey,
+        nextDescriptionKey,
+      })
+    ) {
+      return decoder;
+    }
     try {
       decoder?.close();
     } catch {
@@ -254,6 +272,7 @@ export async function attachWebrtcViewer(options: {
     if (description) config.description = description;
     decoder.configure(config);
     configuredCodec = nextCodec;
+    configuredDescriptionKey = nextDescriptionKey;
     decoderReady = true;
     return decoder;
   };
@@ -283,7 +302,7 @@ export async function attachWebrtcViewer(options: {
           data: data.byteLength > 0 ? data : frame.annexB,
         }),
       );
-      decodeFailures = 0;
+      decodeFailures = h264DecodeFailureCount(decodeFailures, "queued");
       codec = "H.264";
       frames += 1;
       bytes += payload.byteLength;
