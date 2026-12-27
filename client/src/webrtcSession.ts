@@ -8,7 +8,17 @@ import {
 } from "./webrtcTransport";
 import { desktopAudioContext, unlockDesktopAudio } from "./desktopAudio";
 import { classifyWebrtcJson, mixerWarningText } from "./desktopUi";
-import { advancePlayTime, parsePcm16Frame, schedulePlayTime, streamStalled } from "./webrtcAudio";
+import {
+  ICE_GRACE_MS,
+  createBufferSourcePlayer,
+  createDesktopAudioPlayer,
+  iceStateFailed,
+  iceStateNeedsGrace,
+  parsePcm16Frame,
+  streamStalled,
+  videoStalled,
+  type PcmPlayer,
+} from "./webrtcAudio";
 import {
   annexBToAvcc,
   avcDecoderDescription,
@@ -36,6 +46,8 @@ export async function attachWebrtcViewer(options: {
   onTransport?: (mode: "webrtc" | "ws") => void;
   onStats?: (stats: { fps: number; mbps: number; codec: string }) => void;
   onStall?: () => void;
+  onFrame?: () => void;
+  onSessionGone?: () => void;
   onCodec?: (codec: string, reason?: string) => void;
   quality?: number;
   monitor?: string;
@@ -51,7 +63,7 @@ export async function attachWebrtcViewer(options: {
   const assembler = new ChunkAssembler();
   let audioCtx: AudioContext | null = desktopAudioContext();
   let gain: GainNode | null = null;
-  let nextPlayTime = 0;
+  let player: PcmPlayer | null = null;
   let frames = 0;
   let bytes = 0;
   let statsAt = Date.now();
@@ -65,8 +77,31 @@ export async function attachWebrtcViewer(options: {
   let configuredCodec = "";
   const startedAt = Date.now();
   let lastBeat = Date.now();
+  let lastVideo = 0;
+  let iceGraceTimer: number | null = null;
   const noteBeat = () => {
     lastBeat = Date.now();
+  };
+  const noteVideo = () => {
+    lastVideo = Date.now();
+    noteBeat();
+    options.onFrame?.();
+    if (!live) markLive(transport);
+  };
+  const clearIceGrace = () => {
+    if (iceGraceTimer == null) return;
+    window.clearTimeout(iceGraceTimer);
+    iceGraceTimer = null;
+  };
+  const scheduleIceGrace = () => {
+    if (closed || iceGraceTimer != null) return;
+    iceGraceTimer = window.setTimeout(() => {
+      iceGraceTimer = null;
+      if (closed || !live) return;
+      if (iceStateNeedsGrace(pc.iceConnectionState) || iceStateFailed(pc.iceConnectionState) || pc.connectionState === "disconnected" || pc.connectionState === "failed") {
+        options.onStall?.();
+      }
+    }, ICE_GRACE_MS);
   };
 
   const handleJson = (payload: { type?: string; codec?: string; reason?: string; error?: string }) => {
@@ -88,9 +123,9 @@ export async function attachWebrtcViewer(options: {
     options.onTransport?.(mode);
     if (!live) {
       live = true;
-      options.onLive();
+      sendControl({ type: "keyframe" });
     }
-    sendControl({ type: "keyframe" });
+    options.onLive();
   };
 
   const sendSignal = (payload: unknown) => {
@@ -118,7 +153,7 @@ export async function attachWebrtcViewer(options: {
     codec = nextCodec;
     frames += 1;
     bytes += payloadBytes;
-    noteBeat();
+    noteVideo();
     const now = Date.now();
     if (now - statsAt >= 1000) {
       const elapsed = (now - statsAt) / 1000;
@@ -127,7 +162,6 @@ export async function attachWebrtcViewer(options: {
       bytes = 0;
       statsAt = now;
     }
-    if (!live) markLive(transport);
   };
 
   const ensureAudio = () => {
@@ -138,29 +172,25 @@ export async function attachWebrtcViewer(options: {
       gain.gain.value = 1;
       gain.connect(audioCtx.destination);
     }
+    if (!player && gain) {
+      player = createBufferSourcePlayer(audioCtx, gain);
+      void createDesktopAudioPlayer(audioCtx, gain).then((next) => {
+        if (closed) {
+          next.close();
+          return;
+        }
+        player?.close();
+        player = next;
+      });
+    }
     return audioCtx;
   };
 
   const playPcm = (payload: Uint8Array) => {
     const packet = parsePcm16Frame(payload);
     if (!packet) return;
-    const ctx = ensureAudio();
-    const framesCount = packet.samples.length / packet.channels;
-    if (framesCount <= 0) return;
-    const buffer = ctx.createBuffer(packet.channels, framesCount, packet.sampleRate);
-    for (let channelIndex = 0; channelIndex < packet.channels; channelIndex += 1) {
-      const channelData = new Float32Array(framesCount);
-      for (let i = 0; i < framesCount; i += 1) {
-        channelData[i] = (packet.samples[i * packet.channels + channelIndex] ?? 0) / 32768;
-      }
-      buffer.copyToChannel(channelData, channelIndex);
-    }
-    const src = ctx.createBufferSource();
-    src.buffer = buffer;
-    src.connect(gain ?? ctx.destination);
-    nextPlayTime = schedulePlayTime({ currentTime: ctx.currentTime, nextPlayTime });
-    src.start(nextPlayTime);
-    nextPlayTime = advancePlayTime(nextPlayTime, buffer.duration);
+    ensureAudio();
+    player?.play(packet);
   };
 
   const drawVideoFrame = (frame: VideoFrame) => {
@@ -169,6 +199,7 @@ export async function attachWebrtcViewer(options: {
     canvas.height = frame.displayHeight || frame.codedHeight;
     canvas.getContext("2d")?.drawImage(frame, 0, 0);
     frame.close();
+    noteVideo();
   };
 
   const ensureDecoder = (annexB: Uint8Array) => {
@@ -220,7 +251,17 @@ export async function attachWebrtcViewer(options: {
           data: data.byteLength > 0 ? data : frame.annexB,
         }),
       );
-      noteFrame(payload.byteLength, "H.264");
+      codec = "H.264";
+      frames += 1;
+      bytes += payload.byteLength;
+      const now = Date.now();
+      if (now - statsAt >= 1000) {
+        const elapsed = (now - statsAt) / 1000;
+        options.onStats?.({ fps: frames / elapsed, mbps: (bytes * 8) / elapsed / 1_000_000, codec });
+        frames = 0;
+        bytes = 0;
+        statsAt = now;
+      }
     } catch {
       decoderFailed = true;
       sendControl({ type: "fallback-jpeg" });
@@ -282,15 +323,34 @@ export async function attachWebrtcViewer(options: {
     if (shouldFallbackToWebSocket({ dataChannelOpen: channel.readyState === "open", elapsedMs: Date.now() - startedAt, iceState: pc.iceConnectionState })) {
       enableWsFallback();
     }
-    if (live && (pc.iceConnectionState === "failed" || pc.iceConnectionState === "disconnected")) {
-      options.onStall?.();
+    if (!live) return;
+    if (pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed") {
+      clearIceGrace();
+      return;
     }
+    if (iceStateNeedsGrace(pc.iceConnectionState)) {
+      scheduleIceGrace();
+      return;
+    }
+    if (iceStateFailed(pc.iceConnectionState)) options.onStall?.();
   };
   pc.onconnectionstatechange = () => {
     if (pc.connectionState === "connected" && channel.readyState === "open") markLive("webrtc");
     if ((pc.connectionState === "failed" || pc.connectionState === "disconnected") && !live) {
       enableWsFallback();
-    } else if ((pc.connectionState === "failed" || pc.connectionState === "disconnected") && live && transport === "webrtc") {
+      return;
+    }
+    if (!live || transport !== "webrtc") return;
+    if (pc.connectionState === "connected") {
+      clearIceGrace();
+      return;
+    }
+    if (pc.connectionState === "disconnected") {
+      scheduleIceGrace();
+      enableWsFallback();
+      return;
+    }
+    if (pc.connectionState === "failed") {
       options.onStall?.();
       enableWsFallback();
     }
@@ -337,8 +397,14 @@ export async function attachWebrtcViewer(options: {
   socket.onerror = () => {
     if (!live) options.onError("WebRTC signaling failed");
   };
-  socket.onclose = () => {
+  socket.onclose = (event) => {
     if (closed) return;
+    if (event.code === 4404) {
+      options.onSessionGone?.();
+      if (!live) options.onError("WebRTC session not found");
+      else options.onStall?.();
+      return;
+    }
     if (!live) options.onError("WebRTC signaling closed before the viewer connected");
     else if (options.onStall) options.onStall();
     else options.onDisconnect();
@@ -346,7 +412,9 @@ export async function attachWebrtcViewer(options: {
 
   const pingTimer = window.setInterval(() => {
     sendControl({ type: "ping" });
-    if (live && streamStalled({ now: Date.now(), lastBeat })) {
+    if (!live) return;
+    const now = Date.now();
+    if (videoStalled({ now, lastVideo }) || streamStalled({ now, lastBeat })) {
       options.onStats?.({ fps: 0, mbps: 0, codec });
       options.onStall?.();
     }
@@ -390,6 +458,9 @@ export async function attachWebrtcViewer(options: {
       window.clearInterval(pingTimer);
       window.clearTimeout(fallbackTimer);
       window.clearTimeout(viewerTimer);
+      clearIceGrace();
+      player?.close();
+      player = null;
       canvas.removeEventListener("mousemove", onMove);
       canvas.removeEventListener("mousedown", onDown);
       canvas.removeEventListener("mouseup", onUp);

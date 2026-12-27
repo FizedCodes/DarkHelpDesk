@@ -52,6 +52,21 @@ export function streamStalled(options: { now: number; lastBeat: number; timeoutM
   return options.now - options.lastBeat >= (options.timeoutMs ?? STALL_TIMEOUT_MS);
 }
 
+export function videoStalled(options: { now: number; lastVideo: number; timeoutMs?: number }): boolean {
+  if (options.lastVideo <= 0) return false;
+  return options.now - options.lastVideo >= (options.timeoutMs ?? STALL_TIMEOUT_MS);
+}
+
+export const ICE_GRACE_MS = 2750;
+
+export function iceStateNeedsGrace(state: string): boolean {
+  return state === "disconnected";
+}
+
+export function iceStateFailed(state: string): boolean {
+  return state === "failed";
+}
+
 export function advancePlayTime(nextPlayTime: number, duration: number): number {
   return nextPlayTime + Math.max(0, duration);
 }
@@ -59,4 +74,136 @@ export function advancePlayTime(nextPlayTime: number, duration: number): number 
 export function masterGain(volume: number, muted: boolean): number {
   if (muted) return 0;
   return Math.max(0, Math.min(1, volume / 100));
+}
+
+export interface PcmPlayer {
+  play: (packet: PcmPacket) => void;
+  close: () => void;
+}
+
+const PCM_WORKLET_NAME = "dhd-pcm-ring";
+const PCM_WORKLET_SOURCE = `
+class DhdPcmRingProcessor extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.queue = [];
+    this.offset = 0;
+    this.port.onmessage = (event) => {
+      if (event.data) this.queue.push(event.data);
+    };
+  }
+  process(_inputs, outputs) {
+    const output = outputs[0];
+    if (!output || !output[0]) return true;
+    const left = output[0];
+    const right = output[1] || output[0];
+    for (let i = 0; i < left.length; i += 1) {
+      while (this.queue.length && this.offset >= this.queue[0].length) {
+        this.queue.shift();
+        this.offset = 0;
+      }
+      if (!this.queue.length) {
+        left[i] = 0;
+        right[i] = 0;
+        continue;
+      }
+      const frame = this.queue[0];
+      left[i] = frame[this.offset] || 0;
+      right[i] = frame[this.offset + 1] || left[i];
+      this.offset += 2;
+    }
+    return true;
+  }
+}
+registerProcessor("${PCM_WORKLET_NAME}", DhdPcmRingProcessor);
+`;
+
+export function pcmPacketToInterleaved(packet: PcmPacket): Float32Array {
+  const out = new Float32Array(packet.samples.length);
+  for (let i = 0; i < packet.samples.length; i += 1) {
+    out[i] = (packet.samples[i] ?? 0) / 32768;
+  }
+  return out;
+}
+
+export function createBufferSourcePlayer(ctx: AudioContext, destination: AudioNode): PcmPlayer {
+  let nextPlayTime = 0;
+  const sources = new Set<AudioBufferSourceNode>();
+  return {
+    play: (packet) => {
+      const framesCount = packet.samples.length / packet.channels;
+      if (framesCount <= 0) return;
+      const buffer = ctx.createBuffer(packet.channels, framesCount, packet.sampleRate);
+      for (let channelIndex = 0; channelIndex < packet.channels; channelIndex += 1) {
+        const channelData = new Float32Array(framesCount);
+        for (let i = 0; i < framesCount; i += 1) {
+          channelData[i] = (packet.samples[i * packet.channels + channelIndex] ?? 0) / 32768;
+        }
+        buffer.copyToChannel(channelData, channelIndex);
+      }
+      const src = ctx.createBufferSource();
+      src.buffer = buffer;
+      src.connect(destination);
+      sources.add(src);
+      src.onended = () => sources.delete(src);
+      nextPlayTime = schedulePlayTime({ currentTime: ctx.currentTime, nextPlayTime });
+      src.start(nextPlayTime);
+      nextPlayTime = advancePlayTime(nextPlayTime, buffer.duration);
+    },
+    close: () => {
+      for (const src of sources) {
+        try {
+          src.stop();
+        } catch {
+          // already stopped
+        }
+        try {
+          src.disconnect();
+        } catch {
+          // ignore
+        }
+      }
+      sources.clear();
+    },
+  };
+}
+
+export async function createWorkletPlayer(ctx: AudioContext, destination: AudioNode): Promise<PcmPlayer> {
+  if (!ctx.audioWorklet || typeof AudioWorkletNode === "undefined") {
+    throw new Error("AudioWorklet unavailable");
+  }
+  const blob = new Blob([PCM_WORKLET_SOURCE], { type: "application/javascript" });
+  const url = URL.createObjectURL(blob);
+  try {
+    await ctx.audioWorklet.addModule(url);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+  const node = new AudioWorkletNode(ctx, PCM_WORKLET_NAME, { outputChannelCount: [2] });
+  node.connect(destination);
+  return {
+    play: (packet) => {
+      node.port.postMessage(pcmPacketToInterleaved(packet));
+    },
+    close: () => {
+      try {
+        node.port.postMessage(null);
+      } catch {
+        // ignore
+      }
+      try {
+        node.disconnect();
+      } catch {
+        // ignore
+      }
+    },
+  };
+}
+
+export async function createDesktopAudioPlayer(ctx: AudioContext, destination: AudioNode): Promise<PcmPlayer> {
+  try {
+    return await createWorkletPlayer(ctx, destination);
+  } catch {
+    return createBufferSourcePlayer(ctx, destination);
+  }
 }

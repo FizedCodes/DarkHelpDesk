@@ -40,6 +40,7 @@ type wasapiCapturer struct {
 	micBoost     bool
 	lastMeterAt  int64
 	micDetect    MicDetectState
+	autoMicLock  bool
 }
 
 type silentCapturer struct{}
@@ -389,10 +390,11 @@ func (c *wasapiCapturer) followDefaultDevices(micDevice string) {
 	if !c.micOpen {
 		return
 	}
-	if micDevice == "" || micDevice == "auto" || micDevice == "default" || c.micDevice == "auto" || c.micDevice == "default" {
-		if id := c.defaultCaptureID(); id != "" && id != c.lastMicID {
-			_ = c.openMic("auto")
-		}
+	if !ShouldFollowDefaultMic(micDevice, c.autoMicLock) {
+		return
+	}
+	if id := c.defaultCaptureID(); id != "" && id != c.lastMicID {
+		_ = c.openMic("auto")
 	}
 }
 
@@ -753,6 +755,7 @@ func (c *wasapiCapturer) ReadPCM(captureMic bool, micDevice string, micVolume in
 		if c.micOpen {
 			c.closeMic()
 		}
+		c.autoMicLock = false
 		return canonical, nil
 	}
 	if !c.micOpen {
@@ -871,6 +874,7 @@ func (c *wasapiCapturer) followActiveMic(micDevice string) {
 	if micDevice != "" && micDevice != "auto" {
 		c.detectedMic = ""
 		c.micDetect = MicDetectState{}
+		c.autoMicLock = false
 		return
 	}
 	now := time.Now().UnixMilli()
@@ -899,6 +903,7 @@ func (c *wasapiCapturer) followActiveMic(micDevice string) {
 		return
 	}
 	c.detectedMic = nextName
+	c.autoMicLock = true
 	diag.Printf("auto mic switched device=%s name=%s", nextID, nextName)
 }
 

@@ -53,8 +53,15 @@ export interface ConnectOptions {
   sock?: Socket;
 }
 
+const sshErrorLogAt = new Map<string, number>();
+const SSH_ERROR_LOG_GAP_MS = 5000;
+
 function logSessionError(target: SshTarget, err: Error): void {
-  console.warn(`[ssh] ${target.username}@${target.host}:${target.port} session error: ${err.message}`);
+  const key = `${target.username}@${target.host}:${target.port}:${err.message}`;
+  const now = Date.now();
+  if (now - (sshErrorLogAt.get(key) ?? 0) < SSH_ERROR_LOG_GAP_MS) return;
+  sshErrorLogAt.set(key, now);
+  console.warn(`[${new Date().toISOString()}] [ssh] ${target.username}@${target.host}:${target.port} session error: ${err.message}`);
 }
 
 /**

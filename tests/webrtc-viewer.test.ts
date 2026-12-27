@@ -163,6 +163,10 @@ describe("WebRTC viewer handshake", () => {
 
     const session = await readFile(path.join(root, "client/src/webrtcSession.ts"), "utf8");
     expect(session).toContain("WebRTC viewer timed out before video started");
+    const bridge = await readFile(path.join(root, "server/src/remote/webrtc-bridge.ts"), "utf8");
+    expect(bridge).toContain("dataChannelOpen = false");
+    expect(bridge).toContain("bufferedAmount");
+    expect(bridge).not.toContain("if (wsRelay) sendBrowser(msg)");
     const page = await readFile(path.join(root, "client/src/pages/DesktopPage.tsx"), "utf8");
     expect(page).toContain("onError:");
     expect(page).toContain("failSession(message)");

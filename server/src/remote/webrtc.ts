@@ -61,9 +61,15 @@ export type WebrtcStageReporter = (
   extra?: { label?: string },
 ) => void;
 
+function webrtcLog(message: string): void {
+  console.warn(`[${new Date().toISOString()}] [webrtc] ${message}`);
+}
+
 export class WebrtcSessionManager {
   private readonly sessions = new Map<string, LiveWebrtcSession>();
   private readonly attachTimeoutMs: number;
+  private readonly recoveries = new Map<string, Promise<WebrtcSession | undefined>>();
+  private readonly watchers = new Map<string, { conn: Client; onClose: () => void; onError: (err: Error) => void }>();
 
   constructor(
     private readonly ssh: SshGateway,
@@ -158,11 +164,22 @@ export class WebrtcSessionManager {
   }
 
   async recoverConnection(sessionId: string): Promise<WebrtcSession | undefined> {
+    const pending = this.recoveries.get(sessionId);
+    if (pending) return pending;
+    const work = this.recoverConnectionOnce(sessionId).finally(() => {
+      this.recoveries.delete(sessionId);
+    });
+    this.recoveries.set(sessionId, work);
+    return work;
+  }
+
+  private async recoverConnectionOnce(sessionId: string): Promise<WebrtcSession | undefined> {
     const session = this.sessions.get(sessionId);
     if (!session) return undefined;
     try {
       const resolved = await this.ssh.connect(session.host);
       const previous = session.conn;
+      this.unwatchConnection(session.id);
       session.conn = resolved.conn;
       this.watchConnection(session);
       try {
@@ -170,31 +187,45 @@ export class WebrtcSessionManager {
       } catch {
         // The previous tunnel is already gone.
       }
-      console.warn(`[webrtc] ssh reconnected session=${session.id} host=${session.hostId}`);
+      webrtcLog(`ssh reconnected session=${session.id} host=${session.hostId}`);
       return session;
     } catch (err) {
-      console.warn(`[webrtc] ssh reconnect failed session=${session.id}: ${err instanceof Error ? err.message : String(err)}`);
+      webrtcLog(`ssh reconnect failed session=${session.id}: ${err instanceof Error ? err.message : String(err)}`);
       return undefined;
     }
   }
 
+  private unwatchConnection(sessionId: string): void {
+    const watcher = this.watchers.get(sessionId);
+    if (!watcher) return;
+    watcher.conn.off("close", watcher.onClose);
+    watcher.conn.off("error", watcher.onError);
+    this.watchers.delete(sessionId);
+  }
+
   private watchConnection(session: LiveWebrtcSession): void {
-    session.conn.once("close", () => {
+    this.unwatchConnection(session.id);
+    const onClose = () => {
       if (!this.sessions.has(session.id)) return;
-      console.warn(`[webrtc] ssh closed session=${session.id} host=${session.hostId}`);
+      webrtcLog(`ssh closed session=${session.id} host=${session.hostId}`);
       void this.recoverConnection(session.id).then((recovered) => {
         if (!recovered && this.sessions.has(session.id)) void this.stop(session.id);
       });
-    });
-    session.conn.on("error", (err: Error) => {
-      console.warn(`[webrtc] ssh error session=${session.id}: ${err.message}`);
-    });
+    };
+    const onError = (err: Error) => {
+      webrtcLog(`ssh error session=${session.id}: ${err.message}`);
+    };
+    session.conn.once("close", onClose);
+    session.conn.on("error", onError);
+    this.watchers.set(session.id, { conn: session.conn, onClose, onError });
   }
 
   async stop(sessionId: string): Promise<void> {
     const session = this.sessions.get(sessionId);
     if (!session) return;
     this.sessions.delete(sessionId);
+    this.unwatchConnection(sessionId);
+    this.recoveries.delete(sessionId);
     if (session.attachTimer) clearTimeout(session.attachTimer);
     await this.cleanup(session.host, session.conn, session.taskName);
     session.conn.end();

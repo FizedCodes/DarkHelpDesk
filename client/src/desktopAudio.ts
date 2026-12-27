@@ -13,3 +13,10 @@ export function desktopAudioState(): AudioContextState | "missing" {
 export function desktopAudioContext(): AudioContext | null {
   return shared;
 }
+
+export function closeDesktopAudio(): void {
+  if (!shared) return;
+  const ctx = shared;
+  shared = null;
+  void ctx.close().catch(() => undefined);
+}

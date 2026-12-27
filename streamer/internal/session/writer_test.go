@@ -28,3 +28,26 @@ func TestPacketWriterPrefersAudioOverQueuedVideo(t *testing.T) {
 		t.Fatalf("expected audio first, got kind=%d payload=%q", kind, payload)
 	}
 }
+
+func TestPacketWriterRequestsKeyframeWhenVideoDrops(t *testing.T) {
+	client, server := net.Pipe()
+	defer client.Close()
+	defer server.Close()
+	writer := newPacketWriter(server)
+	dropped := 0
+	writer.onVideoDrop = func() { dropped++ }
+	writer.sendVideo(protocol.TypeVideo, []byte("frame-one"))
+	writer.sendVideo(protocol.TypeVideo, []byte("frame-two"))
+	if dropped == 0 {
+		t.Fatal("dropping a queued H.264 frame must request a keyframe")
+	}
+}
+
+func TestPacketWriterClosesOnFatalWriteError(t *testing.T) {
+	client, server := net.Pipe()
+	writer := newPacketWriter(server)
+	_ = client.Close()
+	if writer.write(outboundPacket{kind: protocol.TypeAudio, payload: []byte("aud")}) {
+		t.Fatal("fatal write errors must close the viewer connection")
+	}
+}

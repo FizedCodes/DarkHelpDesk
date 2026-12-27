@@ -31,6 +31,56 @@ func (f failMixerAudio) ReadPCM(bool, string, int, int, bool) ([]int16, error) {
 }
 func (f failMixerAudio) Close() {}
 
+func TestSingleActiveViewerReplacesPrevious(t *testing.T) {
+	srv, err := New(Options{Listen: "127.0.0.1:0", FPS: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	firstClient, firstServer := net.Pipe()
+	defer firstClient.Close()
+	firstDone := make(chan struct{})
+	go func() {
+		defer close(firstDone)
+		srv.handle(firstServer)
+	}()
+	_ = firstClient.SetDeadline(time.Now().Add(3 * time.Second))
+	if err := drainUntil(firstClient, "ready"); err != nil {
+		t.Fatal(err)
+	}
+
+	secondClient, secondServer := net.Pipe()
+	defer secondClient.Close()
+	secondDone := make(chan struct{})
+	go func() {
+		defer close(secondDone)
+		srv.handle(secondServer)
+	}()
+	_ = secondClient.SetDeadline(time.Now().Add(3 * time.Second))
+	if err := drainUntil(secondClient, "ready"); err != nil {
+		t.Fatal(err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	closed := false
+	for time.Now().Before(deadline) {
+		_ = firstClient.SetDeadline(time.Now().Add(200 * time.Millisecond))
+		buf := make([]byte, 64)
+		if _, err := firstClient.Read(buf); err != nil {
+			closed = true
+			break
+		}
+	}
+	if !closed {
+		t.Fatal("previous viewer connection must close when a new viewer connects")
+	}
+	_ = secondClient.Close()
+	_ = secondServer.Close()
+	<-secondDone
+	<-firstDone
+}
+
 func TestDefaultOptionsKeepMicOff(t *testing.T) {
 	if protocol.DefaultMicEnabled() {
 		t.Fatal("mic must default off")

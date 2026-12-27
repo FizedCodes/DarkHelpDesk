@@ -19,10 +19,16 @@ export function createWebrtcWss(): WebSocketServer {
   return new WebSocketServer({ noServer: true });
 }
 
+let nextBridgeId = 1;
+
+function webrtcLog(message: string): void {
+  console.warn(`[${new Date().toISOString()}] [webrtc] ${message}`);
+}
+
 export function attachWebrtcBridge(wss: WebSocketServer, auth: AuthService, sessions: WebrtcSessionManager): void {
   wss.on("connection", (socket, req) => {
     handleWebrtc(socket, req, auth, sessions).catch((err: unknown) => {
-      console.warn(`[webrtc] bridge failed: ${err instanceof Error ? err.message : String(err)}`);
+      webrtcLog(`bridge failed: ${err instanceof Error ? err.message : String(err)}`);
       socket.terminate();
     });
   });
@@ -58,7 +64,7 @@ async function handleWebrtc(
     stream = await openLoopbackForward(session.conn, WEBRTC_PORT);
   } catch (err) {
     const first = err instanceof Error ? err.message : String(err);
-    console.warn(`[webrtc] tunnel open failed session=${sessionId}: ${first}`);
+    webrtcLog(`tunnel open failed session=${sessionId}: ${first}`);
     const recovered = await sessions.recoverConnection(sessionId);
     if (!recovered) {
       socket.close(1011, truncateReason(first || "Unable to open WebRTC tunnel"));
@@ -68,13 +74,14 @@ async function handleWebrtc(
       stream = await openLoopbackForward(recovered.conn, WEBRTC_PORT);
     } catch (retryErr) {
       const reason = retryErr instanceof Error ? retryErr.message : String(retryErr);
-      console.warn(`[webrtc] tunnel reopen failed session=${sessionId}: ${reason}`);
+      webrtcLog(`tunnel reopen failed session=${sessionId}: ${reason}`);
       socket.close(1011, truncateReason(reason || "Unable to open WebRTC tunnel"));
       return;
     }
   }
 
   sessions.markAttached(session.id);
+  const bridgeId = nextBridgeId++;
   const pc = new RTCPeerConnection({ iceServers: [] });
   const reader = new PacketReader();
   const assembler = new ChunkAssembler();
@@ -83,6 +90,27 @@ async function handleWebrtc(
   let wsRelay = false;
   let nextMessageId = 1;
   const startedAt = Date.now();
+  const highWater = 1_000_000;
+  const lowWater = 256_000;
+  webrtcLog(`bridge open session=${sessionId} conn=${bridgeId}`);
+
+  const bufferedAmount = () => {
+    if (dataChannelOpen && channel) return channel.bufferedAmount ?? 0;
+    if (wsRelay) return socket.bufferedAmount ?? 0;
+    return 0;
+  };
+
+  const maybeResumeStream = () => {
+    if (typeof stream.isPaused === "function" && stream.isPaused() && bufferedAmount() < lowWater) {
+      stream.resume();
+    }
+  };
+
+  const maybePauseStream = () => {
+    if (bufferedAmount() > highWater && typeof stream.pause === "function" && !stream.isPaused()) {
+      stream.pause();
+    }
+  };
 
   const sendBrowser = (payload: unknown) => {
     if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(payload));
@@ -95,6 +123,13 @@ async function handleWebrtc(
   };
 
   const sendMedia = (kind: number, payload: Buffer) => {
+    const congested = bufferedAmount() > highWater;
+    if (congested) {
+      if (kind === MediaKind.audio) return;
+      if (kind === MediaKind.jpeg) return;
+      if (kind === MediaKind.videoH264 && (payload[0] ?? 0) !== 1) return;
+      if (kind === MediaKind.video && payload.byteLength > 0) return;
+    }
     const chunks = chunkMessage(kind, payload, nextMessageId++);
     for (const chunk of chunks) {
       if (dataChannelOpen && channel?.readyState === "open") {
@@ -103,6 +138,15 @@ async function handleWebrtc(
         socket.send(chunk);
       }
     }
+    maybePauseStream();
+    maybeResumeStream();
+  };
+
+  const markChannelClosed = (reason: string) => {
+    if (!dataChannelOpen && !channel) return;
+    dataChannelOpen = false;
+    webrtcLog(`datachannel closed session=${sessionId} conn=${bridgeId}: ${reason}`);
+    enableWsRelay();
   };
 
   const bindChannel = (next: RTCDataChannel) => {
@@ -111,6 +155,8 @@ async function handleWebrtc(
       dataChannelOpen = true;
       sendMedia(MediaKind.json, Buffer.from(JSON.stringify({ type: "ready", engine: "webrtc" }), "utf8"));
     };
+    next.onclose = () => markChannelClosed("close");
+    next.onerror = () => markChannelClosed("error");
     next.onmessage = (event) => {
       handleBrowserControl(event.data);
     };
@@ -159,7 +205,6 @@ async function handleWebrtc(
         if (packet.kind === PacketType.json) {
           const msg = JSON.parse(packet.payload.toString("utf8")) as StreamerMessage;
           sendMedia(MediaKind.json, Buffer.from(JSON.stringify(msg), "utf8"));
-          if (wsRelay) sendBrowser(msg);
         } else if (packet.kind === PacketType.jpeg) {
           sendMedia(MediaKind.jpeg, packet.payload);
         } else if (packet.kind === PacketType.video) {
@@ -169,7 +214,7 @@ async function handleWebrtc(
         }
       }
     } catch (err) {
-      console.warn(`[webrtc] streamer packet error: ${err instanceof Error ? err.message : String(err)}`);
+      webrtcLog(`streamer packet error session=${sessionId} conn=${bridgeId}: ${err instanceof Error ? err.message : String(err)}`);
     }
   });
 
@@ -211,8 +256,9 @@ async function handleWebrtc(
   fallbackTimer.unref?.();
 
   const close = (reason: string) => {
-    console.warn(`[webrtc] bridge close session=${sessionId}: ${reason}`);
+    webrtcLog(`bridge close session=${sessionId} conn=${bridgeId}: ${reason}`);
     clearTimeout(fallbackTimer);
+    dataChannelOpen = false;
     try {
       channel?.close();
     } catch {
@@ -225,7 +271,7 @@ async function handleWebrtc(
   socket.on("close", () => close("viewer socket closed"));
   socket.on("error", (err: Error) => close(`viewer socket error: ${err.message}`));
   stream.on("close", () => {
-    console.warn(`[webrtc] tunnel closed session=${sessionId}`);
+    webrtcLog(`tunnel closed session=${sessionId} conn=${bridgeId}`);
     if (socket.readyState === socket.OPEN) socket.close();
   });
   stream.on("error", (err: Error) => close(`tunnel error: ${err.message}`));

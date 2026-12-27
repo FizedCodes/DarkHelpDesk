@@ -37,6 +37,19 @@ export function sideBySideTileSource(engine: "webrtc" | "vnc"): "canvas" | "vnc"
   return engine === "webrtc" ? "canvas" : "vnc";
 }
 
+export function sideBySideLayoutVisible(options: {
+  sideBySide: boolean;
+  status: string;
+  hasFrame: boolean;
+}): boolean {
+  if (!options.sideBySide || !options.hasFrame) return false;
+  return options.status === "Live" || options.status === "Stalled" || options.status === "Disconnected";
+}
+
+export function nativeCanvasHidden(options: { sideBySide: boolean; showPreview: boolean }): boolean {
+  return options.sideBySide || options.showPreview;
+}
+
 export function holdMixerControls(holds: Record<string, number>, keys: string[], now = Date.now(), holdMs = MIXER_HOLD_MS): Record<string, number> {
   const next = { ...holds };
   for (const key of keys) next[key] = now + holdMs;

@@ -56,3 +56,13 @@ func AutoMicLabel(detected string) string {
 	}
 	return "Auto · " + detected
 }
+
+// ShouldFollowDefaultMic reports whether WASAPI should chase the Windows default
+// capture device. Auto Active Mic lock wins so the 20 ms default follower cannot
+// yank capture back to a silent default endpoint.
+func ShouldFollowDefaultMic(micDevice string, autoMicLocked bool) bool {
+	if autoMicLocked {
+		return false
+	}
+	return micDevice == "" || micDevice == "auto" || micDevice == "default"
+}

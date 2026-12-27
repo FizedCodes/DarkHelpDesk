@@ -41,3 +41,15 @@ func TestAutoMicLabel(t *testing.T) {
 		t.Fatalf("label=%q", got)
 	}
 }
+
+func TestFollowDefaultMicDoesNotOverrideAutoActiveLock(t *testing.T) {
+	if !ShouldFollowDefaultMic("auto", false) {
+		t.Fatal("unlocked auto mic should still follow the Windows default")
+	}
+	if ShouldFollowDefaultMic("auto", true) {
+		t.Fatal("Auto Active Mic lock must not be overridden by followDefaultDevices")
+	}
+	if ShouldFollowDefaultMic("fifine", false) {
+		t.Fatal("a manually selected mic must stay pinned")
+	}
+}

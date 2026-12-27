@@ -60,3 +60,30 @@ func TestRejectsBadMagic(t *testing.T) {
 		t.Fatal("expected bad magic error")
 	}
 }
+
+type countingWriter struct {
+	writes int
+	buf    bytes.Buffer
+}
+
+func (c *countingWriter) Write(p []byte) (int, error) {
+	c.writes++
+	return c.buf.Write(p)
+}
+
+func TestWritePacketUsesSingleWrite(t *testing.T) {
+	writer := &countingWriter{}
+	if err := WritePacket(writer, TypeAudio, []byte("pcm-frame")); err != nil {
+		t.Fatal(err)
+	}
+	if writer.writes != 1 {
+		t.Fatalf("expected one contiguous write, got %d", writer.writes)
+	}
+	kind, payload, err := ReadPacket(&writer.buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kind != TypeAudio || string(payload) != "pcm-frame" {
+		t.Fatalf("kind=%d payload=%q", kind, payload)
+	}
+}

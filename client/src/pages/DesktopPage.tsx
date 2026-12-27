@@ -9,9 +9,10 @@ import { Lightbox } from "../components/Lightbox";
 import { ProgressBanner } from "../components/ProgressBanner";
 import { useRelay } from "../components/RelayContext";
 import { attachWebrtcViewer, type WebrtcViewerHandle } from "../webrtcSession";
+import { createReconnectController, type ReconnectController, type ReconnectReason } from "../webrtcReconnect";
 import { remoteDesktopProgressDetail } from "../webrtcTransport";
-import { desktopAudioState, unlockDesktopAudio } from "../desktopAudio";
-import { VIEWER_CANVAS_CLASS, canRefreshDisplays, formatLiveStats, holdMixerControls, mixerControlHeld, mixerDeltaMessages, monitorPickerVisible, sideBySideTileSource, webrtcViewerUsesCrop } from "../desktopUi";
+import { closeDesktopAudio, desktopAudioState, unlockDesktopAudio } from "../desktopAudio";
+import { VIEWER_CANVAS_CLASS, canRefreshDisplays, formatLiveStats, holdMixerControls, mixerControlHeld, mixerDeltaMessages, monitorPickerVisible, nativeCanvasHidden, sideBySideLayoutVisible, sideBySideTileSource, webrtcViewerUsesCrop } from "../desktopUi";
 import { withHostParam } from "../hostQuery";
 import {
   formatHotkey,
@@ -77,7 +78,9 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
   const [liveStats, setLiveStats] = useState<{ fps: number; mbps: number; codec?: string } | null>(null);
   const [audioSuspended, setAudioSuspended] = useState(false);
   const liveRef = useRef(false);
-  const reconnectsRef = useRef(0);
+  const reconnectRef = useRef<ReconnectController | null>(null);
+  const sessionIdRef = useRef<string | null>(null);
+  const [hasFrame, setHasFrame] = useState(false);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [status, setStatus] = useState<SessionStatus>("Idle");
   const [viewOnly, setViewOnly] = useState(true);
@@ -101,6 +104,15 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
   const [preview, setPreview] = useState(true);
   const [previewCache, setPreviewCache] = useState<CachedCapture | null>(null);
   const [previewBusy, setPreviewBusy] = useState(false);
+  const viewOnlyRef = useRef(viewOnly);
+  const qualityRef = useRef(quality);
+  const monitorRef = useRef(monitor);
+  const mixerRef = useRef(mixer);
+  viewOnlyRef.current = viewOnly;
+  qualityRef.current = quality;
+  monitorRef.current = monitor;
+  mixerRef.current = mixer;
+  sessionIdRef.current = sessionId;
 
   useEffect(() => {
     void api<ToolsStatus>("/api/vnc/tools").then(setTools);
@@ -132,11 +144,19 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
   };
 
   useEffect(() => {
+    reconnectRef.current?.dispose();
+    reconnectRef.current = null;
+    webrtcRef.current?.close();
+    webrtcRef.current = null;
     if (!liveRef.current && status !== "Live" && !connecting) {
       setMonitors([]);
       setMonitor("all");
     }
     setViewOnly(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selected?.id]);
+
+  useEffect(() => {
     if (selected) void detectMonitors();
     if (selected) {
       void api<{ latest: CachedCapture | null }>(`/api/hosts/${selected.id}/screenshots/cache`)
@@ -146,20 +166,28 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selected?.id, selected?.status?.online]);
 
-  const disconnect = async () => {
-    rfbRef.current?.disconnect();
-    rfbRef.current = null;
+  const closeViewer = () => {
     webrtcRef.current?.close();
     webrtcRef.current = null;
-    if (selected && sessionId) {
+  };
+
+  const disconnect = async () => {
+    reconnectRef.current?.dispose();
+    reconnectRef.current = null;
+    rfbRef.current?.disconnect();
+    rfbRef.current = null;
+    closeViewer();
+    closeDesktopAudio();
+    const activeSession = sessionIdRef.current;
+    if (selected && activeSession) {
       const path = engine === "webrtc" ? "webrtc" : "vnc";
-      await api(`/api/hosts/${selected.id}/${path}/stop`, { method: "POST", body: JSON.stringify({ sessionId }) }).catch(() => undefined);
+      await api(`/api/hosts/${selected.id}/${path}/stop`, { method: "POST", body: JSON.stringify({ sessionId: activeSession }) }).catch(() => undefined);
     }
+    sessionIdRef.current = null;
     setSessionId(null);
     setConnecting(false);
     setTransport(null);
     liveRef.current = false;
-    reconnectsRef.current = 0;
     setStatus((prev) => (prev === "Idle" ? "Idle" : "Disconnected"));
   };
 
@@ -198,14 +226,100 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
     void reloadHosts().catch(() => undefined);
   };
 
-  const connectWebrtc = async () => {
-    if (!selected || !canvasRef.current) return;
+  const restoreLive = (generation: number) => {
+    if (reconnectRef.current && !reconnectRef.current.isCurrent(generation)) return;
+    reconnectRef.current?.noteLive(generation);
+    liveRef.current = true;
+    setHasFrame(true);
+    setStatus((prev) => (prev === "Live" ? prev : "Live"));
+    setConnecting(false);
+    setSessionError((prev) => (prev == null ? prev : null));
+  };
+
+  const exhaustReconnect = () => {
+    reconnectRef.current?.cancelPending();
+    closeViewer();
+    closeDesktopAudio();
+    liveRef.current = false;
+    setConnecting(false);
+    setStatus("Disconnected");
+    setLiveStats({ fps: 0, mbps: 0, codec: "H.264" });
+  };
+
+  const attachViewerGeneration = async (session: string, generation: number) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    closeViewer();
+    let viewerFailed = false;
+    const handle = await attachWebrtcViewer({
+      sessionId: session,
+      canvas,
+      viewOnly: viewOnlyRef.current,
+      onLive: () => restoreLive(generation),
+      onFrame: () => restoreLive(generation),
+      onDisconnect: () => {
+        if (!reconnectRef.current?.isCurrent(generation)) return;
+        if (!liveRef.current) {
+          failSession("WebRTC viewer disconnected before video started");
+          return;
+        }
+        reconnectRef.current.requestReconnect("disconnect", generation);
+      },
+      onStall: () => {
+        if (!reconnectRef.current?.isCurrent(generation)) return;
+        setLiveStats((prev) => ({ fps: 0, mbps: prev?.mbps ?? 0, codec: prev?.codec ?? "H.264" }));
+        reconnectRef.current.requestReconnect("stall", generation);
+      },
+      onSessionGone: () => {
+        if (!reconnectRef.current?.isCurrent(generation)) return;
+        reconnectRef.current.requestReconnect("session-gone", generation);
+      },
+      onTransport: (mode) => {
+        if (!reconnectRef.current?.isCurrent(generation)) return;
+        setTransport(mode);
+      },
+      onStats: (stats) => {
+        if (!reconnectRef.current?.isCurrent(generation)) return;
+        setLiveStats(stats);
+      },
+      quality: qualityRef.current,
+      monitor: monitorRef.current,
+      master: mixerRef.current.master,
+      muted: mixerRef.current.muted,
+      onMixer: (payload) => {
+        if (!reconnectRef.current?.isCurrent(generation)) return;
+        applyMixerPayload(payload);
+      },
+      onMixerError: (message) => {
+        if (!reconnectRef.current?.isCurrent(generation)) return;
+        setMixer((prev) => ({ ...prev, error: message }));
+      },
+      onError: (message) => {
+        if (!reconnectRef.current?.isCurrent(generation)) return;
+        if (!liveRef.current) {
+          viewerFailed = true;
+          closeViewer();
+          failSession(message);
+          return;
+        }
+        reconnectRef.current.requestReconnect("error", generation);
+      },
+    });
+    if (viewerFailed || !reconnectRef.current?.isCurrent(generation)) {
+      handle.close();
+      return;
+    }
+    webrtcRef.current = handle;
+  };
+
+  const waitForWebrtcSession = async () => {
+    if (!selected) throw new Error("No PC selected");
     const started = await api<{ progress: VncProgress }>(`/api/hosts/${selected.id}/webrtc/start`, {
       method: "POST",
       body: JSON.stringify({ lowData: relayEnabled }),
     });
     setProgress(started.progress);
-    await new Promise<void>((resolve, reject) => {
+    return await new Promise<VncProgress>((resolve, reject) => {
       const source = new EventSource(`/api/webrtc/progress/${started.progress.id}/stream`);
       source.onmessage = (event) => {
         const payload = JSON.parse(event.data) as { progress: VncProgress };
@@ -216,130 +330,7 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
         }
         if (payload.progress.status === "succeeded" && payload.progress.sessionId) {
           source.close();
-          setSessionId(payload.progress.sessionId);
-          if (payload.progress.monitors.length > 0) setMonitors(sortMonitorsByPhysical(payload.progress.monitors));
-          setPreview(false);
-          setProgress((prev) => (prev ? { ...prev, stage: "viewer", label: "Connecting WebRTC viewer", percent: 100 } : prev));
-          let viewerFailed = false;
-          void attachWebrtcViewer({
-            sessionId: payload.progress.sessionId,
-            canvas: canvasRef.current!,
-            viewOnly,
-            onLive: () => {
-              liveRef.current = true;
-              setStatus("Live");
-              setConnecting(false);
-              setSessionError(null);
-            },
-            onDisconnect: () => {
-              setConnecting(false);
-              if (!liveRef.current) {
-                failSession("WebRTC viewer disconnected before video started");
-                return;
-              }
-              liveRef.current = false;
-              setStatus("Disconnected");
-            },
-            onStall: () => {
-              setLiveStats((prev) => ({ fps: 0, mbps: prev?.mbps ?? 0, codec: prev?.codec ?? "H.264" }));
-              setStatus("Stalled");
-              const session = payload.progress.sessionId;
-              const canvas = canvasRef.current;
-              if (!session || !canvas) return;
-              if (reconnectsRef.current >= 5) {
-                liveRef.current = false;
-                setStatus("Disconnected");
-                return;
-              }
-              reconnectsRef.current += 1;
-              webrtcRef.current?.close();
-              webrtcRef.current = null;
-              const retry = () => {
-                void attachWebrtcViewer({
-                  sessionId: session,
-                  canvas,
-                  viewOnly,
-                  onLive: () => {
-                    liveRef.current = true;
-                    reconnectsRef.current = 0;
-                    setStatus("Live");
-                    setConnecting(false);
-                    setSessionError(null);
-                  },
-                  onDisconnect: () => {
-                    if (reconnectsRef.current < 5) {
-                      reconnectsRef.current += 1;
-                      setStatus("Stalled");
-                      retry();
-                      return;
-                    }
-                    liveRef.current = false;
-                    setStatus("Disconnected");
-                  },
-                  onStall: () => {
-                    if (reconnectsRef.current < 5) {
-                      reconnectsRef.current += 1;
-                      setStatus("Stalled");
-                      retry();
-                      return;
-                    }
-                    liveRef.current = false;
-                    setStatus("Disconnected");
-                    setLiveStats({ fps: 0, mbps: 0, codec: "H.264" });
-                  },
-                  onTransport: (mode) => setTransport(mode),
-                  onStats: (stats) => setLiveStats(stats),
-                  onMixer: applyMixerPayload,
-                  onMixerError: (message) => setMixer((prev) => ({ ...prev, error: message })),
-                  onError: () => {
-                    if (reconnectsRef.current < 5) {
-                      reconnectsRef.current += 1;
-                      setStatus("Stalled");
-                      retry();
-                      return;
-                    }
-                    liveRef.current = false;
-                    setStatus("Disconnected");
-                  },
-                  quality,
-                  monitor,
-                  master: mixer.master,
-                  muted: mixer.muted,
-                }).then((handle) => {
-                  webrtcRef.current = handle;
-                }).catch(() => {
-                  if (reconnectsRef.current < 5) retry();
-                  else {
-                    liveRef.current = false;
-                    setStatus("Disconnected");
-                  }
-                });
-              };
-              retry();
-            },
-            onTransport: (mode) => setTransport(mode),
-            onStats: (stats) => setLiveStats(stats),
-            quality,
-            monitor,
-            master: mixer.master,
-            muted: mixer.muted,
-            onMixer: applyMixerPayload,
-            onMixerError: (message) => setMixer((prev) => ({ ...prev, error: message })),
-            onError: (message) => {
-              viewerFailed = true;
-              webrtcRef.current?.close();
-              webrtcRef.current = null;
-              failSession(message);
-            },
-          }).then((handle) => {
-            if (viewerFailed) {
-              handle.close();
-              resolve();
-              return;
-            }
-            webrtcRef.current = handle;
-            resolve();
-          }, reject);
+          resolve(payload.progress);
         }
       };
       source.onerror = () => {
@@ -347,6 +338,61 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
         reject(new Error("Lost WebRTC progress stream"));
       };
     });
+  };
+
+  const ensureReconnectController = () => {
+    reconnectRef.current?.dispose();
+    reconnectRef.current = createReconnectController({
+      closeViewer: () => {
+        closeViewer();
+      },
+      startViewer: async (generation, _reason: ReconnectReason) => {
+        const session = sessionIdRef.current;
+        if (!session) {
+          reconnectRef.current?.requestReconnect("session-gone", generation);
+          return;
+        }
+        try {
+          await attachViewerGeneration(session, generation);
+        } catch {
+          reconnectRef.current?.requestReconnect("error", generation);
+        }
+      },
+      startFreshSession: async () => {
+        try {
+          const progress = await waitForWebrtcSession();
+          if (!progress.sessionId) throw new Error("WebRTC session missing");
+          sessionIdRef.current = progress.sessionId;
+          setSessionId(progress.sessionId);
+          if (progress.monitors.length > 0) setMonitors(sortMonitorsByPhysical(progress.monitors));
+          const generation = reconnectRef.current?.begin() ?? 1;
+          await attachViewerGeneration(progress.sessionId, generation);
+        } catch (err) {
+          failSession(err instanceof Error ? err.message : String(err));
+        }
+      },
+      onStalled: () => {
+        setStatus("Stalled");
+        setLiveStats((prev) => ({ fps: 0, mbps: prev?.mbps ?? 0, codec: prev?.codec ?? "H.264" }));
+      },
+      onExhausted: () => exhaustReconnect(),
+    });
+    return reconnectRef.current;
+  };
+
+  const connectWebrtc = async () => {
+    if (!selected || !canvasRef.current) return;
+    const progress = await waitForWebrtcSession();
+    if (!progress.sessionId) throw new Error("WebRTC session missing");
+    sessionIdRef.current = progress.sessionId;
+    setSessionId(progress.sessionId);
+    if (progress.monitors.length > 0) setMonitors(sortMonitorsByPhysical(progress.monitors));
+    setPreview(false);
+    setHasFrame(false);
+    setProgress((prev) => (prev ? { ...prev, stage: "viewer", label: "Connecting WebRTC viewer", percent: 100 } : prev));
+    const controller = ensureReconnectController();
+    const generation = controller.begin();
+    await attachViewerGeneration(progress.sessionId, generation);
   };
 
   const connectVnc = async () => {
@@ -390,6 +436,7 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
     setAudioSuspended(desktopAudioState() === "suspended");
     await disconnect();
     setConnecting(true);
+    setHasFrame(false);
     void reloadHosts().catch(() => undefined);
     void detectMonitors();
     setStatus("Connecting");
@@ -606,7 +653,9 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
   const canDisconnect = Boolean(sessionId) || connecting || status === "Live" || status === "Stalled";
   const frozen = status === "Disconnected";
   const live = status === "Live";
-  const showPreview = preview && !live;
+  const showPreview = preview && !live && status !== "Stalled" && !(status === "Disconnected" && hasFrame);
+  const showSideBySide = sideBySideLayoutVisible({ sideBySide, status, hasFrame });
+  const hideNativeCanvas = nativeCanvasHidden({ sideBySide, showPreview });
 
   return (
     <div className={`flex flex-col gap-3 ${popout ? "h-full" : "min-h-[calc(100vh-6rem)]"}`}>
@@ -847,8 +896,8 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
             )}
           </div>
         ) : null}
-        {sideBySide && live ? (
-          <div className="absolute inset-0 z-10 flex gap-2 overflow-auto bg-black p-2">
+        {showSideBySide ? (
+          <div className={`absolute inset-0 z-10 flex gap-2 overflow-auto bg-black p-2 ${frozen ? "opacity-50" : ""}`}>
             {orderedMonitors.map((item) => (
               <button
                 key={item.id}
@@ -860,7 +909,7 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
                 }}
               >
                 <div className="absolute left-2 top-2 z-10 rounded bg-black/60 px-2 py-0.5 text-[10px]">
-                  Live {engine === "webrtc" ? "WebRTC" : "VNC"} Connected · {item.width}×{item.height}
+                  {live ? `Live ${engine === "webrtc" ? "WebRTC" : "VNC"} Connected` : status === "Stalled" ? "Stalled · Reconnecting..." : "Disconnected — last frame"} · {item.width}×{item.height}
                   {item.primary ? " · Primary" : ""}
                 </div>
                 <MonitorTile source={screenRef} canvas={canvasRef} engine={engine} monitor={item} virtual={virtual} />
@@ -869,7 +918,7 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
           </div>
         ) : null}
         <div
-          className={`flex h-full w-full items-start justify-center overflow-hidden ${sideBySide || showPreview ? "pointer-events-none opacity-0" : ""} ${frozen ? "opacity-50" : ""}`}
+          className={`flex h-full w-full items-start justify-center overflow-hidden ${hideNativeCanvas ? "hidden" : ""} ${frozen && !sideBySide ? "opacity-50" : ""}`}
           style={sideBySide || !webrtcViewerUsesCrop(engine) ? undefined : cropStyle}
         >
           <div ref={screenRef} className={`h-full w-full ${engine === "webrtc" ? "hidden" : ""}`} />

@@ -1,7 +1,6 @@
 package session
 
 import (
-	"encoding/json"
 	"net"
 	"sync"
 	"time"
@@ -13,7 +12,6 @@ import (
 	"darkhelpdesk/streamer/internal/input"
 	"darkhelpdesk/streamer/internal/mixer"
 	"darkhelpdesk/streamer/internal/protocol"
-	"github.com/pion/webrtc/v4"
 )
 
 type Options struct {
@@ -36,6 +34,10 @@ type Server struct {
 	mu        sync.Mutex
 	writeMu   sync.Mutex
 	running   bool
+	active    net.Conn
+	nextConn  uint64
+	lastMixer string
+	lastCodec string
 }
 
 func New(opt Options) (*Server, error) {
@@ -94,7 +96,26 @@ func (s *Server) ListenAndServe() error {
 }
 
 func (s *Server) handle(conn net.Conn) {
-	defer conn.Close()
+	s.mu.Lock()
+	s.nextConn++
+	connID := s.nextConn
+	prev := s.active
+	s.active = conn
+	s.mu.Unlock()
+	if prev != nil && prev != conn {
+		diag.Printf("viewer replace conn=%d closing previous", connID)
+		_ = prev.Close()
+	}
+	diag.Printf("viewer connect conn=%d remote=%s", connID, conn.RemoteAddr())
+	defer func() {
+		s.mu.Lock()
+		if s.active == conn {
+			s.active = nil
+		}
+		s.mu.Unlock()
+		diag.Printf("viewer close conn=%d", connID)
+		_ = conn.Close()
+	}()
 	_ = protocol.WriteJSON(conn, protocol.Message{
 		Type:     "ready",
 		Codec:    s.enc.Codec(),
@@ -103,10 +124,15 @@ func (s *Server) handle(conn net.Conn) {
 	s.refreshMixer()
 	done := make(chan struct{})
 	writer := newPacketWriter(conn)
+	writer.connID = connID
+	writer.onVideoDrop = func() {
+		s.enc.RequestKeyframe()
+	}
 	go func() {
 		defer diag.Recover("writer")
 		writer.run(done)
 	}()
+	s.writeMixer(writer)
 	go func() {
 		defer diag.Recover("pumpMedia")
 		s.pumpMedia(writer, done)
@@ -125,12 +151,6 @@ func (s *Server) handle(conn net.Conn) {
 	}()
 	defer close(done)
 
-	pc, err := webrtc.NewPeerConnection(webrtc.Configuration{})
-	if err == nil {
-		defer pc.Close()
-		_, _ = pc.CreateDataChannel("control", nil)
-	}
-
 	for {
 		kind, payload, err := protocol.ReadPacket(conn)
 		if err != nil {
@@ -143,36 +163,14 @@ func (s *Server) handle(conn net.Conn) {
 		if err != nil {
 			continue
 		}
-		s.handleMessage(writer, pc, msg)
+		s.handleMessage(writer, msg)
 	}
 }
 
-func (s *Server) handleMessage(writer *packetWriter, pc *webrtc.PeerConnection, msg protocol.Message) {
+func (s *Server) handleMessage(writer *packetWriter, msg protocol.Message) {
 	switch msg.Type {
-	case "offer":
-		if pc == nil {
-			writer.sendJSON(protocol.Message{Type: "error", Error: "peer connection unavailable"})
-			return
-		}
-		if err := pc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: msg.SDP}); err != nil {
-			writer.sendJSON(protocol.Message{Type: "error", Error: err.Error()})
-			return
-		}
-		answer, err := pc.CreateAnswer(nil)
-		if err != nil {
-			writer.sendJSON(protocol.Message{Type: "error", Error: err.Error()})
-			return
-		}
-		_ = pc.SetLocalDescription(answer)
-		writer.sendJSON(protocol.Message{Type: "answer", SDP: answer.SDP})
-	case "ice":
-		if pc == nil || len(msg.Candidate) == 0 {
-			return
-		}
-		var cand webrtc.ICECandidateInit
-		if json.Unmarshal(msg.Candidate, &cand) == nil {
-			_ = pc.AddICECandidate(cand)
-		}
+	case "offer", "ice", "answer":
+		return
 	case "config":
 		s.mu.Lock()
 		if msg.Monitor != "" {
@@ -374,6 +372,7 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 func (s *Server) pumpAudio(writer *packetWriter, done <-chan struct{}) {
 	ticker := time.NewTicker(20 * time.Millisecond)
 	defer ticker.Stop()
+	gate := audio.AudioSendGate{}
 	for {
 		select {
 		case <-done:
@@ -399,6 +398,13 @@ func (s *Server) pumpAudio(writer *packetWriter, done <-chan struct{}) {
 				copy(padded, pcm)
 				pcm = padded
 			}
+			send, keepalive := gate.ShouldSend(pcm, snap.Muted, snap.CaptureMic)
+			if !send {
+				continue
+			}
+			if keepalive {
+				pcm = audio.SilentPCM(pcm)
+			}
 			writer.sendAudio(audio.FramePCM16(rate, audio.CanonicalChannels, pcm))
 		}
 	}
@@ -413,12 +419,21 @@ func (s *Server) pumpMixer(writer *packetWriter, done <-chan struct{}) {
 			return
 		case <-refresh.C:
 			s.refreshMixer()
-			s.writeMixer(writer)
+			s.writeMixerIfChanged(writer)
 			reason := ""
 			if reporter, ok := s.enc.(encode.ReasonReporter); ok {
 				reason = reporter.Reason()
 			}
-			writer.sendJSON(protocol.Message{Type: "codec", Codec: s.Codec(), Reason: reason})
+			codecKey := s.Codec() + "|" + reason
+			s.mu.Lock()
+			changed := codecKey != s.lastCodec
+			if changed {
+				s.lastCodec = codecKey
+			}
+			s.mu.Unlock()
+			if changed {
+				writer.sendJSON(protocol.Message{Type: "codec", Codec: s.Codec(), Reason: reason})
+			}
 		}
 	}
 }
@@ -445,7 +460,24 @@ func (s *Server) refreshMixer() {
 	s.mixer.SetDetectedMic(s.audio.DetectedMic())
 }
 
+func (s *Server) writeMixerIfChanged(writer *packetWriter) {
+	fp := mixer.Fingerprint(s.mixer.Snapshot())
+	s.mu.Lock()
+	unchanged := fp == s.lastMixer
+	if !unchanged {
+		s.lastMixer = fp
+	}
+	s.mu.Unlock()
+	if unchanged {
+		return
+	}
+	s.writeMixer(writer)
+}
+
 func (s *Server) writeMixer(writer *packetWriter) {
+	s.mu.Lock()
+	s.lastMixer = mixer.Fingerprint(s.mixer.Snapshot())
+	s.mu.Unlock()
 	snap := s.mixer.Snapshot()
 	sessions := make([]protocol.AudioSession, 0, len(snap.Sessions))
 	for _, item := range snap.Sessions {

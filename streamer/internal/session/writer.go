@@ -5,6 +5,7 @@ import (
 	"net"
 	"sync"
 
+	"darkhelpdesk/streamer/internal/diag"
 	"darkhelpdesk/streamer/internal/protocol"
 )
 
@@ -14,11 +15,13 @@ type outboundPacket struct {
 }
 
 type packetWriter struct {
-	conn  net.Conn
-	audio chan outboundPacket
-	json  chan outboundPacket
-	video chan outboundPacket
-	mu    sync.Mutex
+	conn        net.Conn
+	audio       chan outboundPacket
+	json        chan outboundPacket
+	video       chan outboundPacket
+	mu          sync.Mutex
+	onVideoDrop func()
+	connID      uint64
 }
 
 func newPacketWriter(conn net.Conn) *packetWriter {
@@ -48,13 +51,19 @@ func (w *packetWriter) sendAudio(payload []byte) {
 
 func (w *packetWriter) sendVideo(kind byte, payload []byte) {
 	pkt := outboundPacket{kind: kind, payload: payload}
+	dropped := false
 	select {
 	case <-w.video:
+		dropped = true
 	default:
 	}
 	select {
 	case w.video <- pkt:
 	default:
+		dropped = true
+	}
+	if dropped && w.onVideoDrop != nil {
+		w.onVideoDrop()
 	}
 }
 
@@ -80,7 +89,9 @@ func (w *packetWriter) run(done <-chan struct{}) {
 		case <-done:
 			return
 		case pkt := <-w.audio:
-			w.write(pkt)
+			if !w.write(pkt) {
+				return
+			}
 			continue
 		default:
 		}
@@ -88,17 +99,28 @@ func (w *packetWriter) run(done <-chan struct{}) {
 		case <-done:
 			return
 		case pkt := <-w.audio:
-			w.write(pkt)
+			if !w.write(pkt) {
+				return
+			}
 		case pkt := <-w.json:
-			w.write(pkt)
+			if !w.write(pkt) {
+				return
+			}
 		case pkt := <-w.video:
-			w.write(pkt)
+			if !w.write(pkt) {
+				return
+			}
 		}
 	}
 }
 
-func (w *packetWriter) write(pkt outboundPacket) {
+func (w *packetWriter) write(pkt outboundPacket) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	_ = protocol.WritePacket(w.conn, pkt.kind, pkt.payload)
+	if err := protocol.WritePacket(w.conn, pkt.kind, pkt.payload); err != nil {
+		diag.Errorf("write error conn=%d kind=%d: %v", w.connID, pkt.kind, err)
+		_ = w.conn.Close()
+		return false
+	}
+	return true
 }

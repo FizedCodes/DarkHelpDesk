@@ -85,14 +85,12 @@ func WritePacket(w io.Writer, kind byte, payload []byte) error {
 	if len(payload) > MaxPacketBytes {
 		return fmt.Errorf("packet too large: %d", len(payload))
 	}
-	header := make([]byte, 9)
-	copy(header[0:4], Magic)
-	header[4] = kind
-	binary.BigEndian.PutUint32(header[5:9], uint32(len(payload)))
-	if _, err := w.Write(header); err != nil {
-		return err
-	}
-	_, err := w.Write(payload)
+	buf := make([]byte, 9+len(payload))
+	copy(buf[0:4], Magic)
+	buf[4] = kind
+	binary.BigEndian.PutUint32(buf[5:9], uint32(len(payload)))
+	copy(buf[9:], payload)
+	_, err := w.Write(buf)
 	return err
 }
 
