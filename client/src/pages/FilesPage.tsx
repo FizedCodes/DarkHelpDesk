@@ -4,6 +4,7 @@ import { api } from "../api";
 import { useConfirm } from "../components/ConfirmDialog";
 import { useHostPicker } from "../components/HostPicker";
 import { ProgressBanner } from "../components/ProgressBanner";
+import { clearRemoteVncCache, clearRemoteWebrtcCache } from "../remoteCache";
 
 interface RemoteEntry {
   name: string;
@@ -277,6 +278,40 @@ export function FilesPage() {
           </button>
           <button className="btn" onClick={() => void pinCurrent()}>
             Pin folder
+          </button>
+          <button
+            className="btn"
+            disabled={!selected}
+            onClick={() => {
+              if (!selected) return;
+              void confirm({
+                title: "Clear WebRTC cache?",
+                message: "This deletes the dormant streamer binary in %TEMP%\\DarkHelpDesk-WebRTC on this PC. The next Connect will re-upload it.",
+                target: `${selected.name} (${selected.hostname})`,
+                confirmLabel: "Clear WebRTC Cache",
+              }).then((ok) => {
+                if (ok) void clearRemoteWebrtcCache(selected.id);
+              });
+            }}
+          >
+            Clear WebRTC Cache
+          </button>
+          <button
+            className="btn"
+            disabled={!selected}
+            onClick={() => {
+              if (!selected) return;
+              void confirm({
+                title: "Clear VNC cache?",
+                message: "This deletes the dormant TightVNC binaries in %TEMP%\\DarkHelpDesk-VNC on this PC. The next Connect will re-upload them.",
+                target: `${selected.name} (${selected.hostname})`,
+                confirmLabel: "Clear VNC Cache",
+              }).then((ok) => {
+                if (ok) void clearRemoteVncCache(selected.id);
+              });
+            }}
+          >
+            Clear VNC Cache
           </button>
           {scan?.status === "running" ? (
             <button className="btn btn-danger" onClick={() => void api(`/api/files/scan/${scan.id}/cancel`, { method: "POST" })}>

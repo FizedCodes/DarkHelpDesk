@@ -16,11 +16,20 @@ func NormalizeWheel(delta int) int {
 	if delta == 0 {
 		return 0
 	}
-	if delta > -WheelDelta && delta < WheelDelta {
-		if delta > 0 {
-			return WheelDelta
-		}
+	if delta == 1 {
+		return WheelDelta
+	}
+	if delta == -1 {
 		return -WheelDelta
+	}
+	if delta > 1200 {
+		return 1200
+	}
+	if delta < -1200 {
+		return -1200
+	}
+	if delta > -WheelDelta && delta < WheelDelta {
+		return delta
 	}
 	notches := delta / WheelDelta
 	if notches == 0 {

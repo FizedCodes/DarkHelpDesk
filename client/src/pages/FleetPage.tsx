@@ -11,6 +11,7 @@ import { ProgressBanner } from "../components/ProgressBanner";
 import { useRelay } from "../components/RelayContext";
 import { withHostParam } from "../hostQuery";
 import { screenshotCacheUrl } from "../monitorLayout";
+import { clearRemoteVncCache, clearRemoteWebrtcCache } from "../remoteCache";
 import { hostToInput, type CachedCapture, type FriendHost, type HostInput, type JobRecord, type MonitorLayout, type ZeroTierMember } from "../types";
 
 function formatSeen(value: string | null | undefined): string {
@@ -257,6 +258,36 @@ export function FleetPage() {
             <Link className="btn" to={withHostParam("/tunnel", active.id)}>
               LAN Tunnel
             </Link>
+            <button
+              className="btn"
+              onClick={() => {
+                void confirm({
+                  title: "Clear WebRTC cache?",
+                  message: "This deletes the dormant streamer binary in %TEMP%\\DarkHelpDesk-WebRTC on this PC. The next Connect will re-upload it.",
+                  target: `${active.name} (${active.hostname})`,
+                  confirmLabel: "Clear WebRTC Cache",
+                }).then((ok) => {
+                  if (ok) void clearRemoteWebrtcCache(active.id);
+                });
+              }}
+            >
+              Clear WebRTC Cache
+            </button>
+            <button
+              className="btn"
+              onClick={() => {
+                void confirm({
+                  title: "Clear VNC cache?",
+                  message: "This deletes the dormant TightVNC binaries in %TEMP%\\DarkHelpDesk-VNC on this PC. The next Connect will re-upload them.",
+                  target: `${active.name} (${active.hostname})`,
+                  confirmLabel: "Clear VNC Cache",
+                }).then((ok) => {
+                  if (ok) void clearRemoteVncCache(active.id);
+                });
+              }}
+            >
+              Clear VNC Cache
+            </button>
           </div>
         </div>
       ) : null}

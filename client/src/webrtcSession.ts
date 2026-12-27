@@ -7,6 +7,7 @@ import {
   viewerConnectTimedOut,
 } from "./webrtcTransport";
 import { desktopAudioContext, unlockDesktopAudio } from "./desktopAudio";
+import { createWheelScaler, isMacViewer, mapViewerKeyEvent } from "./desktopInput";
 import {
   classifyWebrtcJson,
   createClickToTrack,
@@ -55,6 +56,7 @@ export interface WebrtcViewerHandle {
   setViewOnly: (viewOnly: boolean) => void;
   setInputContext: (next: { monitors?: DesktopMonitorRect[]; monitor?: string; layout?: "native" | "side" }) => void;
   setClickToTrack: (enabled: boolean) => void;
+  setLocalMuted: (muted: boolean) => void;
 }
 
 export async function attachWebrtcViewer(options: {
@@ -589,6 +591,9 @@ export async function attachWebrtcViewer(options: {
   let activeMonitor = options.monitor ?? "all";
   let layout = options.layout ?? "native";
   let lastMoveAt = 0;
+  let macCtrlHeld = false;
+  const macViewer = isMacViewer();
+  const wheelScaler = createWheelScaler();
   const controlRoot: HTMLElement | Window = options.stage ?? canvas;
   const sendInput = (payload: unknown) => {
     if (!viewGate.allowsInput()) return;
@@ -664,7 +669,7 @@ export async function attachWebrtcViewer(options: {
     event.preventDefault();
     const point = pointFromEvent(wheel, event.target);
     if (point) sendInput({ type: "mouse", x: point.x, y: point.y });
-    const delta = wheel.deltaY === 0 ? 0 : wheel.deltaY > 0 ? -120 : 120;
+    const delta = wheelScaler.consume(wheel.deltaY, wheel.deltaMode);
     if (delta !== 0) sendInput({ type: "wheel", delta });
   };
   const onContextMenu = (event: Event) => {
@@ -672,11 +677,42 @@ export async function attachWebrtcViewer(options: {
     if (!(event.target instanceof HTMLCanvasElement)) return;
     event.preventDefault();
   };
+  const injectKey = (name: string, down: boolean) => {
+    sendInput({ type: "key", key: name, down });
+  };
+  const sendPasteClipboard = () => {
+    const clipboard = navigator.clipboard;
+    if (!clipboard?.readText) return;
+    void clipboard.readText().then((text) => {
+      if (text) sendControl({ type: "clipboard", text });
+    }).catch(() => undefined);
+  };
   const onKey = (event: Event) => {
     const key = event as KeyboardEvent;
     if (!viewGate.allowsInput() || key.defaultPrevented || isTypingTarget(key.target)) return;
-    sendInput({ type: "key", key: key.key, down: key.type === "keydown" });
-    if (key.key === "Tab" || key.key.startsWith("Arrow") || key.key === " ") key.preventDefault();
+    const down = key.type === "keydown";
+    if (macViewer && (key.key === "Meta" || key.key === "OS")) {
+      if (!down && macCtrlHeld) {
+        injectKey("Control", false);
+        macCtrlHeld = false;
+      }
+      key.preventDefault();
+      return;
+    }
+    const mapped = mapViewerKeyEvent(key, macViewer);
+    if (mapped.remapMetaToCtrl) {
+      if (down && !macCtrlHeld) {
+        injectKey("Control", true);
+        macCtrlHeld = true;
+      }
+      if (mapped.pasteShortcut && down) sendPasteClipboard();
+      injectKey(mapped.key, down);
+      key.preventDefault();
+      return;
+    }
+    if (mapped.pasteShortcut && down) sendPasteClipboard();
+    injectKey(key.key, down);
+    if (key.key === "Tab" || key.key.startsWith("Arrow") || key.key === " " || mapped.pasteShortcut) key.preventDefault();
   };
   applyCursor();
   controlRoot.addEventListener("mousemove", onMove);
@@ -695,9 +731,13 @@ export async function attachWebrtcViewer(options: {
       if (msg?.type === "config") resetDecoder();
       sendControl(payload);
     },
-    setMaster: (_volume: number, _muted: boolean) => {
+    setMaster: (volume: number, muted: boolean) => {
       ensureAudio();
-      if (gain) gain.gain.setTargetAtTime(1, audioCtx?.currentTime ?? 0, 0.015);
+      if (gain) gain.gain.setTargetAtTime(muted ? 0 : Math.max(0, Math.min(1, volume / 100)), audioCtx?.currentTime ?? 0, 0.015);
+    },
+    setLocalMuted: (muted: boolean) => {
+      ensureAudio();
+      if (gain) gain.gain.setTargetAtTime(muted ? 0 : 1, audioCtx?.currentTime ?? 0, 0.015);
     },
     setViewOnly: (next: boolean) => {
       viewGate.setViewOnly(next);

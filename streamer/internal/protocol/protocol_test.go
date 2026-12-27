@@ -88,6 +88,24 @@ func TestWritePacketUsesSingleWrite(t *testing.T) {
 	}
 }
 
+func TestClipboardMessageRoundTrip(t *testing.T) {
+	var buf bytes.Buffer
+	if err := WriteJSON(&buf, Message{Type: "clipboard", Text: "paste-from-mac"}); err != nil {
+		t.Fatal(err)
+	}
+	_, payload, err := ReadPacket(&buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg, err := DecodeJSON(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msg.Type != "clipboard" || msg.Text != "paste-from-mac" {
+		t.Fatalf("unexpected clipboard message: %+v", msg)
+	}
+}
+
 func TestAudioADPCMPacketKind(t *testing.T) {
 	var buf bytes.Buffer
 	if err := WritePacket(&buf, TypeAudioADPCM, []byte("adpcm-frame")); err != nil {

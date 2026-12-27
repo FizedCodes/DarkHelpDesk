@@ -5,6 +5,7 @@ type Injector interface {
 	Button(button int, down bool)
 	Wheel(delta int)
 	Key(name string, down bool)
+	SetClipboard(text string)
 }
 
 func Open() Injector { return openPlatform() }

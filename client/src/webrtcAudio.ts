@@ -218,7 +218,27 @@ export interface PcmPlayer {
 }
 
 const PCM_WORKLET_NAME = "dhd-pcm-ring";
-export const PCM_WORKLET_MAX_MS = 200;
+export const PCM_WORKLET_TARGET_MS = 100;
+export const PCM_WORKLET_MAX_MS = 300;
+export const PCM_DRIFT_MAX = 0.015;
+
+export function pcmFillMs(queuedStereoSamples: number, sampleRate: number): number {
+  if (sampleRate <= 0) return 0;
+  return (queuedStereoSamples / 2 / sampleRate) * 1000;
+}
+
+export function pcmPlaybackRate(fillMs: number, targetMs = PCM_WORKLET_TARGET_MS): number {
+  if (targetMs <= 0) return 1;
+  const error = (fillMs - targetMs) / targetMs;
+  const nudged = 1 + Math.max(-PCM_DRIFT_MAX, Math.min(PCM_DRIFT_MAX, error * 0.02));
+  return nudged;
+}
+
+export function pcmShouldPlay(fillMs: number, primed: boolean, targetMs = PCM_WORKLET_TARGET_MS): boolean {
+  if (primed) return fillMs > 8;
+  return fillMs >= targetMs;
+}
+
 const PCM_WORKLET_SOURCE = `
 class DhdPcmRingProcessor extends AudioWorkletProcessor {
   constructor() {
@@ -226,7 +246,12 @@ class DhdPcmRingProcessor extends AudioWorkletProcessor {
     this.queue = [];
     this.offset = 0;
     this.queuedSamples = 0;
-    this.maxSamples = Math.max(2, Math.round(sampleRate * 0.2) * 2);
+    this.primed = false;
+    this.frac = 0;
+    this.holdL = 0;
+    this.holdR = 0;
+    this.targetSamples = Math.max(2, Math.round(sampleRate * 0.1) * 2);
+    this.maxSamples = Math.max(this.targetSamples + 2, Math.round(sampleRate * 0.3) * 2);
     this.port.onmessage = (event) => {
       if (!event.data) return;
       const chunk = event.data;
@@ -240,26 +265,65 @@ class DhdPcmRingProcessor extends AudioWorkletProcessor {
       }
     };
   }
+  fillMs() {
+    return (this.queuedSamples / 2 / sampleRate) * 1000;
+  }
+  playbackRate() {
+    const error = (this.fillMs() - 100) / 100;
+    const nudged = error * 0.02;
+    if (nudged > 0.015) return 1.015;
+    if (nudged < -0.015) return 0.985;
+    return 1 + nudged;
+  }
+  pullFrame() {
+    while (this.queue.length && this.offset >= this.queue[0].length) {
+      this.queuedSamples -= this.queue[0].length;
+      this.queue.shift();
+      this.offset = 0;
+    }
+    if (!this.queue.length) return null;
+    const frame = this.queue[0];
+    const left = frame[this.offset] || 0;
+    const right = frame[this.offset + 1] || left;
+    this.offset += 2;
+    this.queuedSamples = Math.max(0, this.queuedSamples - 2);
+    return [left, right];
+  }
   process(_inputs, outputs) {
     const output = outputs[0];
     if (!output || !output[0]) return true;
     const left = output[0];
     const right = output[1] || output[0];
+    const fill = this.fillMs();
+    if (!this.primed) {
+      if (fill < 100) {
+        for (let i = 0; i < left.length; i += 1) {
+          left[i] = 0;
+          right[i] = 0;
+        }
+        return true;
+      }
+      this.primed = true;
+    } else if (fill <= 8) {
+      this.primed = false;
+    }
+    const rate = this.playbackRate();
     for (let i = 0; i < left.length; i += 1) {
-      while (this.queue.length && this.offset >= this.queue[0].length) {
-        this.queuedSamples -= this.queue[0].length;
-        this.queue.shift();
-        this.offset = 0;
+      this.frac += rate;
+      while (this.frac >= 1) {
+        const next = this.pullFrame();
+        if (!next) {
+          this.holdL = 0;
+          this.holdR = 0;
+          this.frac = 0;
+          break;
+        }
+        this.holdL = next[0];
+        this.holdR = next[1];
+        this.frac -= 1;
       }
-      if (!this.queue.length) {
-        left[i] = 0;
-        right[i] = 0;
-        continue;
-      }
-      const frame = this.queue[0];
-      left[i] = frame[this.offset] || 0;
-      right[i] = frame[this.offset + 1] || left[i];
-      this.offset += 2;
+      left[i] = this.holdL;
+      right[i] = this.holdR;
     }
     return true;
   }

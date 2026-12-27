@@ -3,7 +3,6 @@
 package input
 
 import (
-	"strings"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -42,15 +41,26 @@ func (winInjector) Wheel(delta int) {
 }
 
 func (winInjector) Key(name string, down bool) {
-	vk := vkFromName(name)
-	if vk == 0 {
+	stroke := LookupKey(name)
+	if stroke.PreferUnicode && stroke.Rune != 0 {
+		sendUnicode(stroke.Rune, down)
+		return
+	}
+	if stroke.VK == 0 {
+		if stroke.Rune != 0 {
+			sendUnicode(stroke.Rune, down)
+		}
 		return
 	}
 	flags := uint32(0)
 	if !down {
 		flags = 0x0002
 	}
-	sendKey(vk, flags)
+	sendKey(stroke.VK, flags)
+}
+
+func (winInjector) SetClipboard(text string) {
+	setClipboardText(text)
 }
 
 func sendMouse(flags uint32, data uint32) {
@@ -63,25 +73,14 @@ func sendKey(vk uint16, flags uint32) {
 	procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
 }
 
-func vkFromName(name string) uint16 {
-	n := strings.ToLower(name)
-	table := map[string]uint16{
-		"enter": 0x0D, "escape": 0x1B, "backspace": 0x08, "tab": 0x09, " ": 0x20,
-		"shift": 0x10, "control": 0x11, "alt": 0x12, "meta": 0x5B,
-		"arrowleft": 0x25, "arrowup": 0x26, "arrowright": 0x27, "arrowdown": 0x28,
-		"delete": 0x2E,
+func sendUnicode(r rune, down bool) {
+	flags := uint32(0x0004) // KEYEVENTF_UNICODE
+	if !down {
+		flags |= 0x0002
 	}
-	if vk, ok := table[n]; ok {
-		return vk
+	if r > 0xFFFF {
+		r = 0xFFFD
 	}
-	if len(n) == 1 {
-		ch := n[0]
-		if ch >= 'a' && ch <= 'z' {
-			return uint16(ch - 32)
-		}
-		if ch >= '0' && ch <= '9' {
-			return uint16(ch)
-		}
-	}
-	return 0
+	in := keyInput{Type: 1, Scan: uint16(r), Flags: flags}
+	procSendInput.Call(1, uintptr(unsafe.Pointer(&in)), unsafe.Sizeof(in))
 }

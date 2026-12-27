@@ -291,11 +291,18 @@ type SampleFIFO struct {
 	buf []int16
 }
 
+// SampleFIFOMaxSamples is ~80 ms of 48 kHz stereo. Capture stalls must drop
+// oldest audio instead of building a multi-second replay queue.
+const SampleFIFOMaxSamples = 4 * CanonicalChunkFrames * CanonicalChannels
+
 func (f *SampleFIFO) Push(samples []int16) {
 	if len(samples) == 0 {
 		return
 	}
 	f.buf = append(f.buf, samples...)
+	if len(f.buf) > SampleFIFOMaxSamples {
+		f.buf = append([]int16(nil), f.buf[len(f.buf)-SampleFIFOMaxSamples:]...)
+	}
 }
 
 func (f *SampleFIFO) Len() int { return len(f.buf) }

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Navigate, Route, Routes, useSearchParams } from "react-router-dom";
 import { api } from "./api";
 import { ConfirmProvider } from "./components/ConfirmDialog";
+import { DesktopSessionProvider } from "./components/DesktopSessionContext";
 import { HostProvider } from "./components/HostContext";
 import { Layout } from "./components/Layout";
 import { RelayProvider } from "./components/RelayContext";
@@ -53,6 +54,7 @@ export default function App() {
     <ConfirmProvider>
       <HostProvider>
         <RelayProvider>
+        <DesktopSessionProvider>
         {popout ? (
           <div className="h-screen overflow-hidden bg-[var(--bg)] p-3">
             <DesktopPage popout />
@@ -72,7 +74,7 @@ export default function App() {
             >
               <Route path="/" element={<FleetPage />} />
               <Route path="/console" element={<ConsolePage />} />
-              <Route path="/desktop" element={<DesktopPage />} />
+              <Route path="/desktop" element={<div className="hidden" />} />
               <Route path="/files" element={<FilesPage />} />
               <Route path="/processes" element={<ProcessesPage />} />
               <Route path="/network" element={<NetworkPage />} />
@@ -84,6 +86,7 @@ export default function App() {
             </Route>
           </Routes>
         )}
+        </DesktopSessionProvider>
         </RelayProvider>
       </HostProvider>
     </ConfirmProvider>

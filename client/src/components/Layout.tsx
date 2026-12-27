@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { NavLink, Outlet } from "react-router-dom";
+import { NavLink, Outlet, useLocation } from "react-router-dom";
 import { api } from "../api";
 import type { DeviceIdentity } from "../types";
 import { useHosts } from "./HostContext";
@@ -7,6 +7,9 @@ import { HostPicker } from "./HostPicker";
 import { LogDrawer } from "./LogDrawer";
 import { useRelay } from "./RelayContext";
 import { readSidebarCollapsed, writeSidebarCollapsed } from "../desktopUi";
+import { DesktopPage } from "../pages/DesktopPage";
+import { DesktopMiniPlayer } from "./DesktopMiniPlayer";
+import { useDesktopSession } from "./DesktopSessionContext";
 
 const links = [
   { to: "/", label: "Fleet" },
@@ -32,17 +35,36 @@ export function Layout({
 }) {
   const { visibleHosts, selected, setHost } = useHosts();
   const { relayEnabled, toggleRelay } = useRelay();
+  const { snapshot, theaterMode, setTheaterMode } = useDesktopSession();
+  const location = useLocation();
+  const onDesktop = location.pathname === "/desktop";
   const pathLabel = socks5Enabled ? "SOCKS5" : "Direct";
   const [device, setDevice] = useState<DeviceIdentity | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => readSidebarCollapsed());
+  const [desktopKept, setDesktopKept] = useState(onDesktop);
 
   const toggleSidebar = () => {
     setSidebarCollapsed((prev) => {
       const next = !prev;
       writeSidebarCollapsed(next);
+      setTheaterMode(next);
       return next;
     });
   };
+
+  const exitTheater = () => {
+    setSidebarCollapsed(false);
+    writeSidebarCollapsed(false);
+    setTheaterMode(false);
+  };
+
+  useEffect(() => {
+    if (onDesktop) setDesktopKept(true);
+  }, [onDesktop]);
+
+  useEffect(() => {
+    if (theaterMode) setSidebarCollapsed(true);
+  }, [theaterMode]);
 
   useEffect(() => {
     setDevice(null);
@@ -69,9 +91,12 @@ export function Layout({
     };
   }, [selected?.id, selected?.status?.online]);
 
+  const compactChrome = theaterMode && onDesktop;
+  const keepDesktop = desktopKept || snapshot.live;
+
   return (
-    <div className="flex h-screen flex-col overflow-hidden md:flex-row">
-      <aside className={`flex w-full shrink-0 flex-col border-b border-[var(--line)] bg-[#10141b] md:h-screen md:border-b-0 md:border-r ${sidebarCollapsed ? "md:hidden" : "md:w-[230px]"}`}>
+    <div className={`flex h-screen flex-col overflow-hidden md:flex-row ${compactChrome ? "theater-mode" : ""}`}>
+      <aside className={`relative flex w-full shrink-0 flex-col border-b border-[var(--line)] bg-[#10141b] md:h-screen md:border-b-0 md:border-r ${sidebarCollapsed ? "md:hidden" : "md:w-[230px]"}`}>
         <div className="px-5 py-4 md:py-5">
           <div className="text-xs uppercase tracking-[0.22em] text-[var(--accent)]">Lab Panel</div>
           <div className="mt-1 text-xl font-semibold">DarkHelpDesk</div>
@@ -98,33 +123,40 @@ export function Layout({
             </button>
           </div>
         ) : null}
+        <button className="sidebar-edge-toggle hidden md:flex" onClick={toggleSidebar} aria-label={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}>
+          {sidebarCollapsed ? "›" : "‹"}
+        </button>
       </aside>
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 border-b border-[var(--line)] bg-[#10141b]/95 px-4 py-3 md:px-6">
+        <header className={`sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 border-b border-[var(--line)] bg-[#10141b]/95 px-4 py-3 md:px-6 ${compactChrome ? "theater-header" : ""}`}>
           <div className="flex min-w-0 flex-wrap items-center gap-3">
             <button className="btn text-xs" onClick={toggleSidebar}>
               {sidebarCollapsed ? "Show Sidebar" : "Hide Sidebar"}
             </button>
-            <div>
-              <div className="text-[10px] uppercase tracking-[0.16em] text-[var(--muted)]">Client PC</div>
-              <HostPicker hosts={visibleHosts} selected={selected} onChange={setHost} />
-            </div>
-            {selected?.status?.online ? (
-              <span className="badge badge-online">
-                Online
-                {selected.status.latencyMs != null ? ` · ${Math.round(selected.status.latencyMs)} ms` : ""}
-              </span>
-            ) : selected ? (
-              <span className="badge badge-offline">Offline</span>
-            ) : null}
-            {device ? <span className="badge">{device.kind}</span> : null}
-            {device?.kind === "Laptop" && device.battery.present ? (
-              <span className="badge">
-                {device.battery.percent ?? "—"}%
-                {device.battery.charging ? " · Charging" : device.battery.pluggedIn ? " · Plugged in" : " · On battery"}
-              </span>
-            ) : null}
-            <span className="badge">via {selected?.status?.activeRouteLabel ?? pathLabel}</span>
+            {compactChrome ? null : (
+              <>
+                <div>
+                  <div className="text-[10px] uppercase tracking-[0.16em] text-[var(--muted)]">Client PC</div>
+                  <HostPicker hosts={visibleHosts} selected={selected} onChange={setHost} />
+                </div>
+                {selected?.status?.online ? (
+                  <span className="badge badge-online">
+                    Online
+                    {selected.status.latencyMs != null ? ` · ${Math.round(selected.status.latencyMs)} ms` : ""}
+                  </span>
+                ) : selected ? (
+                  <span className="badge badge-offline">Offline</span>
+                ) : null}
+                {device ? <span className="badge">{device.kind}</span> : null}
+                {device?.kind === "Laptop" && device.battery.present ? (
+                  <span className="badge">
+                    {device.battery.percent ?? "—"}%
+                    {device.battery.charging ? " · Charging" : device.battery.pluggedIn ? " · Plugged in" : " · On battery"}
+                  </span>
+                ) : null}
+                <span className="badge">via {selected?.status?.activeRouteLabel ?? pathLabel}</span>
+              </>
+            )}
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -136,10 +168,21 @@ export function Layout({
             </button>
           </div>
         </header>
-        <main className="min-h-0 min-w-0 flex-1 overflow-auto p-4 md:p-6">
-          <Outlet />
+        <main className={`min-h-0 min-w-0 flex-1 overflow-auto ${compactChrome ? "p-1" : "p-4 md:p-6"}`}>
+          {keepDesktop ? (
+            <div className={onDesktop ? "h-full" : "hidden"} aria-hidden={!onDesktop}>
+              <DesktopPage persist />
+            </div>
+          ) : null}
+          {onDesktop ? null : <Outlet />}
         </main>
       </div>
+      {sidebarCollapsed ? (
+        <button className="theater-exit" onClick={exitTheater} aria-label="Exit theater mode and show sidebar">
+          ›
+        </button>
+      ) : null}
+      <DesktopMiniPlayer visible={!onDesktop && snapshot.live} />
       <LogDrawer />
     </div>
   );

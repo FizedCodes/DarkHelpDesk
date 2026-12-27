@@ -47,6 +47,7 @@ type Message struct {
 	Delta        int             `json:"delta,omitempty"`
 	Key          string          `json:"key,omitempty"`
 	Down         bool            `json:"down,omitempty"`
+	Text         string          `json:"text,omitempty"`
 	Error        string          `json:"error,omitempty"`
 	Codec        string          `json:"codec,omitempty"`
 	Reason       string          `json:"reason,omitempty"`

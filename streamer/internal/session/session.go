@@ -24,22 +24,22 @@ type Options struct {
 }
 
 type Server struct {
-	opt       Options
-	cap       capture.Capturer
-	enc       encode.Encoder
-	audio     audio.Capturer
-	input     input.Injector
-	mixer     *mixer.State
-	jpeg      encode.Encoder
-	forceJPEG bool
-	mu        sync.Mutex
-	writeMu   sync.Mutex
-	running   bool
+	opt          Options
+	cap          capture.Capturer
+	enc          encode.Encoder
+	audio        audio.Capturer
+	input        input.Injector
+	mixer        *mixer.State
+	jpeg         encode.Encoder
+	forceJPEG    bool
+	mu           sync.Mutex
+	writeMu      sync.Mutex
+	running      bool
 	active       net.Conn
 	activeWriter *packetWriter
 	nextConn     uint64
-	lastMixer string
-	lastCodec string
+	lastMixer    string
+	lastCodec    string
 }
 
 func New(opt Options) (*Server, error) {
@@ -228,6 +228,8 @@ func (s *Server) handleMessage(writer *packetWriter, msg protocol.Message) {
 		s.input.Wheel(msg.Delta)
 	case "key":
 		s.input.Key(msg.Key, msg.Down)
+	case "clipboard":
+		s.input.SetClipboard(msg.Text)
 	case "mixer-master":
 		muted := false
 		if msg.Muted != nil {

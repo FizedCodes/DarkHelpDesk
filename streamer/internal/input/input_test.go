@@ -16,6 +16,9 @@ func TestNormalizeWheelUsesWindowsNotches(t *testing.T) {
 	if NormalizeWheel(-1) != -120 || NormalizeWheel(-240) != -240 {
 		t.Fatalf("down wheel %d %d", NormalizeWheel(-1), NormalizeWheel(-240))
 	}
+	if NormalizeWheel(30) != 30 || NormalizeWheel(-45) != -45 {
+		t.Fatalf("proportional wheel %d %d", NormalizeWheel(30), NormalizeWheel(-45))
+	}
 }
 
 func TestCursorPosKeepsNegativeMonitorOrigins(t *testing.T) {

@@ -10,6 +10,13 @@ export function desktopAudioState(): AudioContextState | "missing" {
   return shared?.state ?? "missing";
 }
 
+export function subscribeDesktopAudioState(listener: () => void): () => void {
+  const ctx = shared;
+  if (!ctx) return () => undefined;
+  ctx.addEventListener("statechange", listener);
+  return () => ctx.removeEventListener("statechange", listener);
+}
+
 export function desktopAudioContext(): AudioContext | null {
   return shared;
 }

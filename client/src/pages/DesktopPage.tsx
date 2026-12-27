@@ -1,8 +1,9 @@
 import RFB from "@novnc/novnc";
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useLocation } from "react-router-dom";
 import { api, archiveRawUrl } from "../api";
-import { useConfirm } from "../components/ConfirmDialog";
 import { AudioMixer, DEFAULT_MIXER, type MixerState } from "../components/AudioMixer";
+import { useDesktopSession } from "../components/DesktopSessionContext";
 import { useHostPicker } from "../components/HostPicker";
 import { useHosts } from "../components/HostContext";
 import { Lightbox } from "../components/Lightbox";
@@ -11,7 +12,8 @@ import { useRelay } from "../components/RelayContext";
 import { attachWebrtcViewer, type WebrtcViewerHandle } from "../webrtcSession";
 import { createReconnectController, VIEWER_REPLACED_MESSAGE, type ReconnectController, type ReconnectReason } from "../webrtcReconnect";
 import { remoteDesktopProgressDetail } from "../webrtcTransport";
-import { closeDesktopAudio, desktopAudioState, unlockDesktopAudio } from "../desktopAudio";
+import { closeDesktopAudio, desktopAudioState, subscribeDesktopAudioState, unlockDesktopAudio } from "../desktopAudio";
+import { primaryMonitorId, shouldShowUnmutePrompt } from "../desktopInput";
 import { VIEWER_CANVAS_CLASS, canRefreshDisplays, formatLiveStats, holdMixerControls, mixerControlHeld, mixerDeltaMessages, monitorPickerVisible, nativeCanvasHidden, readClickToTrack, sideBySideLayoutVisible, sideBySideTileSource, webrtcViewerUsesCrop, writeClickToTrack } from "../desktopUi";
 import { withHostParam } from "../hostQuery";
 import {
@@ -57,11 +59,14 @@ interface VncProgress {
 type SessionStatus = "Idle" | "Connecting" | "Live" | "Stalled" | "Disconnected";
 type Engine = "webrtc" | "vnc";
 
-export function DesktopPage({ popout = false }: { popout?: boolean }) {
+export function DesktopPage({ popout = false, persist = false }: { popout?: boolean; persist?: boolean }) {
   const { selected } = useHostPicker();
   const { reloadHosts } = useHosts();
-  const { confirm } = useConfirm();
   const { relayEnabled } = useRelay();
+  const location = useLocation();
+  const desktopSession = useDesktopSession();
+  const theaterMode = desktopSession.theaterMode;
+  const onDesktopRoute = popout || location.pathname === "/desktop";
   const screenRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -77,6 +82,10 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
   const [transport, setTransport] = useState<"webrtc" | "ws" | null>(null);
   const [liveStats, setLiveStats] = useState<{ fps: number; mbps: number; codec?: string } | null>(null);
   const [audioSuspended, setAudioSuspended] = useState(false);
+  const [localMuted, setLocalMuted] = useState(false);
+  const [clipboardOpen, setClipboardOpen] = useState(false);
+  const savedMonitorRef = useRef("all");
+  const miniPlayerActiveRef = useRef(false);
   const liveRef = useRef(false);
   const reconnectRef = useRef<ReconnectController | null>(null);
   const sessionIdRef = useRef<string | null>(null);
@@ -576,33 +585,15 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
     }
   };
 
-  const clearWebrtcCache = async () => {
-    if (!selected) return;
-    const ok = await confirm({
-      title: "Clear WebRTC cache?",
-      message: "This deletes the dormant streamer binary in %TEMP%\\DarkHelpDesk-WebRTC on this PC. The next Connect will re-upload it.",
-      target: `${selected.name} (${selected.hostname})`,
-      confirmLabel: "Clear WebRTC Cache",
-    });
-    if (!ok) return;
-    await api(`/api/hosts/${selected.id}/webrtc/cache/clear`, { method: "POST" });
-  };
-
-  const clearVncCache = async () => {
-    if (!selected) return;
-    const ok = await confirm({
-      title: "Clear VNC cache?",
-      message: "This deletes the dormant TightVNC binaries in %TEMP%\\DarkHelpDesk-VNC on this PC. The next Connect will re-upload them.",
-      target: `${selected.name} (${selected.hostname})`,
-      confirmLabel: "Clear VNC Cache",
-    });
-    if (!ok) return;
-    await api(`/api/hosts/${selected.id}/vnc/cache/clear`, { method: "POST" });
+  const sendClipboard = (text: string) => {
+    rfbRef.current?.clipboardPasteFrom(text);
+    webrtcRef.current?.send({ type: "clipboard", text });
   };
 
   useEffect(() => {
     if (rfbRef.current) rfbRef.current.viewOnly = viewOnly;
     webrtcRef.current?.setViewOnly(viewOnly);
+    if (miniPlayerActiveRef.current) webrtcRef.current?.setViewOnly(true);
   }, [viewOnly]);
 
   useEffect(() => {
@@ -641,11 +632,70 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
 
   useEffect(
     () => () => {
-      void disconnect();
+      if (!persist) void disconnect();
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   );
+
+  useEffect(() => {
+    const sync = () => setAudioSuspended(shouldShowUnmutePrompt(desktopAudioState()));
+    sync();
+    const unsubscribe = subscribeDesktopAudioState(sync);
+    const timer = window.setInterval(sync, 400);
+    return () => {
+      unsubscribe();
+      window.clearInterval(timer);
+    };
+  }, [status, connecting]);
+
+  useEffect(() => {
+    webrtcRef.current?.setLocalMuted(localMuted);
+  }, [localMuted]);
+
+  useEffect(() => {
+    if (!persist) return;
+    if (!onDesktopRoute && (status === "Live" || status === "Stalled")) {
+      if (!miniPlayerActiveRef.current) {
+        savedMonitorRef.current = monitorRef.current;
+        miniPlayerActiveRef.current = true;
+        const primary = primaryMonitorId(monitors);
+        if (primary) setMonitor(primary);
+      }
+      webrtcRef.current?.setViewOnly(true);
+      return;
+    }
+    if (onDesktopRoute && miniPlayerActiveRef.current) {
+      miniPlayerActiveRef.current = false;
+      setMonitor(savedMonitorRef.current || "all");
+      webrtcRef.current?.setViewOnly(viewOnlyRef.current);
+    }
+  }, [persist, onDesktopRoute, status, monitors]);
+
+  useEffect(() => {
+    if (!persist) return;
+    desktopSession.publish(
+      {
+        live: status === "Live" || status === "Stalled",
+        hostId: selected?.id ?? null,
+        hostName: selected?.name ?? "Remote PC",
+        canvas: canvasRef.current,
+        monitors: sortMonitorsByPhysical(monitors),
+        monitor,
+        mixer,
+        localMuted,
+      },
+      {
+        setMonitor,
+        applyMixer,
+        refreshMixer: () => webrtcRef.current?.send({ type: "mixer-refresh" }),
+        disconnect: () => {
+          void disconnect();
+        },
+        setLocalMuted,
+      },
+    );
+  }, [persist, status, selected?.id, selected?.name, monitors, monitor, mixer, localMuted]);
 
   const loadPreview = async () => {
     if (!selected) return;
@@ -696,7 +746,8 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
   const hideNativeCanvas = nativeCanvasHidden({ sideBySide, showPreview });
 
   return (
-    <div className={`flex flex-col gap-3 ${popout ? "h-full" : "min-h-[calc(100vh-6rem)]"}`}>
+    <div className={`flex flex-col gap-3 ${popout || theaterMode ? "h-full" : "min-h-[calc(100vh-6rem)]"}`}>
+      {theaterMode ? null : (
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold">Remote Desktop</h1>
@@ -705,6 +756,7 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
           </p>
         </div>
       </div>
+      )}
       {engine === "vnc" && tools && !tools.ready ? <div className="panel p-3 text-sm text-[var(--warn)]">{tools.hint}</div> : null}
       {engine === "webrtc" && webrtcTools && !webrtcTools.ready ? (
         <div className="panel p-3 text-sm text-[var(--warn)]">{webrtcTools.hint}</div>
@@ -778,11 +830,8 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
         <button className="btn" onClick={() => setMixerOpen(true)}>
           Audio Mixer
         </button>
-        <button className="btn" onClick={() => void clearWebrtcCache()} disabled={!selected}>
-          Clear WebRTC Cache
-        </button>
-        <button className="btn" onClick={() => void clearVncCache()} disabled={!selected}>
-          Clear VNC Cache
+        <button className="btn" onClick={() => setClipboardOpen((prev) => !prev)}>
+          Clipboard
         </button>
         <span className={`status-pill ${viewOnly ? "status-pill-view" : "status-pill-control"}`}>
           {viewOnly ? "View-Only" : "Control Active"}
@@ -841,15 +890,26 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
                     : "Idle"}
         </span>
         {(live || status === "Stalled") && liveStats ? <span className="status-pill status-pill-live">{formatLiveStats(liveStats.fps, liveStats.mbps, liveStats.codec ?? "JPEG")}</span> : null}
-        {audioSuspended || desktopAudioState() === "suspended" ? (
+        {audioSuspended ? (
           <button
             className="btn text-xs"
             onClick={() => {
               unlockDesktopAudio();
-              setAudioSuspended(false);
+              setAudioSuspended(shouldShowUnmutePrompt(desktopAudioState()));
             }}
           >
             Click to unmute audio
+          </button>
+        ) : live || status === "Stalled" ? (
+          <button
+            className="btn text-xs"
+            onClick={() => {
+              const next = !localMuted;
+              setLocalMuted(next);
+              webrtcRef.current?.setLocalMuted(next);
+            }}
+          >
+            {localMuted ? "Unmute" : "Mute"}
           </button>
         ) : null}
       </div>
@@ -897,24 +957,26 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
           </div>
         ) : null}
       </div>
-      <div className="flex gap-2">
-        <input className="input" value={clipboard} onChange={(e) => setClipboard(e.target.value)} placeholder="Clipboard" />
-        <button className="btn" onClick={() => rfbRef.current?.clipboardPasteFrom(clipboard)}>
-          Send clipboard
-        </button>
-        <button
-          className="btn"
-          onClick={() => {
-            void navigator.clipboard.readText().then((text) => {
-              setClipboard(text);
-              rfbRef.current?.clipboardPasteFrom(text);
-            });
-          }}
-        >
-          Sync local clipboard
-        </button>
-      </div>
-      <div ref={stageRef} className={`panel relative flex min-h-[62vh] flex-1 flex-col overflow-hidden ${live ? "desktop-live bg-black" : "desktop-preview bg-[#0b1016]"}`}>
+      {clipboardOpen ? (
+        <div className="clipboard-popover panel flex flex-wrap items-center gap-2 p-2">
+          <input className="input max-w-md" value={clipboard} onChange={(e) => setClipboard(e.target.value)} placeholder="Clipboard" />
+          <button className="btn text-xs" onClick={() => sendClipboard(clipboard)}>
+            Send clipboard
+          </button>
+          <button
+            className="btn text-xs"
+            onClick={() => {
+              void navigator.clipboard.readText().then((text) => {
+                setClipboard(text);
+                sendClipboard(text);
+              });
+            }}
+          >
+            Sync local clipboard
+          </button>
+        </div>
+      ) : null}
+      <div ref={stageRef} className={`panel relative flex ${theaterMode ? "min-h-0" : "min-h-[62vh]"} flex-1 flex-col overflow-hidden ${live ? "desktop-live bg-black" : "desktop-preview bg-[#0b1016]"}`}>
         {showPreview ? (
           <div className="absolute inset-0 z-10 flex gap-2 overflow-auto p-2">
             {(previewMonitors.length > 0 ? previewMonitors : orderedMonitors).length > 0 ? (

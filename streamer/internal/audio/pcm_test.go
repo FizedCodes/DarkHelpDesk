@@ -165,6 +165,47 @@ func TestMicBoostSoftClipKnee(t *testing.T) {
 	}
 }
 
+func TestSampleFIFODropsOldestPastCap(t *testing.T) {
+	var fifo SampleFIFO
+	first := make([]int16, SampleFIFOMaxSamples)
+	for i := range first {
+		first[i] = 1
+	}
+	fifo.Push(first)
+	if fifo.Len() != SampleFIFOMaxSamples {
+		t.Fatalf("fifo len=%d want %d", fifo.Len(), SampleFIFOMaxSamples)
+	}
+	extra := []int16{9, 9, 9, 9}
+	fifo.Push(extra)
+	if fifo.Len() != SampleFIFOMaxSamples {
+		t.Fatalf("capped fifo grew to %d", fifo.Len())
+	}
+	got := fifo.TakeFrames(SampleFIFOMaxSamples / CanonicalChannels)
+	if len(got) != SampleFIFOMaxSamples {
+		t.Fatalf("take len=%d", len(got))
+	}
+	if got[0] != 1 {
+		t.Fatalf("expected remaining oldest sample 1, got %d", got[0])
+	}
+	tail := got[len(got)-4:]
+	if tail[0] != 9 || tail[1] != 9 || tail[2] != 9 || tail[3] != 9 {
+		t.Fatalf("newest samples were dropped: %v", tail)
+	}
+	stale := make([]int16, SampleFIFOMaxSamples*3)
+	for i := range stale {
+		stale[i] = int16(i + 1)
+	}
+	fifo.Push(stale)
+	if fifo.Len() > SampleFIFOMaxSamples {
+		t.Fatalf("fifo stayed unbounded: %d", fifo.Len())
+	}
+	kept := fifo.TakeFrames(2)
+	want := stale[len(stale)-SampleFIFOMaxSamples]
+	if kept[0] != want {
+		t.Fatalf("oldest kept=%d want %d", kept[0], want)
+	}
+}
+
 func TestSilentWasapiBufferIsZeros(t *testing.T) {
 	dirty := []byte{1, 2, 3, 4, 5, 6, 7, 8}
 	got := CaptureBytes(dirty, 2, Format{SampleRate: 48000, Channels: 2, Bits: 16}, 0x2)

@@ -324,6 +324,7 @@ func (c *wasapiCapturer) findCaptureDevice(deviceID string) (*wca.IMMDevice, err
 }
 
 func (c *wasapiCapturer) openMic(deviceID string) error {
+	c.micFIFO.Reset()
 	if deviceID == "" || deviceID == "auto" || deviceID == "default" {
 		deviceID = "default"
 	}
@@ -358,6 +359,7 @@ func (c *wasapiCapturer) openMic(deviceID string) error {
 		return err
 	}
 	c.closeMic()
+	c.micFIFO.Reset()
 	c.micClient = client
 	c.micCapture = capture
 	c.micFormat = parsed
