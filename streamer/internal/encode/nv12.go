@@ -238,20 +238,110 @@ func PrependAnnexBParameterSets(annex, sps, pps []byte) []byte {
 	return out
 }
 
-func BitrateForQuality(slider int, lowData bool) int {
-	bitrate := 3_000_000
-	switch {
-	case slider <= 1:
-		bitrate = 1_500_000
-	case slider <= 3:
-		bitrate = 2_000_000
-	case slider <= 6:
-		bitrate = 3_000_000
-	default:
-		bitrate = 4_000_000
+func clampSlider(slider int) int {
+	if slider < 1 {
+		return 1
 	}
-	if lowData && bitrate > 1_500_000 {
-		bitrate = 1_500_000
+	if slider > 9 {
+		return 9
+	}
+	return slider
+}
+
+// BitrateForQuality maps the Remote Desktop 1-9 slider onto an H.264 target bitrate.
+// width is the encoded frame width after viewport scaling; composites wider than
+// 1920px get 1.5x headroom for dual-monitor motion.
+func BitrateForQuality(slider int, lowData bool, width int) int {
+	slider = clampSlider(slider)
+	bitrate := 4_500_000
+	switch slider {
+	case 1:
+		bitrate = 800_000
+	case 2:
+		bitrate = 1_200_000
+	case 3:
+		bitrate = 2_000_000
+	case 4:
+		bitrate = 3_000_000
+	case 5:
+		bitrate = 4_500_000
+	case 6:
+		bitrate = 6_000_000
+	case 7:
+		bitrate = 8_500_000
+	case 8:
+		bitrate = 12_000_000
+	case 9:
+		bitrate = 16_000_000
+	}
+	if width > 1920 {
+		bitrate = bitrate * 3 / 2
+	}
+	cap := 24_000_000
+	if lowData {
+		cap = 1_800_000
+		if width > 1920 {
+			cap = 2_400_000
+		}
+	}
+	if bitrate > cap {
+		bitrate = cap
 	}
 	return bitrate
+}
+
+// QualityVsSpeed maps the 1-9 slider onto AVEncCommonQualityVsSpeed.
+func QualityVsSpeed(slider int) int {
+	slider = clampSlider(slider)
+	switch {
+	case slider <= 3:
+		return 20
+	case slider <= 6:
+		return 40
+	case slider <= 8:
+		return 65
+	default:
+		return 80
+	}
+}
+
+// MaxBitRateForTarget returns the PeakConstrainedVBR peak bitrate.
+func MaxBitRateForTarget(bitrate int) int {
+	peak := bitrate * 2
+	if peak > 32_000_000 {
+		return 32_000_000
+	}
+	if peak < 1 {
+		return 1
+	}
+	return peak
+}
+
+// ViewportMaxWidth keeps low-quality All views near 1920px and lets high quality
+// keep more of a dual-monitor composite, still even and within H.264 limits.
+func ViewportMaxWidth(quality int, lowData bool) int {
+	if lowData {
+		return 1920
+	}
+	quality = clampSlider(quality)
+	switch {
+	case quality <= 3:
+		return 1920
+	case quality <= 6:
+		return 2560
+	default:
+		return 3840
+	}
+}
+
+// H264LevelForFrame picks an MF H.264 level that can hold the encoded frame.
+func H264LevelForFrame(width, height int) uint32 {
+	mb := ((width + 15) / 16) * ((height + 15) / 16)
+	if mb <= 8704 {
+		return 42
+	}
+	if mb <= 22080 {
+		return 50
+	}
+	return 51
 }

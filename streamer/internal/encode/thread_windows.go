@@ -97,6 +97,10 @@ func (e *threadEncoder) RequestKeyframe() {
 	}
 }
 
+func (e *threadEncoder) SetLowData(lowData bool) {
+	setEncoderLowData(e.inner, lowData)
+}
+
 func (e *threadEncoder) Codec() string {
 	if e.inner != nil {
 		return e.inner.Codec()

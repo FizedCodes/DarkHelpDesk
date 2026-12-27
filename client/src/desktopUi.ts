@@ -123,3 +123,128 @@ export function mixerWarningText(payload: { type?: string; error?: string }): st
   if ((payload.type === "mixer-error" || payload.type === "mixer") && payload.error) return payload.error;
   return null;
 }
+
+export interface DesktopMonitorRect {
+  id: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface CssRect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+export function virtualDesktopBounds(monitors: DesktopMonitorRect[]): { minX: number; minY: number; width: number; height: number } {
+  if (monitors.length === 0) return { minX: 0, minY: 0, width: 0, height: 0 };
+  let minX = monitors[0]!.x;
+  let minY = monitors[0]!.y;
+  let maxX = monitors[0]!.x + monitors[0]!.width;
+  let maxY = monitors[0]!.y + monitors[0]!.height;
+  for (const monitor of monitors.slice(1)) {
+    minX = Math.min(minX, monitor.x);
+    minY = Math.min(minY, monitor.y);
+    maxX = Math.max(maxX, monitor.x + monitor.width);
+    maxY = Math.max(maxY, monitor.y + monitor.height);
+  }
+  return { minX, minY, width: maxX - minX, height: maxY - minY };
+}
+
+export function canvasContentBox(
+  rect: CssRect,
+  sourceWidth: number,
+  sourceHeight: number,
+  fit: "contain-top" | "cover",
+): CssRect {
+  if (rect.width <= 0 || rect.height <= 0 || sourceWidth <= 0 || sourceHeight <= 0) {
+    return { left: rect.left, top: rect.top, width: Math.max(0, rect.width), height: Math.max(0, rect.height) };
+  }
+  const scale = fit === "cover" ? Math.max(rect.width / sourceWidth, rect.height / sourceHeight) : Math.min(rect.width / sourceWidth, rect.height / sourceHeight);
+  const width = sourceWidth * scale;
+  const height = sourceHeight * scale;
+  return {
+    left: rect.left + (rect.width - width) / 2,
+    top: fit === "contain-top" ? rect.top : rect.top + (rect.height - height) / 2,
+    width,
+    height,
+  };
+}
+
+export function pointerNormalized(
+  clientX: number,
+  clientY: number,
+  rect: CssRect,
+  sourceWidth: number,
+  sourceHeight: number,
+  fit: "contain-top" | "cover",
+): { u: number; v: number } | null {
+  const box = canvasContentBox(rect, sourceWidth, sourceHeight, fit);
+  if (box.width <= 0 || box.height <= 0) return null;
+  const u = (clientX - box.left) / box.width;
+  const v = (clientY - box.top) / box.height;
+  if (u < 0 || v < 0 || u > 1 || v > 1) return null;
+  return { u, v };
+}
+
+export function mapPointerToDesktop(options: {
+  clientX: number;
+  clientY: number;
+  rect: CssRect;
+  sourceWidth: number;
+  sourceHeight: number;
+  fit: "contain-top" | "cover";
+  monitors: DesktopMonitorRect[];
+  activeMonitor: string;
+  tileMonitor?: DesktopMonitorRect | null;
+}): { x: number; y: number } | null {
+  const uv = pointerNormalized(options.clientX, options.clientY, options.rect, options.sourceWidth, options.sourceHeight, options.fit);
+  if (!uv) return null;
+  const tile = options.tileMonitor;
+  if (tile) {
+    return {
+      x: Math.round(tile.x + uv.u * tile.width),
+      y: Math.round(tile.y + uv.v * tile.height),
+    };
+  }
+  if (options.activeMonitor && options.activeMonitor !== "all") {
+    const selected = options.monitors.find((item) => item.id === options.activeMonitor);
+    if (selected) {
+      return {
+        x: Math.round(selected.x + uv.u * selected.width),
+        y: Math.round(selected.y + uv.v * selected.height),
+      };
+    }
+  }
+  const bounds = virtualDesktopBounds(options.monitors);
+  if (bounds.width <= 0 || bounds.height <= 0) {
+    return {
+      x: Math.round(uv.u * options.sourceWidth),
+      y: Math.round(uv.v * options.sourceHeight),
+    };
+  }
+  return {
+    x: Math.round(bounds.minX + uv.u * bounds.width),
+    y: Math.round(bounds.minY + uv.v * bounds.height),
+  };
+}
+
+export function isTypingTarget(target: EventTarget | null): boolean {
+  if (typeof HTMLElement === "undefined" || !(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
+}
+
+export function createViewOnlyGate(initial: boolean): { viewOnly: () => boolean; setViewOnly: (next: boolean) => void; allowsInput: () => boolean } {
+  let viewOnly = initial;
+  return {
+    viewOnly: () => viewOnly,
+    setViewOnly: (next: boolean) => {
+      viewOnly = next;
+    },
+    allowsInput: () => !viewOnly,
+  };
+}

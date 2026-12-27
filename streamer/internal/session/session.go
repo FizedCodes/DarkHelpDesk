@@ -183,7 +183,9 @@ func (s *Server) handleMessage(writer *packetWriter, msg protocol.Message) {
 		if msg.Quality > 0 {
 			s.opt.Quality = msg.Quality
 		}
-		s.opt.LowData = msg.LowData
+		if msg.LowData {
+			s.opt.LowData = true
+		}
 		s.mu.Unlock()
 		s.enc.RequestKeyframe()
 	case "ping":
@@ -337,18 +339,21 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 			defer encodeWG.Done()
 			var scaleBuf []byte
 			for item := range latestCap {
-				width, height, bgra, nextBuf := encode.ScaleForViewportInto(scaleBuf, item.frame.Width, item.frame.Height, item.frame.BGRA, item.monitor)
-				scaleBuf = nextBuf
 				quality := item.quality
 				if item.lowData && quality > 3 {
 					quality = 3
 				}
+				width, height, bgra, nextBuf := encode.ScaleForViewportInto(scaleBuf, item.frame.Width, item.frame.Height, item.frame.BGRA, item.monitor, quality, item.lowData)
+				scaleBuf = nextBuf
 				s.mu.Lock()
 				forceJPEG := s.forceJPEG
 				s.mu.Unlock()
 				encoder := s.enc
 				if forceJPEG {
 					encoder = s.jpeg
+				}
+				if setter, ok := encoder.(interface{ SetLowData(bool) }); ok {
+					setter.SetLowData(item.lowData)
 				}
 				encoded, err := encoder.Encode(width, height, bgra, quality)
 				if err != nil || encoded.Buffering || len(encoded.Bytes) == 0 {

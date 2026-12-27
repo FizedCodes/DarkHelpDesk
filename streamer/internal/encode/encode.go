@@ -27,6 +27,16 @@ type Encoder interface {
 	Close()
 }
 
+type lowDataSetter interface {
+	SetLowData(bool)
+}
+
+func setEncoderLowData(enc Encoder, lowData bool) {
+	if setter, ok := enc.(lowDataSetter); ok {
+		setter.SetLowData(lowData)
+	}
+}
+
 // UseSoftwareH264 reports whether a previous hardware async MFT timeout should
 // keep later monitor, quality, and FPS reconfigurations on software H.264.
 func UseSoftwareH264(hwFailed bool) bool {
@@ -61,6 +71,15 @@ type fallbackEncoder struct {
 	reason        string
 	usingSoftware bool
 	usingJPEG     bool
+	lowData       bool
+}
+
+func (e *fallbackEncoder) SetLowData(lowData bool) {
+	e.mu.Lock()
+	e.lowData = lowData
+	e.mu.Unlock()
+	setEncoderLowData(e.hardware, lowData)
+	setEncoderLowData(e.softwareH264, lowData)
 }
 
 func (e *fallbackEncoder) activeH264() Encoder {
@@ -75,6 +94,7 @@ func (e *fallbackEncoder) Encode(width, height int, bgra []byte, quality int) (E
 	defer e.mu.Unlock()
 	encoder := e.activeH264()
 	if encoder != nil && !e.usingJPEG {
+		setEncoderLowData(encoder, e.lowData)
 		out, err := encoder.Encode(width, height, bgra, quality)
 		if err == nil && out.Buffering {
 			e.fails = 0
@@ -101,6 +121,7 @@ func (e *fallbackEncoder) Encode(width, height int, bgra []byte, quality int) (E
 			e.usingSoftware = true
 			e.fails = 0
 			e.softwareH264.RequestKeyframe()
+			setEncoderLowData(e.softwareH264, e.lowData)
 			return e.softwareH264.Encode(width, height, bgra, quality)
 		}
 		if !ConsecutiveJPEGFallback(e.fails, jpegFallbackAfter) {
@@ -188,6 +209,8 @@ func (jpegEncoder) Codec() string { return "jpeg" }
 
 func (jpegEncoder) Close() {}
 
+func (jpegEncoder) SetLowData(bool) {}
+
 func clampQuality(quality int) int {
 	if quality < 30 {
 		return 30
@@ -219,25 +242,34 @@ func QualityFromSlider(slider int, lowData bool) int {
 	return quality
 }
 
-// ScaleForViewport downscales the combined "all monitors" view to about 1920px wide.
+// ScaleForViewport downscales the combined "all monitors" view using the default quality.
 // Single-monitor views keep native resolution.
 func ScaleForViewport(width, height int, bgra []byte, monitorID string) (int, int, []byte) {
-	dstW, dstH, out, _ := ScaleForViewportInto(nil, width, height, bgra, monitorID)
+	dstW, dstH, out, _ := ScaleForViewportInto(nil, width, height, bgra, monitorID, 6, false)
 	return dstW, dstH, out
 }
 
 // ScaleForViewportInto downscales the combined "all monitors" view into dst when needed.
-func ScaleForViewportInto(dst []byte, width, height int, bgra []byte, monitorID string) (int, int, []byte, []byte) {
+func ScaleForViewportInto(dst []byte, width, height int, bgra []byte, monitorID string, quality int, lowData bool) (int, int, []byte, []byte) {
 	if monitorID != "" && monitorID != "all" {
 		return width, height, bgra, dst
 	}
-	if width <= 1920 || width <= 0 || height <= 0 {
+	maxW := ViewportMaxWidth(quality, lowData)
+	if width <= maxW || width <= 0 || height <= 0 {
 		return width, height, bgra, dst
 	}
-	dstW := 1920
+	dstW := maxW
 	dstH := height * dstW / width
 	if dstH < 1 {
 		dstH = 1
+	}
+	dstW &^= 1
+	dstH &^= 1
+	if dstW < 2 {
+		dstW = 2
+	}
+	if dstH < 2 {
+		dstH = 2
 	}
 	out := ScaleBGRAInto(dst, width, height, dstW, dstH, bgra)
 	return dstW, dstH, out, out

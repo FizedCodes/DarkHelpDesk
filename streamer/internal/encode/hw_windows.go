@@ -48,6 +48,14 @@ type mfEncoder struct {
 	hwFailed          bool
 	nv12Buf           []byte
 	loggedSPS         bool
+	qualityVsSpeed    int
+	lowData           bool
+}
+
+func (e *mfEncoder) SetLowData(lowData bool) {
+	e.mu.Lock()
+	e.lowData = lowData
+	e.mu.Unlock()
 }
 
 type mftOutputStreamInfo struct {
@@ -155,9 +163,10 @@ func (e *mfEncoder) Encode(width, height int, bgra []byte, quality int) (Encoded
 	if slider > 9 {
 		slider = 6
 	}
-	bitrate := BitrateForQuality(slider, slider <= 3)
-	if e.transform == 0 || e.width != width || e.height != height || e.bitrate != bitrate {
-		if err := e.configure(width, height, bitrate); err != nil {
+	bitrate := BitrateForQuality(slider, e.lowData, width)
+	qualityVsSpeed := QualityVsSpeed(slider)
+	if e.transform == 0 || e.width != width || e.height != height || e.bitrate != bitrate || e.qualityVsSpeed != qualityVsSpeed {
+		if err := e.configure(width, height, bitrate, qualityVsSpeed); err != nil {
 			return Encoded{}, err
 		}
 	}
@@ -175,7 +184,7 @@ func (e *mfEncoder) Encode(width, height int, bgra []byte, quality int) (Encoded
 	if err != nil && e.hardware && e.async && isNeedInputTimeout(err) {
 		e.needInputTimeouts++
 		if e.needInputTimeouts >= 2 {
-			if switchErr := e.switchToSoftware(width, height, bitrate); switchErr != nil {
+			if switchErr := e.switchToSoftware(width, height, bitrate, qualityVsSpeed); switchErr != nil {
 				return Encoded{}, err
 			}
 			e.forceKey = true
@@ -243,7 +252,7 @@ func (e *mfEncoder) Close() {
 	mfShutdown()
 }
 
-func (e *mfEncoder) configure(width, height, bitrate int) error {
+func (e *mfEncoder) configure(width, height, bitrate, qualityVsSpeed int) error {
 	if e.transform == 0 {
 		if e.events != 0 {
 			release(e.events)
@@ -273,7 +282,7 @@ func (e *mfEncoder) configure(width, height, bitrate int) error {
 	setUINT32(outType, guidMFMTAvgBitrate, uint32(bitrate))
 	setUINT32(outType, guidMFMTInterlaceMode, 2)
 	setUINT32(outType, guidMFMTMpeg2Profile, 77) // eAVEncH264VProfile_Main
-	setUINT32(outType, guidMFMTMpeg2Level, 42)   // Level 4.2, 1920x1080 @ 30fps
+	setUINT32(outType, guidMFMTMpeg2Level, H264LevelForFrame(width, height))
 	setSize(outType, guidMFMTFrameSize, uint32(width), uint32(height))
 	setRatio(outType, guidMFMTFrameRate, 30, 1)
 	setRatio(outType, guidMFMTPixelAspect, 1, 1)
@@ -298,8 +307,8 @@ func (e *mfEncoder) configure(width, height, bitrate int) error {
 		return fmt.Errorf("SetInputType 0x%x", hr)
 	}
 	_ = codecSetBool(e.transform, guidAVEncCommonLowLatency, true)
-	_ = codecSetUint(e.transform, guidAVEncCommonMeanBitRate, uint32(bitrate))
-	applyLowLatencyCodecAPI(e.transform)
+	applyRateControl(e.transform, bitrate)
+	applyLowLatencyCodecAPI(e.transform, qualityVsSpeed)
 	if hr := comCall(e.transform, 23, mftMessageNotifyBeginStreaming, 0); hr != 0 {
 		diag.Errorf("%s", diag.HRESULT("NOTIFY_BEGIN_STREAMING", hr))
 	}
@@ -312,7 +321,7 @@ func (e *mfEncoder) configure(width, height, bitrate int) error {
 			diag.Errorf("async MFT did not emit METransformNeedInput after START_OF_STREAM: %v", err)
 		}
 	}
-	e.width, e.height, e.bitrate, e.frames, e.sampleTime = width, height, bitrate, 0, 0
+	e.width, e.height, e.bitrate, e.qualityVsSpeed, e.frames, e.sampleTime = width, height, bitrate, qualityVsSpeed, 0, 0
 	e.needInputTimeouts = 0
 	e.forceKey = true
 	e.sps, e.pps = nil, nil
@@ -324,7 +333,7 @@ func isNeedInputTimeout(err error) bool {
 	return err != nil && (err.Error() == "timed out waiting for MFT event 601" || err.Error() == "h264 encode failed: timed out waiting for MFT event 601")
 }
 
-func (e *mfEncoder) switchToSoftware(width, height, bitrate int) error {
+func (e *mfEncoder) switchToSoftware(width, height, bitrate, qualityVsSpeed int) error {
 	diag.Errorf("falling back from hardware H.264 to software H.264")
 	e.hwFailed = true
 	if e.events != 0 {
@@ -344,7 +353,7 @@ func (e *mfEncoder) switchToSoftware(width, height, bitrate int) error {
 	e.hardware = false
 	e.needInputTimeouts = 0
 	e.width, e.height, e.bitrate = 0, 0, 0
-	return e.configure(width, height, bitrate)
+	return e.configure(width, height, bitrate, qualityVsSpeed)
 }
 
 func (e *mfEncoder) encodeNV12(nv12 []byte, key bool) ([]byte, error) {
@@ -653,7 +662,21 @@ func codecSetUint(transform uintptr, key windows.GUID, value uint32) error {
 	return hrErr(comCall(api, 9, uintptr(unsafe.Pointer(&key)), uintptr(unsafe.Pointer(&v))), "SetValue")
 }
 
-func applyLowLatencyCodecAPI(transform uintptr) {
+func applyRateControl(transform uintptr, bitrate int) {
+	peak := MaxBitRateForTarget(bitrate)
+	if err := codecSetUint(transform, guidAVEncCommonRateControlMode, 1); err != nil { // PeakConstrainedVBR
+		diag.Printf("ICodecAPI PeakConstrainedVBR unavailable: %v", err)
+		_ = codecSetUint(transform, guidAVEncCommonMeanBitRate, uint32(bitrate))
+		return
+	}
+	_ = codecSetUint(transform, guidAVEncCommonMeanBitRate, uint32(bitrate))
+	if err := codecSetUint(transform, guidAVEncCommonMaxBitRate, uint32(peak)); err != nil {
+		diag.Printf("ICodecAPI AVEncCommonMaxBitRate unavailable: %v", err)
+	}
+	diag.Printf("ICodecAPI rate control PeakConstrainedVBR mean=%d max=%d", bitrate, peak)
+}
+
+func applyLowLatencyCodecAPI(transform uintptr, qualityVsSpeed int) {
 	applied := make([]string, 0, 3)
 	if err := codecSetBool(transform, guidAVLowLatencyMode, true); err == nil {
 		applied = append(applied, "AVLowLatencyMode")
@@ -661,8 +684,8 @@ func applyLowLatencyCodecAPI(transform uintptr) {
 	if err := codecSetUint(transform, guidAVEncMPVDefaultBPictureCount, 0); err == nil {
 		applied = append(applied, "AVEncMPVDefaultBPictureCount=0")
 	}
-	if err := codecSetUint(transform, guidAVEncCommonQualityVsSpeed, 20); err == nil {
-		applied = append(applied, "AVEncCommonQualityVsSpeed=20")
+	if err := codecSetUint(transform, guidAVEncCommonQualityVsSpeed, uint32(qualityVsSpeed)); err == nil {
+		applied = append(applied, fmt.Sprintf("AVEncCommonQualityVsSpeed=%d", qualityVsSpeed))
 	}
 	if len(applied) == 0 {
 		diag.Printf("ICodecAPI low-latency properties unavailable")
@@ -821,4 +844,6 @@ var (
 	guidAVLowLatencyMode             = guid(0x9c27891a, 0xed7a, 0x40e1, 0x88, 0xe8, 0xb2, 0x27, 0x27, 0xa0, 0x24, 0xee)
 	guidAVEncMPVDefaultBPictureCount = guid(0x8d390aac, 0xdc5c, 0x4200, 0xb5, 0x7f, 0x81, 0x4d, 0x04, 0xba, 0xba, 0xb2)
 	guidAVEncCommonQualityVsSpeed    = guid(0x98332df8, 0x03cd, 0x476b, 0x89, 0xfa, 0x3f, 0x9e, 0x44, 0x2d, 0xec, 0x9f)
+	guidAVEncCommonRateControlMode   = guid(0x1c0608e9, 0x370c, 0x4710, 0x8a, 0x58, 0xcb, 0x61, 0x81, 0xc4, 0xd4, 0x23)
+	guidAVEncCommonMaxBitRate        = guid(0x9651eae4, 0x39b9, 0x4ebf, 0x85, 0xef, 0xd7, 0xf4, 0x44, 0xec, 0x74, 0x65)
 )

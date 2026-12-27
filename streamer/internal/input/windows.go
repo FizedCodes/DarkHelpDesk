@@ -20,14 +20,15 @@ type winInjector struct{}
 func openPlatform() Injector { return winInjector{} }
 
 func (winInjector) Move(x, y int) {
-	procSetCursor.Call(uintptr(x), uintptr(y))
+	px, py := CursorPos(x, y)
+	procSetCursor.Call(px, py)
 }
 
 func (winInjector) Button(button int, down bool) {
 	flags := uint32(0x0002) // LEFTDOWN
-	if button == 2 {
+	if button == ButtonRight {
 		flags = 0x0008
-	} else if button == 1 {
+	} else if button == ButtonMiddle {
 		flags = 0x0020
 	}
 	if !down {
@@ -37,7 +38,7 @@ func (winInjector) Button(button int, down bool) {
 }
 
 func (winInjector) Wheel(delta int) {
-	sendMouse(0x0800, uint32(delta))
+	sendMouse(0x0800, uint32(NormalizeWheel(delta)))
 }
 
 func (winInjector) Key(name string, down bool) {
@@ -50,28 +51,6 @@ func (winInjector) Key(name string, down bool) {
 		flags = 0x0002
 	}
 	sendKey(vk, flags)
-}
-
-type mouseInput struct {
-	Type uint32
-	_    uint32
-	Dx   int32
-	Dy   int32
-	Data uint32
-	Flags uint32
-	Time uint32
-	Extra uintptr
-}
-
-type keyInput struct {
-	Type  uint32
-	_     uint32
-	Vk    uint16
-	Scan  uint16
-	Flags uint32
-	Time  uint32
-	Extra uintptr
-	_     [8]byte
 }
 
 func sendMouse(flags uint32, data uint32) {

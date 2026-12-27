@@ -7,7 +7,14 @@ import {
   viewerConnectTimedOut,
 } from "./webrtcTransport";
 import { desktopAudioContext, unlockDesktopAudio } from "./desktopAudio";
-import { classifyWebrtcJson, mixerWarningText } from "./desktopUi";
+import {
+  classifyWebrtcJson,
+  createViewOnlyGate,
+  isTypingTarget,
+  mapPointerToDesktop,
+  mixerWarningText,
+  type DesktopMonitorRect,
+} from "./desktopUi";
 import {
   ICE_GRACE_MS,
   createBufferSourcePlayer,
@@ -43,12 +50,17 @@ export interface WebrtcViewerHandle {
   close: () => void;
   send: (payload: unknown) => void;
   setMaster: (volume: number, muted: boolean) => void;
+  setViewOnly: (viewOnly: boolean) => void;
+  setInputContext: (next: { monitors?: DesktopMonitorRect[]; monitor?: string; layout?: "native" | "side" }) => void;
 }
 
 export async function attachWebrtcViewer(options: {
   sessionId: string;
   canvas: HTMLCanvasElement;
+  stage?: HTMLElement | null;
   viewOnly: boolean;
+  monitors?: DesktopMonitorRect[];
+  layout?: "native" | "side";
   onLive: () => void;
   onDisconnect: () => void;
   onMixer: (payload: unknown) => void;
@@ -552,21 +564,93 @@ export async function attachWebrtcViewer(options: {
   }, VIEWER_TIMEOUT_MS);
 
   const canvas = options.canvas;
+  const viewGate = createViewOnlyGate(options.viewOnly);
+  let monitors = options.monitors ?? [];
+  let activeMonitor = options.monitor ?? "all";
+  let layout = options.layout ?? "native";
+  let lastMoveAt = 0;
+  const controlRoot: HTMLElement | Window = options.stage ?? canvas;
   const sendInput = (payload: unknown) => {
-    if (options.viewOnly) return;
+    if (!viewGate.allowsInput()) return;
     sendControl(payload);
   };
-  const onMove = (event: MouseEvent) => {
-    const rect = canvas.getBoundingClientRect();
-    const x = Math.round(((event.clientX - rect.left) / rect.width) * canvas.width);
-    const y = Math.round(((event.clientY - rect.top) / rect.height) * canvas.height);
-    sendInput({ type: "mouse", x, y });
+  const tileMonitorFor = (target: EventTarget | null): DesktopMonitorRect | null => {
+    if (!(target instanceof HTMLCanvasElement)) return null;
+    const id = target.dataset.monitorId;
+    if (!id) return null;
+    return monitors.find((item) => item.id === id) ?? null;
   };
-  const onDown = (event: MouseEvent) => sendInput({ type: "button", button: event.button, down: true });
-  const onUp = (event: MouseEvent) => sendInput({ type: "button", button: event.button, down: false });
-  canvas.addEventListener("mousemove", onMove);
-  canvas.addEventListener("mousedown", onDown);
-  canvas.addEventListener("mouseup", onUp);
+  const pointFromEvent = (event: MouseEvent, target: EventTarget | null) => {
+    if (!(target instanceof HTMLCanvasElement)) return null;
+    const tile = tileMonitorFor(target);
+    return mapPointerToDesktop({
+      clientX: event.clientX,
+      clientY: event.clientY,
+      rect: target.getBoundingClientRect(),
+      sourceWidth: target.width || canvas.width,
+      sourceHeight: target.height || canvas.height,
+      fit: tile || layout === "side" ? "cover" : "contain-top",
+      monitors,
+      activeMonitor,
+      tileMonitor: tile,
+    });
+  };
+  const applyCursor = () => {
+    const cursor = viewGate.allowsInput() ? "crosshair" : "default";
+    canvas.style.cursor = cursor;
+    options.stage?.querySelectorAll("canvas").forEach((node) => {
+      (node as HTMLCanvasElement).style.cursor = cursor;
+    });
+  };
+  const onMove = (event: Event) => {
+    const mouse = event as MouseEvent;
+    const point = pointFromEvent(mouse, event.target);
+    if (!point) return;
+    const now = Date.now();
+    if (now - lastMoveAt < 16) return;
+    lastMoveAt = now;
+    sendInput({ type: "mouse", x: point.x, y: point.y });
+  };
+  const onDown = (event: Event) => {
+    const mouse = event as MouseEvent;
+    const point = pointFromEvent(mouse, event.target);
+    if (!point) return;
+    sendInput({ type: "mouse", x: point.x, y: point.y });
+    sendInput({ type: "button", button: mouse.button, down: true });
+  };
+  const onUp = (event: Event) => {
+    const mouse = event as MouseEvent;
+    sendInput({ type: "button", button: mouse.button, down: false });
+  };
+  const onWheel = (event: Event) => {
+    if (!viewGate.allowsInput()) return;
+    const wheel = event as WheelEvent;
+    if (!(event.target instanceof HTMLCanvasElement)) return;
+    event.preventDefault();
+    const point = pointFromEvent(wheel, event.target);
+    if (point) sendInput({ type: "mouse", x: point.x, y: point.y });
+    const delta = wheel.deltaY === 0 ? 0 : wheel.deltaY > 0 ? -120 : 120;
+    if (delta !== 0) sendInput({ type: "wheel", delta });
+  };
+  const onContextMenu = (event: Event) => {
+    if (!viewGate.allowsInput()) return;
+    if (!(event.target instanceof HTMLCanvasElement)) return;
+    event.preventDefault();
+  };
+  const onKey = (event: Event) => {
+    const key = event as KeyboardEvent;
+    if (!viewGate.allowsInput() || key.defaultPrevented || isTypingTarget(key.target)) return;
+    sendInput({ type: "key", key: key.key, down: key.type === "keydown" });
+    if (key.key === "Tab" || key.key.startsWith("Arrow") || key.key === " ") key.preventDefault();
+  };
+  applyCursor();
+  controlRoot.addEventListener("mousemove", onMove);
+  controlRoot.addEventListener("mousedown", onDown);
+  controlRoot.addEventListener("mouseup", onUp);
+  controlRoot.addEventListener("wheel", onWheel, { passive: false });
+  controlRoot.addEventListener("contextmenu", onContextMenu);
+  window.addEventListener("keydown", onKey);
+  window.addEventListener("keyup", onKey);
 
   return {
     send: (payload: unknown) => {
@@ -578,6 +662,16 @@ export async function attachWebrtcViewer(options: {
       ensureAudio();
       if (gain) gain.gain.setTargetAtTime(1, audioCtx?.currentTime ?? 0, 0.015);
     },
+    setViewOnly: (next: boolean) => {
+      viewGate.setViewOnly(next);
+      applyCursor();
+    },
+    setInputContext: (next) => {
+      if (next.monitors) monitors = next.monitors;
+      if (next.monitor) activeMonitor = next.monitor;
+      if (next.layout) layout = next.layout;
+      applyCursor();
+    },
     close: () => {
       closed = true;
       window.clearInterval(pingTimer);
@@ -586,9 +680,13 @@ export async function attachWebrtcViewer(options: {
       clearIceGrace();
       player?.close();
       player = null;
-      canvas.removeEventListener("mousemove", onMove);
-      canvas.removeEventListener("mousedown", onDown);
-      canvas.removeEventListener("mouseup", onUp);
+      controlRoot.removeEventListener("mousemove", onMove);
+      controlRoot.removeEventListener("mousedown", onDown);
+      controlRoot.removeEventListener("mouseup", onUp);
+      controlRoot.removeEventListener("wheel", onWheel);
+      controlRoot.removeEventListener("contextmenu", onContextMenu);
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("keyup", onKey);
       try {
         decoder?.close();
       } catch {

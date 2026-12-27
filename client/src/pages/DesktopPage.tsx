@@ -125,9 +125,9 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
 
   useEffect(() => {
     if (!liveRef.current) return;
-    webrtcRef.current?.send({ type: "config", monitor, quality, fps: 30 });
+    webrtcRef.current?.send({ type: "config", monitor, quality, fps: 30, lowData: relayEnabled });
     webrtcRef.current?.send({ type: "keyframe" });
-  }, [monitor, quality]);
+  }, [monitor, quality, relayEnabled]);
 
   const detectMonitors = async () => {
     if (!selected) return;
@@ -254,7 +254,10 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
     const handle = await attachWebrtcViewer({
       sessionId: session,
       canvas,
+      stage: stageRef.current,
       viewOnly: viewOnlyRef.current,
+      monitors: monitors,
+      layout,
       onLive: () => restoreLive(generation),
       onFrame: () => restoreLive(generation),
       onDisconnect: () => {
@@ -574,7 +577,12 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
 
   useEffect(() => {
     if (rfbRef.current) rfbRef.current.viewOnly = viewOnly;
+    webrtcRef.current?.setViewOnly(viewOnly);
   }, [viewOnly]);
+
+  useEffect(() => {
+    webrtcRef.current?.setInputContext({ monitors, monitor, layout });
+  }, [monitors, monitor, layout]);
 
   useEffect(() => {
     if (rfbRef.current) rfbRef.current.qualityLevel = quality;
@@ -766,7 +774,7 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
               setQuality(Number(e.target.value));
             }}
           >
-            {[1, 3, 4, 6, 9].map((value) => (
+            {[1, 2, 3, 4, 5, 6, 7, 8, 9].map((value) => (
               <option key={value} value={value}>
                 {value}
               </option>
@@ -904,6 +912,7 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
                 className="relative min-w-[280px] flex-1 overflow-hidden rounded border border-[#2f5a28] bg-black"
                 style={{ aspectRatio: `${item.width} / ${item.height}` }}
                 onClick={() => {
+                  if (!viewOnly) return;
                   setMonitor(item.id);
                   setLayout("native");
                 }}
@@ -1027,5 +1036,5 @@ function MonitorTile({
     return () => window.cancelAnimationFrame(frame);
   }, [canvas, engine, monitor, source, virtual]);
 
-  return <canvas ref={canvasRef} className="h-full w-full object-cover" />;
+  return <canvas ref={canvasRef} data-monitor-tile="1" data-monitor-id={monitor.id} className="h-full w-full object-cover" />;
 }

@@ -5,6 +5,7 @@ import (
 	"log"
 
 	"darkhelpdesk/streamer/internal/diag"
+	"darkhelpdesk/streamer/internal/input"
 	"darkhelpdesk/streamer/internal/protocol"
 	"darkhelpdesk/streamer/internal/session"
 )
@@ -19,6 +20,7 @@ func main() {
 	diag.Init()
 	defer diag.Close()
 	defer diag.Recover("main")
+	input.EnablePerMonitorDPI()
 	srv, err := session.New(session.Options{
 		Listen:  *listen,
 		Monitor: *monitor,
