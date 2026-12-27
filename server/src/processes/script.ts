@@ -4,15 +4,23 @@ export const PROCESS_JSON_MARKER = "DHD_PROCESSES=";
 export const KILL_MARKER = "DHD_KILL=";
 export const LOAD_JSON_MARKER = "DHD_LOAD=";
 
+function powershellWatchdog(timeoutMs: number): string {
+  return `
+$dhdWatchdogCallback = [System.Threading.TimerCallback]{ [Environment]::Exit(124) }
+$dhdWatchdog = New-Object System.Threading.Timer($dhdWatchdogCallback, $null, ${timeoutMs}, -1)
+`.trim();
+}
+
 /** Lightweight CPU / RAM / GPU sample for the sticky Processes load bar. */
 export const LOAD_QUERY_SCRIPT = `
 $ErrorActionPreference = 'SilentlyContinue'
 $ProgressPreference = 'SilentlyContinue'
+${powershellWatchdog(18_000)}
 $cpu = $null
 try {
-  $cpu = [math]::Round((Get-CimInstance -ClassName Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average, 1)
+  $cpu = [math]::Round((Get-CimInstance -ClassName Win32_Processor -OperationTimeoutSec 5 | Measure-Object -Property LoadPercentage -Average).Average, 1)
 } catch {}
-$os = Get-CimInstance -ClassName Win32_OperatingSystem
+$os = Get-CimInstance -ClassName Win32_OperatingSystem -OperationTimeoutSec 5
 $totalKb = [double]$os.TotalVisibleMemorySize
 $freeKb = [double]$os.FreePhysicalMemory
 $ramTotalGb = [math]::Round($totalKb / 1MB, 2)
@@ -23,31 +31,48 @@ $gpuTemp = $null
 $vramUsedMb = $null
 $vramTotalMb = $null
 try {
-  $samples = (Get-Counter -Counter '\\GPU Engine(*)\\Utilization Percentage' -SampleInterval 1 -MaxSamples 1 -ErrorAction Stop).CounterSamples
-  if ($samples) {
-    $gpu = [math]::Round((($samples | Measure-Object -Property CookedValue -Maximum).Maximum), 1)
-  }
-} catch {}
-try {
-  $nvsmi = & nvidia-smi --query-gpu=utilization.gpu,temperature.gpu,memory.used,memory.total --format=csv,noheader,nounits 2>$null
-  if ($nvsmi) {
-    $parts = ($nvsmi | Select-Object -First 1).ToString().Split(',') | ForEach-Object { $_.Trim() }
-    if ($parts.Count -ge 4) {
-      if ($null -eq $gpu) { $gpu = [double]$parts[0] }
-      $gpuTemp = [double]$parts[1]
-      $vramUsedMb = [double]$parts[2]
-      $vramTotalMb = [double]$parts[3]
+  $nvsmiExe = Get-Command nvidia-smi.exe -ErrorAction SilentlyContinue
+  if (-not $nvsmiExe) { $nvsmiExe = Get-Command nvidia-smi -ErrorAction SilentlyContinue }
+  if ($nvsmiExe) {
+    $nvsmiOut = [IO.Path]::GetTempFileName()
+    $nvsmiErr = [IO.Path]::GetTempFileName()
+    try {
+      $nvsmiProc = Start-Process -FilePath $nvsmiExe.Source -ArgumentList @('--query-gpu=utilization.gpu,temperature.gpu,memory.used,memory.total','--format=csv,noheader,nounits') -NoNewWindow -PassThru -RedirectStandardOutput $nvsmiOut -RedirectStandardError $nvsmiErr
+      if ($nvsmiProc -and $nvsmiProc.WaitForExit(2500) -and $nvsmiProc.ExitCode -eq 0) {
+        $nvsmi = Get-Content -LiteralPath $nvsmiOut -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($nvsmi) {
+          $parts = $nvsmi.ToString().Split(',') | ForEach-Object { $_.Trim() }
+          if ($parts.Count -ge 1 -and $parts[0] -match '^[0-9.]+$') { $gpu = [double]$parts[0] }
+          if ($parts.Count -ge 4) {
+            $gpuTemp = [double]$parts[1]
+            $vramUsedMb = [double]$parts[2]
+            $vramTotalMb = [double]$parts[3]
+          }
+        }
+      } elseif ($nvsmiProc) {
+        Stop-Process -Id $nvsmiProc.Id -Force -ErrorAction SilentlyContinue
+      }
+    } finally {
+      Remove-Item -LiteralPath $nvsmiOut, $nvsmiErr -Force -ErrorAction SilentlyContinue
     }
   }
 } catch {}
+if ($null -eq $gpu) {
+  try {
+    $engines = @(Get-CimInstance -ClassName Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -OperationTimeoutSec 3 -ErrorAction Stop)
+    if ($engines.Count -gt 0) {
+      $gpu = [math]::Round((($engines | Measure-Object -Property UtilizationPercentage -Maximum).Maximum), 1)
+    }
+  } catch { $gpu = $null }
+}
 $batteryPercent = $null
 $batteryCharging = $null
 $batteryPlugged = $null
 $deviceKind = 'Unknown'
 try {
-  $chassis = @(Get-CimInstance -ClassName Win32_SystemEnclosure | ForEach-Object { @($_.ChassisTypes) } | ForEach-Object { [int]$_ })
+  $chassis = @(Get-CimInstance -ClassName Win32_SystemEnclosure -OperationTimeoutSec 5 | ForEach-Object { @($_.ChassisTypes) } | ForEach-Object { [int]$_ })
   $laptopChassis = @(8, 9, 10, 11, 12, 14, 18, 21, 30, 31, 32)
-  $bats = @(Get-CimInstance -ClassName Win32_Battery)
+  $bats = @(Get-CimInstance -ClassName Win32_Battery -OperationTimeoutSec 5)
   if (($chassis | Where-Object { $laptopChassis -contains $_ }) -or $bats.Count -gt 0) { $deviceKind = 'Laptop' }
   elseif ($chassis.Count -gt 0) { $deviceKind = 'Desktop' }
   $bat = $bats | Select-Object -First 1
@@ -124,36 +149,30 @@ function numberOrNull(value: unknown): number | null {
  * Read-only snapshot run directly in the SSH session (never on the friend's
  * desktop, so it cannot open a window). CPU and I/O are deltas between two
  * Win32_Process samples about one second apart, normalized by logical core
- * count like Task Manager. The one-second gap is spent sampling the GPU Engine
- * counters; if they are missing (or the counter names are localized) it falls
- * back to the WMI GPU class, then to "no GPU data".
+ * count like Task Manager. GPU Engine utilization comes from the WMI GPU
+ * performance class with a short CIM timeout; missing counters become "no GPU data".
  */
 export const PROCESS_QUERY_SCRIPT = `
 $ErrorActionPreference = 'SilentlyContinue'
 $ProgressPreference = 'SilentlyContinue'
+${powershellWatchdog(40_000)}
 try { (Get-Process -Id $PID).PriorityClass = 'BelowNormal' } catch {}
 $cores = [Environment]::ProcessorCount
 if (-not $cores -or $cores -lt 1) { $cores = 1 }
 $props = 'ProcessId','ParentProcessId','Name','ExecutablePath','KernelModeTime','UserModeTime','WorkingSetSize','ReadTransferCount','WriteTransferCount','OtherTransferCount','SessionId'
 $sw = [Diagnostics.Stopwatch]::StartNew()
 $first = @{}
-foreach ($p in @(Get-CimInstance -ClassName Win32_Process -Property $props)) { $first[[int]$p.ProcessId] = $p }
+foreach ($p in @(Get-CimInstance -ClassName Win32_Process -Property $props -OperationTimeoutSec 5)) { $first[[int]$p.ProcessId] = $p }
 $t1 = $sw.Elapsed.TotalMilliseconds / 2
 $gpu = @{}
 $gpuAvailable = $false
 $samples = $null
 try {
-  $samples = (Get-Counter -Counter '\\GPU Engine(*)\\Utilization Percentage' -SampleInterval 1 -MaxSamples 1 -ErrorAction Stop).CounterSamples
-  if ($samples) { $gpuAvailable = $true }
+  $samples = @(Get-CimInstance -ClassName Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -OperationTimeoutSec 3 -ErrorAction Stop | ForEach-Object {
+    [pscustomobject]@{ InstanceName = [string]$_.Name; CookedValue = [double]$_.UtilizationPercentage }
+  })
+  if ($samples.Count -gt 0) { $gpuAvailable = $true }
 } catch { $samples = $null }
-if (-not $gpuAvailable) {
-  try {
-    $samples = @(Get-CimInstance -ClassName Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -ErrorAction Stop | ForEach-Object {
-      [pscustomobject]@{ InstanceName = [string]$_.Name; CookedValue = [double]$_.UtilizationPercentage }
-    })
-    if ($samples.Count -gt 0) { $gpuAvailable = $true }
-  } catch { $samples = $null }
-}
 if ($gpuAvailable) {
   $perEngine = @{}
   foreach ($s in $samples) {
@@ -169,7 +188,7 @@ if ($gpuAvailable) {
 }
 while ($sw.ElapsedMilliseconds -lt 1000) { Start-Sleep -Milliseconds 100 }
 $secondStart = $sw.Elapsed.TotalMilliseconds
-$second = @(Get-CimInstance -ClassName Win32_Process -Property $props)
+$second = @(Get-CimInstance -ClassName Win32_Process -Property $props -OperationTimeoutSec 5)
 $t2 = ($secondStart + $sw.Elapsed.TotalMilliseconds) / 2
 $elapsedMs = [math]::Max(1.0, $t2 - $t1)
 $rows = foreach ($p in $second) {

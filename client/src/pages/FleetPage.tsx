@@ -470,11 +470,18 @@ export function FleetPage() {
                 const capture = compareCache[slot];
                 return (
                   <div key={slot}>
-                    <div className="mb-2 text-sm font-medium">{slot === "previous" ? "Previous capture" : "Latest capture"}</div>
+                    <div className="mb-2 text-sm font-medium">
+                      {slot === "previous" ? "Previous capture" : "Latest capture"}
+                      {capture?.capturedAt ? (
+                        <time className="ml-2 font-normal text-[var(--muted)]" dateTime={capture.capturedAt}>
+                          {new Date(capture.capturedAt).toLocaleString()}
+                        </time>
+                      ) : null}
+                    </div>
                     {!capture ? <div className="text-sm text-[var(--muted)]">No {slot} capture cached yet.</div> : null}
                     <div className="grid gap-2">
                       {capture?.files.map((file) => (
-                        <img key={file} src={screenshotCacheUrl(compareHost.id, slot, file)} alt={`${slot} ${file}`} className="w-full rounded border border-[var(--line)]" />
+                        <img key={file} src={screenshotCacheUrl(compareHost.id, slot, file, capture.capturedAt)} alt={`${slot} ${file}`} className="w-full rounded border border-[var(--line)]" />
                       ))}
                     </div>
                   </div>

@@ -44,10 +44,22 @@ export function registerProcessRoutes(app: Express, ctx: AppContext): void {
   app.get("/api/hosts/:id/processes", async (req, res, next) => {
     try {
       const host = await requireHost(ctx, String(req.params.id));
-      const result = await ctx.ssh.withSsh(host, async (conn, route) => {
-        const output = await execCommand(conn, powershellCommand(PROCESS_QUERY_SCRIPT), { timeoutMs: QUERY_TIMEOUT_MS });
-        return { snapshot: parseProcessOutput(output.stdout), route };
-      });
+      const key = `processes:${host.id}`;
+      const existing = ctx.inflight.get(key) as Promise<{ snapshot: ReturnType<typeof parseProcessOutput>; route: string }> | undefined;
+      const result = existing
+        ? await existing
+        : await (() => {
+            const pending = ctx.ssh
+              .withSsh(host, async (conn, route) => {
+                const output = await execCommand(conn, powershellCommand(PROCESS_QUERY_SCRIPT), { timeoutMs: QUERY_TIMEOUT_MS });
+                return { snapshot: parseProcessOutput(output.stdout), route };
+              })
+              .finally(() => {
+                if (ctx.inflight.get(key) === pending) ctx.inflight.delete(key);
+              });
+            ctx.inflight.set(key, pending);
+            return pending;
+          })();
       res.json({ ...result.snapshot, route: result.route, routeLabel: pathLabel(ctx.dashboard.getSocks5().enabled) });
     } catch (err) {
       if (err instanceof ProcessParseError) {

@@ -61,11 +61,15 @@ export class ScreenshotCache {
     return this.read(hostId);
   }
 
+  slotDir(hostId: string, slot: "latest" | "previous"): string {
+    return path.join(this.hostDir(hostId), slot);
+  }
+
   resolveFile(hostId: string, slot: "latest" | "previous", filename: string): string {
-    if (filename.includes("..") || filename.includes("/") || filename.includes("\\")) {
+    if (!/^mon-\d+\.(png|jpg|jpeg)$/i.test(filename) || filename.includes("..") || filename.includes("/") || filename.includes("\\")) {
       throw Object.assign(new Error("Invalid cache filename"), { status: 400 });
     }
-    return path.join(this.hostDir(hostId), slot, filename);
+    return path.join(this.slotDir(hostId, slot), filename);
   }
 
   private async readSlot(hostId: string, slot: "latest" | "previous"): Promise<CachedCapture | null> {
@@ -90,7 +94,19 @@ export class ScreenshotCache {
       const ordered = metadata
         ? metadata.monitors.map((monitor) => monitor.file).filter((file) => files.includes(file))
         : files.sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
-      return { capturedAt: capturedAt || new Date().toISOString(), files: ordered, metadata };
+      if (!capturedAt) {
+        let newest = 0;
+        for (const file of files) {
+          try {
+            const stat = await fs.stat(path.join(dir, file));
+            if (stat.mtimeMs > newest) newest = stat.mtimeMs;
+          } catch {
+            // Skip unreadable cache files.
+          }
+        }
+        capturedAt = newest > 0 ? new Date(newest).toISOString() : new Date().toISOString();
+      }
+      return { capturedAt, files: ordered, metadata };
     } catch {
       return null;
     }

@@ -593,8 +593,10 @@ export function createApp(ctx: AppContext): express.Express {
     try {
       const host = await requireHost(ctx, req.params.id);
       const slot = req.params.slot === "previous" ? "previous" : "latest";
-      const abs = ctx.screenshots.resolveFile(host.id, slot, String(req.params.file));
-      res.sendFile(abs);
+      const file = String(req.params.file);
+      ctx.screenshots.resolveFile(host.id, slot, file);
+      res.setHeader("Cache-Control", "no-cache");
+      res.sendFile(file, { root: ctx.screenshots.slotDir(host.id, slot), dotfiles: "allow" });
     } catch (err) {
       next(err);
     }

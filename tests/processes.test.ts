@@ -113,8 +113,10 @@ describe("process snapshot parser", () => {
   it("query script normalizes CPU by logical cores and samples GPU engines silently", () => {
     expect(PROCESS_QUERY_SCRIPT).toContain("[Environment]::ProcessorCount");
     expect(PROCESS_QUERY_SCRIPT).toContain("($elapsedMs * $cores)");
-    expect(PROCESS_QUERY_SCRIPT).toContain("\\GPU Engine(*)\\Utilization Percentage");
+    expect(PROCESS_QUERY_SCRIPT).not.toContain("Get-Counter");
     expect(PROCESS_QUERY_SCRIPT).toContain("Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine");
+    expect(PROCESS_QUERY_SCRIPT).toContain("-OperationTimeoutSec 3");
+    expect(PROCESS_QUERY_SCRIPT).toContain("[Environment]::Exit(124)");
     expect(PROCESS_QUERY_SCRIPT).not.toMatch(/ScheduledTask|Start-Process|Stop-Process/);
   });
 });
