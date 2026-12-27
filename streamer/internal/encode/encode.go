@@ -94,6 +94,7 @@ func (e *fallbackEncoder) Encode(width, height int, bgra []byte, quality int) (E
 			diag.Errorf("falling back from hardware H.264 to software H.264: %s", e.reason)
 			e.usingSoftware = true
 			e.fails = 0
+			e.softwareH264.RequestKeyframe()
 			return e.softwareH264.Encode(width, height, bgra, quality)
 		}
 		if !ConsecutiveJPEGFallback(e.fails, jpegFallbackAfter) {

@@ -37,6 +37,8 @@ type mfEncoder struct {
 	bitrate           int
 	frames            int
 	forceKey          bool
+	sps               []byte
+	pps               []byte
 	sampleTime        int64
 	started           int64
 	async             bool
@@ -165,7 +167,10 @@ func (e *mfEncoder) Encode(width, height int, bgra []byte, quality int) (Encoded
 			if switchErr := e.switchToSoftware(width, height, bitrate); switchErr != nil {
 				return Encoded{}, err
 			}
-			annex, err = e.encodeNV12(nv12, key)
+			e.forceKey = true
+			key = true
+			_ = codecSetBool(e.transform, guidAVEncVideoForceKeyFrame, true)
+			annex, err = e.encodeNV12(nv12, true)
 		}
 	} else if err == nil {
 		e.needInputTimeouts = 0
@@ -179,11 +184,20 @@ func (e *mfEncoder) Encode(width, height int, bgra []byte, quality int) (Encoded
 	if err != nil || len(annex) == 0 {
 		return Encoded{}, fmt.Errorf("h264 encode failed: %v", err)
 	}
+	if sps, pps := AnnexBParameterSets(annex); len(sps) > 0 && len(pps) > 0 {
+		e.sps, e.pps = sps, pps
+	}
+	if key || AnnexBIsKeyframe(annex) {
+		annex = PrependAnnexBParameterSets(annex, e.sps, e.pps)
+		if !AnnexBHasIDRWithParameterSets(annex) {
+			e.forceKey = true
+		}
+	}
 	e.frames++
 	ts := uint64(e.frames) * 33
 	return Encoded{
 		Codec:  "h264",
-		Bytes:  FrameH264(key || AnnexBIsKeyframe(annex), ts, annex),
+		Bytes:  FrameH264(AnnexBHasIDRWithParameterSets(annex) || (key && AnnexBIsKeyframe(annex)), ts, annex),
 		Width:  width,
 		Height: height,
 		JPEG:   false,
@@ -281,6 +295,8 @@ func (e *mfEncoder) configure(width, height, bitrate int) error {
 	}
 	e.width, e.height, e.bitrate, e.frames, e.sampleTime = width, height, bitrate, 0, 0
 	e.needInputTimeouts = 0
+	e.forceKey = true
+	e.sps, e.pps = nil, nil
 	return nil
 }
 

@@ -4,11 +4,14 @@ import { VIEWER_CANVAS_CLASS, classifyWebrtcJson, holdMixerControls, mixerContro
 import { advancePlayTime, masterGain, parsePcm16Frame, schedulePlayTime, streamStalled } from "../client/src/webrtcAudio.js";
 import { ChunkAssembler, MediaKind, chunkMessage } from "../client/src/webrtcTransport.js";
 import {
+  annexBHasIdrSpsPps,
   annexBToAvcc,
   avcDecoderDescription,
   canUseWebCodecs,
   codecFromSps,
+  h264DecodePlan,
   mediaDecodeTarget,
+  nextH264DecodeFailure,
   parseH264Frame,
   videoPath,
 } from "../client/src/webrtcVideo.js";
@@ -86,6 +89,28 @@ describe("live H.264, 48 kHz audio, outputs, and canvas alignment", () => {
     expect(videoPath({ webCodecs: false, receivedH264: true, decoderFailed: false })).toBe("jpeg");
     expect(videoPath({ webCodecs: true, receivedH264: true, decoderFailed: false })).toBe("h264");
     expect(videoPath({ webCodecs: true, receivedH264: true, decoderFailed: true })).toBe("jpeg");
+  });
+
+  it("does not fall back to JPEG when a non-keyframe arrives before the first IDR", async () => {
+    const delta = new Uint8Array([0, 0, 0, 1, 0x41, 0x9a, 0x00]);
+    const idr = new Uint8Array([0, 0, 0, 1, 0x67, 0x42, 0xe0, 0x1f, 0, 0, 0, 1, 0x68, 0xce, 0, 0, 0, 1, 0x65, 0x88]);
+    expect(annexBHasIdrSpsPps(delta)).toBe(false);
+    expect(h264DecodePlan({ decoderReady: false, waitingForKeyframe: true, annexB: delta })).toEqual({
+      action: "wait-keyframe",
+      fallbackJpeg: false,
+    });
+    expect(annexBHasIdrSpsPps(idr)).toBe(true);
+    expect(h264DecodePlan({ decoderReady: false, waitingForKeyframe: true, annexB: idr }).action).toBe("decode");
+    expect(nextH264DecodeFailure(0, "DataError: A key frame is required after configure() or flush()").fallback).toBe(false);
+    expect(nextH264DecodeFailure(1, "decode failed").fallback).toBe(false);
+    expect(nextH264DecodeFailure(2, "decode failed").fallback).toBe(true);
+
+    const source = await readFile(path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "client/src/webrtcSession.ts"), "utf8");
+    expect(source).toContain("h264DecodePlan");
+    expect(source).toContain('action === "wait-keyframe"');
+    expect(source).toContain("nextH264DecodeFailure");
+    expect(source).toContain('type: "fallback-jpeg", reason: next.reason');
+    expect(source).not.toContain("decoderFailed = true;\n        decoderReady = false;\n        sendControl({ type: \"fallback-jpeg\" })");
   });
 
   it("lists and switches the mixer output device", () => {

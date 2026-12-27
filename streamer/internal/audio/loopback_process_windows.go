@@ -4,6 +4,7 @@ package audio
 
 import (
 	"fmt"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
@@ -146,14 +147,26 @@ func startProcessClient(client *wca.IAudioClient) (*loopClient, error) {
 	return out, nil
 }
 
+var (
+	completionOnce  sync.Once
+	completionTable completionVtbl
+)
+
+func completionVtable() *completionVtbl {
+	completionOnce.Do(func() {
+		completionTable = completionVtbl{
+			QueryInterface:    syscall.NewCallback(completionQueryInterface),
+			AddRef:            syscall.NewCallback(completionAddRef),
+			Release:           syscall.NewCallback(completionRelease),
+			ActivateCompleted: syscall.NewCallback(completionActivateCompleted),
+		}
+	})
+	return &completionTable
+}
+
 func newCompletionHandler() *completionHandler {
 	h := &completionHandler{refs: 1, done: make(chan activateOutcome, 1)}
-	h.vtbl = &completionVtbl{
-		QueryInterface:    syscall.NewCallback(completionQueryInterface),
-		AddRef:            syscall.NewCallback(completionAddRef),
-		Release:           syscall.NewCallback(completionRelease),
-		ActivateCompleted: syscall.NewCallback(completionActivateCompleted),
-	}
+	h.vtbl = completionVtable()
 	return h
 }
 

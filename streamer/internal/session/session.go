@@ -190,6 +190,14 @@ func (s *Server) handleMessage(writer *packetWriter, msg protocol.Message) {
 	case "keyframe":
 		s.enc.RequestKeyframe()
 	case "fallback-jpeg":
+		reason := msg.Reason
+		if reason == "" {
+			reason = msg.Error
+		}
+		if reason == "" {
+			reason = "unspecified"
+		}
+		diag.Printf("client fallback-jpeg reason=%s", reason)
 		s.mu.Lock()
 		s.forceJPEG = true
 		s.mu.Unlock()

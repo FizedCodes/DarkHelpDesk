@@ -77,22 +77,93 @@ func FrameH264(keyframe bool, timestampMs uint64, annexB []byte) []byte {
 	return out
 }
 
-func AnnexBIsKeyframe(data []byte) bool {
-	for i := 0; i+4 < len(data); i++ {
-		start := 0
+func annexBNALUnits(data []byte) [][]byte {
+	var starts []int
+	for i := 0; i+3 < len(data); i++ {
 		if data[i] == 0 && data[i+1] == 0 && data[i+2] == 1 {
-			start = i + 3
+			starts = append(starts, i+3)
+			i += 2
 		} else if i+4 < len(data) && data[i] == 0 && data[i+1] == 0 && data[i+2] == 0 && data[i+3] == 1 {
-			start = i + 4
+			starts = append(starts, i+4)
+			i += 3
 		}
-		if start > 0 && start < len(data) {
-			nal := data[start] & 0x1f
-			if nal == 5 || nal == 7 {
-				return true
+	}
+	nals := make([][]byte, 0, len(starts))
+	for i, start := range starts {
+		end := len(data)
+		if i+1 < len(starts) {
+			next := starts[i+1]
+			end = next - 3
+			if next >= 4 && data[next-4] == 0 && data[next-3] == 0 && data[next-2] == 0 {
+				end = next - 4
 			}
+		}
+		if end > start {
+			nals = append(nals, data[start:end])
+		}
+	}
+	return nals
+}
+
+func AnnexBIsKeyframe(data []byte) bool {
+	for _, nal := range annexBNALUnits(data) {
+		if len(nal) == 0 {
+			continue
+		}
+		nalType := nal[0] & 0x1f
+		if nalType == 5 || nalType == 7 {
+			return true
 		}
 	}
 	return false
+}
+
+func AnnexBParameterSets(data []byte) (sps, pps []byte) {
+	for _, nal := range annexBNALUnits(data) {
+		if len(nal) == 0 {
+			continue
+		}
+		switch nal[0] & 0x1f {
+		case 7:
+			sps = append([]byte(nil), nal...)
+		case 8:
+			pps = append([]byte(nil), nal...)
+		}
+	}
+	return sps, pps
+}
+
+func AnnexBHasIDRWithParameterSets(data []byte) bool {
+	hasSPS, hasPPS, hasIDR := false, false, false
+	for _, nal := range annexBNALUnits(data) {
+		if len(nal) == 0 {
+			continue
+		}
+		switch nal[0] & 0x1f {
+		case 7:
+			hasSPS = true
+		case 8:
+			hasPPS = true
+		case 5:
+			hasIDR = true
+		}
+	}
+	return hasSPS && hasPPS && hasIDR
+}
+
+func annexBStartCode() []byte { return []byte{0, 0, 0, 1} }
+
+func PrependAnnexBParameterSets(annex, sps, pps []byte) []byte {
+	if AnnexBHasIDRWithParameterSets(annex) || len(sps) == 0 || len(pps) == 0 {
+		return annex
+	}
+	out := make([]byte, 0, 8+len(sps)+len(pps)+len(annex))
+	out = append(out, annexBStartCode()...)
+	out = append(out, sps...)
+	out = append(out, annexBStartCode()...)
+	out = append(out, pps...)
+	out = append(out, annex...)
+	return out
 }
 
 func BitrateForQuality(slider int, lowData bool) int {

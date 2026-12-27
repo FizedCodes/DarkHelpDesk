@@ -4,7 +4,9 @@ package capture
 
 import (
 	"fmt"
+	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"darkhelpdesk/streamer/internal/protocol"
@@ -48,51 +50,77 @@ type monitorInfo struct {
 }
 
 type gdiCapturer struct {
-	monitors []protocol.Monitor
-	hdc      uintptr
-	mem      uintptr
-	bmp      uintptr
-	width    int
-	height   int
+	monitors   []protocol.Monitor
+	monitorsAt time.Time
+	hdc        uintptr
+	mem        uintptr
+	bmp        uintptr
+	width      int
+	height     int
+}
+
+var (
+	monitorEnumCallback OnceCallback
+	monitorEnumMu       sync.Mutex
+	monitorEnumFound    []protocol.Monitor
+)
+
+func enumDisplayMonitorsProc(hmon, hdc, lprc, data uintptr) uintptr {
+	var info monitorInfo
+	info.Size = uint32(unsafe.Sizeof(info))
+	procGetMonitorInfo.Call(hmon, uintptr(unsafe.Pointer(&info)))
+	monitorEnumFound = append(monitorEnumFound, protocol.Monitor{
+		ID:      fmt.Sprintf("monitor-%d", len(monitorEnumFound)+1),
+		Name:    windows.UTF16ToString(info.Device[:]),
+		X:       int(info.Monitor.Left),
+		Y:       int(info.Monitor.Top),
+		Width:   int(info.Monitor.Right - info.Monitor.Left),
+		Height:  int(info.Monitor.Bottom - info.Monitor.Top),
+		Primary: info.Flags&1 == 1,
+	})
+	_ = hdc
+	_ = lprc
+	_ = data
+	return 1
+}
+
+func allocMonitorEnumCallback() uintptr {
+	return syscall.NewCallback(enumDisplayMonitorsProc)
+}
+
+func init() {
+	monitorEnumCallback.Get(allocMonitorEnumCallback)
 }
 
 func openGDI() (*gdiCapturer, error) {
 	c := &gdiCapturer{}
-	c.refreshMonitors()
+	c.refreshMonitors(true)
 	if len(c.monitors) == 0 {
 		return nil, fmt.Errorf("no displays found")
 	}
 	return c, nil
 }
 
-func (c *gdiCapturer) refreshMonitors() {
-	var found []protocol.Monitor
-	cb := syscall.NewCallback(func(hmon, hdc, lprc, data uintptr) uintptr {
-		var info monitorInfo
-		info.Size = uint32(unsafe.Sizeof(info))
-		procGetMonitorInfo.Call(hmon, uintptr(unsafe.Pointer(&info)))
-		found = append(found, protocol.Monitor{
-			ID:      fmt.Sprintf("monitor-%d", len(found)+1),
-			Name:    windows.UTF16ToString(info.Device[:]),
-			X:       int(info.Monitor.Left),
-			Y:       int(info.Monitor.Top),
-			Width:   int(info.Monitor.Right - info.Monitor.Left),
-			Height:  int(info.Monitor.Bottom - info.Monitor.Top),
-			Primary: info.Flags&1 == 1,
-		})
-		return 1
-	})
+func (c *gdiCapturer) refreshMonitors(force bool) {
+	if !monitorsNeedRefresh(len(c.monitors), c.monitorsAt, time.Now(), force) {
+		return
+	}
+	cb := monitorEnumCallback.Get(allocMonitorEnumCallback)
+	monitorEnumMu.Lock()
+	monitorEnumFound = monitorEnumFound[:0]
 	procEnumDisplayMons.Call(0, 0, cb, 0)
-	c.monitors = found
+	c.monitors = append([]protocol.Monitor(nil), monitorEnumFound...)
+	monitorEnumMu.Unlock()
+	c.monitorsAt = time.Now()
 }
 
 func (c *gdiCapturer) Monitors() []protocol.Monitor {
-	c.refreshMonitors()
+	c.refreshMonitors(true)
 	return append([]protocol.Monitor(nil), c.monitors...)
 }
 
 func (c *gdiCapturer) Capture(monitorID string) (Frame, error) {
-	c.refreshMonitors()
+	c.refreshMonitors(false)
 	x, y, w, h := virtualBounds(c.monitors)
 	if monitorID != "" && monitorID != "all" {
 		for _, mon := range c.monitors {
@@ -103,12 +131,30 @@ func (c *gdiCapturer) Capture(monitorID string) (Frame, error) {
 		}
 	}
 	if w <= 0 || h <= 0 {
+		c.refreshMonitors(true)
 		return Frame{}, fmt.Errorf("invalid capture bounds")
 	}
+	if c.width != 0 && c.height != 0 && (c.width != w || c.height != h) {
+		c.refreshMonitors(true)
+		x, y, w, h = virtualBounds(c.monitors)
+		if monitorID != "" && monitorID != "all" {
+			for _, mon := range c.monitors {
+				if mon.ID == monitorID {
+					x, y, w, h = mon.X, mon.Y, mon.Width, mon.Height
+					break
+				}
+			}
+		}
+	}
 	if err := c.ensureSurface(w, h); err != nil {
+		c.refreshMonitors(true)
 		return Frame{}, err
 	}
-	procBitBlt.Call(c.mem, 0, 0, uintptr(w), uintptr(h), c.hdc, uintptr(x), uintptr(y), srccopy)
+	blit, _, _ := procBitBlt.Call(c.mem, 0, 0, uintptr(w), uintptr(h), c.hdc, uintptr(x), uintptr(y), srccopy)
+	if blit == 0 {
+		c.refreshMonitors(true)
+		return Frame{}, fmt.Errorf("BitBlt failed")
+	}
 
 	bgra := make([]byte, w*h*4)
 	type bitmapInfoHeader struct {

@@ -20,11 +20,14 @@ import {
   type PcmPlayer,
 } from "./webrtcAudio";
 import {
+  annexBHasIdrSpsPps,
   annexBToAvcc,
   avcDecoderDescription,
   canUseWebCodecs,
   codecFromSps,
+  h264DecodePlan,
   mediaDecodeTarget,
+  nextH264DecodeFailure,
   parseH264Frame,
 } from "./webrtcVideo";
 
@@ -75,6 +78,8 @@ export async function attachWebrtcViewer(options: {
   let decoderReady = false;
   let decoderFailed = !canUseWebCodecs();
   let configuredCodec = "";
+  let waitingForKeyframe = true;
+  let decodeFailures = 0;
   const startedAt = Date.now();
   let lastBeat = Date.now();
   let lastVideo = 0;
@@ -202,6 +207,29 @@ export async function attachWebrtcViewer(options: {
     noteVideo();
   };
 
+  const resetDecoder = () => {
+    decoderReady = false;
+    configuredCodec = "";
+    waitingForKeyframe = true;
+    try {
+      decoder?.close();
+    } catch {
+      // ignore
+    }
+    decoder = null;
+  };
+
+  const failDecode = (reason: string) => {
+    const next = nextH264DecodeFailure(decodeFailures, reason);
+    decodeFailures = next.consecutive;
+    resetDecoder();
+    sendControl({ type: "keyframe" });
+    if (next.fallback) {
+      decoderFailed = true;
+      sendControl({ type: "fallback-jpeg", reason: next.reason });
+    }
+  };
+
   const ensureDecoder = (annexB: Uint8Array) => {
     if (decoderFailed || !canUseWebCodecs()) return null;
     const description = avcDecoderDescription(annexB);
@@ -214,10 +242,8 @@ export async function attachWebrtcViewer(options: {
     }
     decoder = new VideoDecoder({
       output: drawVideoFrame,
-      error: () => {
-        decoderFailed = true;
-        decoderReady = false;
-        sendControl({ type: "fallback-jpeg" });
+      error: (err) => {
+        failDecode(err?.message || String(err) || "VideoDecoder error");
       },
     });
     const config: VideoDecoderConfig = {
@@ -239,18 +265,25 @@ export async function attachWebrtcViewer(options: {
       sendControl({ type: "keyframe" });
       return;
     }
-    const active = frame.keyframe || !decoderReady ? ensureDecoder(frame.annexB) : decoder;
+    const plan = h264DecodePlan({ decoderReady, waitingForKeyframe, annexB: frame.annexB });
+    if (plan.action === "wait-keyframe") {
+      sendControl({ type: "keyframe" });
+      return;
+    }
+    waitingForKeyframe = false;
+    const active = !decoderReady || annexBHasIdrSpsPps(frame.annexB) ? ensureDecoder(frame.annexB) : decoder;
     if (!active || !decoderReady) return;
     const data = annexBToAvcc(frame.annexB);
-    if (data.byteLength === 0 && !frame.keyframe) return;
+    if (data.byteLength === 0 && !annexBHasIdrSpsPps(frame.annexB)) return;
     try {
       active.decode(
         new EncodedVideoChunk({
-          type: frame.keyframe ? "key" : "delta",
+          type: annexBHasIdrSpsPps(frame.annexB) || frame.keyframe ? "key" : "delta",
           timestamp: frame.timestampMs * 1000,
           data: data.byteLength > 0 ? data : frame.annexB,
         }),
       );
+      decodeFailures = 0;
       codec = "H.264";
       frames += 1;
       bytes += payload.byteLength;
@@ -262,9 +295,8 @@ export async function attachWebrtcViewer(options: {
         bytes = 0;
         statsAt = now;
       }
-    } catch {
-      decoderFailed = true;
-      sendControl({ type: "fallback-jpeg" });
+    } catch (err) {
+      failDecode(err instanceof Error ? err.message : String(err));
     }
   };
 
@@ -373,7 +405,7 @@ export async function attachWebrtcViewer(options: {
     if (msg.type === "hello") {
       sendControl({ type: "config", monitor: options.monitor ?? "all", quality: options.quality ?? 6, fps: 30 });
       sendControl({ type: "keyframe" });
-      if (!canUseWebCodecs()) sendControl({ type: "fallback-jpeg" });
+      if (!canUseWebCodecs()) sendControl({ type: "fallback-jpeg", reason: "WebCodecs VideoDecoder unavailable" });
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
       sendSignal({ type: "offer", sdp: offer.sdp });
@@ -448,7 +480,11 @@ export async function attachWebrtcViewer(options: {
   canvas.addEventListener("mouseup", onUp);
 
   return {
-    send: (payload: unknown) => sendControl(payload),
+    send: (payload: unknown) => {
+      const msg = payload as { type?: string };
+      if (msg?.type === "config") resetDecoder();
+      sendControl(payload);
+    },
     setMaster: (_volume: number, _muted: boolean) => {
       ensureAudio();
       if (gain) gain.gain.setTargetAtTime(1, audioCtx?.currentTime ?? 0, 0.015);

@@ -101,6 +101,37 @@ export function avcDecoderDescription(annexB: Uint8Array): Uint8Array | null {
   return out;
 }
 
+export const H264_DECODE_FAIL_LIMIT = 3;
+
+export function annexBNalTypes(annexB: Uint8Array): number[] {
+  return splitAnnexB(annexB).map((nal) => nal[0]! & 0x1f);
+}
+
+export function annexBHasIdrSpsPps(annexB: Uint8Array): boolean {
+  const types = new Set(annexBNalTypes(annexB));
+  return types.has(7) && types.has(8) && types.has(5);
+}
+
+export function h264DecodePlan(options: {
+  decoderReady: boolean;
+  waitingForKeyframe: boolean;
+  annexB: Uint8Array;
+}): { action: "wait-keyframe" | "decode"; fallbackJpeg: false } {
+  if ((!options.decoderReady || options.waitingForKeyframe) && !annexBHasIdrSpsPps(options.annexB)) {
+    return { action: "wait-keyframe", fallbackJpeg: false };
+  }
+  return { action: "decode", fallbackJpeg: false };
+}
+
+export function nextH264DecodeFailure(consecutive: number, reason: string): { consecutive: number; fallback: boolean; reason: string } {
+  const next = consecutive + 1;
+  return {
+    consecutive: next,
+    fallback: next >= H264_DECODE_FAIL_LIMIT,
+    reason: reason || "VideoDecoder error",
+  };
+}
+
 export function canUseWebCodecs(videoDecoder: unknown = typeof VideoDecoder === "undefined" ? undefined : VideoDecoder): boolean {
   return typeof videoDecoder === "function";
 }
