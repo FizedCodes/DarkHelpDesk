@@ -332,8 +332,10 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 		go func() {
 			defer diag.Recover("encode")
 			defer encodeWG.Done()
+			var scaleBuf []byte
 			for item := range latestCap {
-				width, height, bgra := encode.ScaleForViewport(item.frame.Width, item.frame.Height, item.frame.BGRA, item.monitor)
+				width, height, bgra, nextBuf := encode.ScaleForViewportInto(scaleBuf, item.frame.Width, item.frame.Height, item.frame.BGRA, item.monitor)
+				scaleBuf = nextBuf
 				quality := item.quality
 				if item.lowData && quality > 3 {
 					quality = 3

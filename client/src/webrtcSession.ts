@@ -21,17 +21,21 @@ import {
 } from "./webrtcAudio";
 import {
   annexBHasIdrSpsPps,
-  annexBToAvcc,
   avcDecoderDescription,
   avcDescriptionKey,
   canUseWebCodecs,
   codecFromSps,
+  h264ChunkData,
   h264DecodeFailureCount,
   h264DecodePlan,
   mediaDecodeTarget,
   nextH264DecodeFailure,
   parseH264Frame,
+  selectH264DecoderConfig,
   shouldReuseH264Decoder,
+  type H264DecoderMode,
+  type H264Frame,
+  type SelectedH264DecoderConfig,
 } from "./webrtcVideo";
 
 export interface WebrtcViewerHandle {
@@ -82,8 +86,13 @@ export async function attachWebrtcViewer(options: {
   let decoderFailed = !canUseWebCodecs();
   let configuredCodec = "";
   let configuredDescriptionKey = "";
+  let decoderMode: H264DecoderMode = "annexb";
   let waitingForKeyframe = true;
   let decodeFailures = 0;
+  let configuring = false;
+  let configureGeneration = 0;
+  let pendingFrame: H264Frame | null = null;
+  const configCache = new Map<string, SelectedH264DecoderConfig | null>();
   const startedAt = Date.now();
   let lastBeat = Date.now();
   let lastVideo = 0;
@@ -217,12 +226,41 @@ export async function attachWebrtcViewer(options: {
     configuredCodec = "";
     configuredDescriptionKey = "";
     waitingForKeyframe = true;
+    configuring = false;
+    configureGeneration += 1;
+    pendingFrame = null;
     try {
       decoder?.close();
     } catch {
       // ignore
     }
     decoder = null;
+  };
+
+  const fallbackUnsupported = (nextCodec: string) => {
+    decoderFailed = true;
+    sendControl({
+      type: "fallback-jpeg",
+      reason: `Unsupported configuration for ${nextCodec}. Check isConfigSupported() and separately verify the description (if required) prior to calling configure().`,
+    });
+  };
+
+  const configureSelectedDecoder = (selected: SelectedH264DecoderConfig) => {
+    try {
+      decoder?.close();
+    } catch {
+      // ignore
+    }
+    decoder = new VideoDecoder({
+      output: drawVideoFrame,
+      error: (err) => {
+        failDecode(err?.message || String(err) || "VideoDecoder error");
+      },
+    });
+    decoder.configure(selected.config);
+    configuredDescriptionKey = selected.descriptionKey;
+    decoderMode = selected.mode;
+    decoderReady = true;
   };
 
   const failDecode = (reason: string) => {
@@ -253,59 +291,60 @@ export async function attachWebrtcViewer(options: {
     ) {
       return decoder;
     }
-    try {
-      decoder?.close();
-    } catch {
-      // ignore
+    if (configuring) return null;
+    const cacheKey = `${nextCodec}|${nextDescriptionKey}`;
+    if (configCache.has(cacheKey)) {
+      const cached = configCache.get(cacheKey) ?? null;
+      if (!cached) {
+        fallbackUnsupported(nextCodec);
+        return null;
+      }
+      configureSelectedDecoder(cached);
+      configuredCodec = nextCodec;
+      return decoder;
     }
-    decoder = new VideoDecoder({
-      output: drawVideoFrame,
-      error: (err) => {
-        failDecode(err?.message || String(err) || "VideoDecoder error");
-      },
+    configuring = true;
+    decoderReady = false;
+    const generation = configureGeneration;
+    void selectH264DecoderConfig(annexB).then((selected) => {
+      if (closed || generation !== configureGeneration) return;
+      configuring = false;
+      configCache.set(cacheKey, selected);
+      if (!selected) {
+        fallbackUnsupported(nextCodec);
+        return;
+      }
+      configureSelectedDecoder(selected);
+      configuredCodec = nextCodec;
+      waitingForKeyframe = true;
+      sendControl({ type: "keyframe" });
+      const pending = pendingFrame;
+      pendingFrame = null;
+      if (pending && annexBHasIdrSpsPps(pending.annexB)) {
+        waitingForKeyframe = false;
+        decodeH264Frame(pending, pending.annexB.byteLength + 9);
+      }
     });
-    const config: VideoDecoderConfig = {
-      codec: nextCodec,
-      hardwareAcceleration: "prefer-hardware",
-      optimizeForLatency: true,
-    };
-    if (description) config.description = description;
-    decoder.configure(config);
-    configuredCodec = nextCodec;
-    configuredDescriptionKey = nextDescriptionKey;
-    decoderReady = true;
-    return decoder;
+    return null;
   };
 
-  const drawH264 = (payload: Uint8Array) => {
-    const frame = parseH264Frame(payload);
-    if (!frame) return;
-    if (decoderFailed) {
-      sendControl({ type: "keyframe" });
-      return;
-    }
-    const plan = h264DecodePlan({ decoderReady, waitingForKeyframe, annexB: frame.annexB });
-    if (plan.action === "wait-keyframe") {
-      sendControl({ type: "keyframe" });
-      return;
-    }
-    waitingForKeyframe = false;
-    const active = !decoderReady || annexBHasIdrSpsPps(frame.annexB) ? ensureDecoder(frame.annexB) : decoder;
+  const decodeH264Frame = (frame: H264Frame, payloadBytes: number) => {
+    const active = decoder;
     if (!active || !decoderReady) return;
-    const data = annexBToAvcc(frame.annexB);
+    const data = h264ChunkData(decoderMode, frame.annexB);
     if (data.byteLength === 0 && !annexBHasIdrSpsPps(frame.annexB)) return;
     try {
       active.decode(
         new EncodedVideoChunk({
           type: annexBHasIdrSpsPps(frame.annexB) || frame.keyframe ? "key" : "delta",
           timestamp: frame.timestampMs * 1000,
-          data: data.byteLength > 0 ? data : frame.annexB,
+          data,
         }),
       );
       decodeFailures = h264DecodeFailureCount(decodeFailures, "queued");
       codec = "H.264";
       frames += 1;
-      bytes += payload.byteLength;
+      bytes += payloadBytes;
       const now = Date.now();
       if (now - statsAt >= 1000) {
         const elapsed = (now - statsAt) / 1000;
@@ -317,6 +356,36 @@ export async function attachWebrtcViewer(options: {
     } catch (err) {
       failDecode(err instanceof Error ? err.message : String(err));
     }
+  };
+
+  const drawH264 = (payload: Uint8Array) => {
+    const frame = parseH264Frame(payload);
+    if (!frame) return;
+    if (decoderFailed) {
+      sendControl({ type: "keyframe" });
+      return;
+    }
+    if (configuring) {
+      if (annexBHasIdrSpsPps(frame.annexB)) pendingFrame = frame;
+      else {
+        waitingForKeyframe = true;
+        sendControl({ type: "keyframe" });
+      }
+      return;
+    }
+    const plan = h264DecodePlan({ decoderReady, waitingForKeyframe, annexB: frame.annexB });
+    if (plan.action === "wait-keyframe") {
+      sendControl({ type: "keyframe" });
+      return;
+    }
+    waitingForKeyframe = false;
+    if (!decoderReady || annexBHasIdrSpsPps(frame.annexB)) {
+      pendingFrame = frame;
+      const active = ensureDecoder(frame.annexB);
+      if (!active || !decoderReady) return;
+      pendingFrame = null;
+    }
+    decodeH264Frame(frame, payload.byteLength);
   };
 
   const handleMedia = (raw: ArrayBuffer | Uint8Array) => {

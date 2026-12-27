@@ -46,6 +46,8 @@ type mfEncoder struct {
 	needInputTimeouts int
 	hardware          bool
 	hwFailed          bool
+	nv12Buf           []byte
+	loggedSPS         bool
 }
 
 type mftOutputStreamInfo struct {
@@ -159,7 +161,8 @@ func (e *mfEncoder) Encode(width, height int, bgra []byte, quality int) (Encoded
 			return Encoded{}, err
 		}
 	}
-	nv12 := BGRAToNV12(width, height, bgra)
+	e.nv12Buf = BGRAToNV12Into(e.nv12Buf, width, height, bgra)
+	nv12 := e.nv12Buf
 	if len(nv12) == 0 {
 		return Encoded{}, fmt.Errorf("nv12 conversion failed")
 	}
@@ -194,6 +197,12 @@ func (e *mfEncoder) Encode(width, height int, bgra []byte, quality int) (Encoded
 	}
 	if sps, pps := AnnexBParameterSets(annex); len(sps) > 0 && len(pps) > 0 {
 		e.sps, e.pps = sps, pps
+		if !e.loggedSPS {
+			if codec := CodecFromSPS(sps); codec != "" {
+				diag.Printf("H.264 SPS codec %s", codec)
+				e.loggedSPS = true
+			}
+		}
 	}
 	if key || AnnexBIsKeyframe(annex) {
 		annex = PrependAnnexBParameterSets(annex, e.sps, e.pps)
@@ -263,7 +272,8 @@ func (e *mfEncoder) configure(width, height, bitrate int) error {
 	setGUID(outType, guidMFMTSubtype, guidMFVideoFormatH264)
 	setUINT32(outType, guidMFMTAvgBitrate, uint32(bitrate))
 	setUINT32(outType, guidMFMTInterlaceMode, 2)
-	setUINT32(outType, guidMFMTMpeg2Profile, 77)
+	setUINT32(outType, guidMFMTMpeg2Profile, 77) // eAVEncH264VProfile_Main
+	setUINT32(outType, guidMFMTMpeg2Level, 42)   // Level 4.2, 1920x1080 @ 30fps
 	setSize(outType, guidMFMTFrameSize, uint32(width), uint32(height))
 	setRatio(outType, guidMFMTFrameRate, 30, 1)
 	setRatio(outType, guidMFMTPixelAspect, 1, 1)
@@ -305,6 +315,7 @@ func (e *mfEncoder) configure(width, height, bitrate int) error {
 	e.needInputTimeouts = 0
 	e.forceKey = true
 	e.sps, e.pps = nil, nil
+	e.loggedSPS = false
 	return nil
 }
 
@@ -773,6 +784,7 @@ var (
 	guidMFMTPixelAspect         = guid(0xc6376a1e, 0x8d0a, 0x4027, 0xbe, 0x45, 0x6d, 0x9a, 0x0a, 0xd3, 0x9b, 0xb6)
 	guidMFMTInterlaceMode       = guid(0xe2724bb8, 0xe676, 0x4806, 0xb4, 0xb2, 0xa8, 0xd6, 0xef, 0xb4, 0x4c, 0xcd)
 	guidMFMTMpeg2Profile        = guid(0xad76a80b, 0x2d5c, 0x4e0b, 0xb3, 0x75, 0x64, 0xe5, 0x20, 0x13, 0x70, 0x36)
+	guidMFMTMpeg2Level          = guid(0x96f66574, 0x11c5, 0x4015, 0x86, 0x66, 0xbf, 0xf5, 0x16, 0x43, 0x6d, 0xa7)
 	guidAVEncCommonLowLatency   = guid(0x9d3ecd55, 0x89e8, 0x490a, 0x97, 0x0a, 0x0c, 0x95, 0x48, 0xd5, 0xa5, 0x6e)
 	guidAVEncCommonMeanBitRate  = guid(0xf7222374, 0x2144, 0x4815, 0xb5, 0x50, 0xa3, 0x7f, 0x8e, 0x12, 0xee, 0x52)
 	guidAVEncVideoForceKeyFrame = guid(0x398c1b98, 0x8353, 0x475a, 0x9e, 0xf2, 0x8f, 0x26, 0x5d, 0x26, 0x03, 0x45)

@@ -127,6 +127,8 @@ describe("4-byte Annex-B start codes, decoder reuse, and streamer overwrite", ()
     expect(hw).toContain("e.hwFailed = true");
     expect(hw).toContain("UseSoftwareH264(e.hwFailed)");
     expect(hw).toContain("falling back from hardware H.264 to software H.264");
+    expect(hw).toContain("guidMFMTMpeg2Level, 42");
+    expect(hw).toContain("H.264 SPS codec");
 
     const session = await readFile(path.join(root, "client/src/webrtcSession.ts"), "utf8");
     expect(session).toContain("configuredDescriptionKey");

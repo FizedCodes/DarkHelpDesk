@@ -222,19 +222,57 @@ func QualityFromSlider(slider int, lowData bool) int {
 // ScaleForViewport downscales the combined "all monitors" view to about 1920px wide.
 // Single-monitor views keep native resolution.
 func ScaleForViewport(width, height int, bgra []byte, monitorID string) (int, int, []byte) {
+	dstW, dstH, out, _ := ScaleForViewportInto(nil, width, height, bgra, monitorID)
+	return dstW, dstH, out
+}
+
+// ScaleForViewportInto downscales the combined "all monitors" view into dst when needed.
+func ScaleForViewportInto(dst []byte, width, height int, bgra []byte, monitorID string) (int, int, []byte, []byte) {
 	if monitorID != "" && monitorID != "all" {
-		return width, height, bgra
+		return width, height, bgra, dst
 	}
 	if width <= 1920 || width <= 0 || height <= 0 {
-		return width, height, bgra
+		return width, height, bgra, dst
 	}
 	dstW := 1920
 	dstH := height * dstW / width
 	if dstH < 1 {
 		dstH = 1
 	}
-	dst := make([]byte, dstW*dstH*4)
-	workers := 4
+	out := ScaleBGRAInto(dst, width, height, dstW, dstH, bgra)
+	return dstW, dstH, out, out
+}
+
+func scaleBGRARows(dst []byte, srcW, srcH, dstW, dstH int, bgra []byte, y0, y1 int) {
+	for y := y0; y < y1; y++ {
+		srcY := y * srcH / dstH
+		srcRow := srcY * srcW * 4
+		dstRow := y * dstW * 4
+		for x := 0; x < dstW; x++ {
+			si := srcRow + (x*srcW/dstW)*4
+			di := dstRow + x*4
+			copy(dst[di:di+4], bgra[si:si+4])
+		}
+	}
+}
+
+func scaleBGRASerial(dst []byte, srcW, srcH, dstW, dstH int, bgra []byte) {
+	scaleBGRARows(dst, srcW, srcH, dstW, dstH, bgra, 0, dstH)
+}
+
+// ScaleBGRAInto downscales BGRA pixels into dst using GOMAXPROCS workers.
+func ScaleBGRAInto(dst []byte, srcW, srcH, dstW, dstH int, bgra []byte) []byte {
+	need := dstW * dstH * 4
+	if cap(dst) < need {
+		dst = make([]byte, need)
+	} else {
+		dst = dst[:need]
+	}
+	workers := pixelWorkers(dstH)
+	if workers <= 1 || dstH < 2 {
+		scaleBGRASerial(dst, srcW, srcH, dstW, dstH, bgra)
+		return dst
+	}
 	var wg sync.WaitGroup
 	rows := (dstH + workers - 1) / workers
 	for w := 0; w < workers; w++ {
@@ -249,20 +287,11 @@ func ScaleForViewport(width, height int, bgra []byte, monitorID string) (int, in
 		wg.Add(1)
 		go func(start, end int) {
 			defer wg.Done()
-			for y := start; y < end; y++ {
-				srcY := y * height / dstH
-				srcRow := srcY * width * 4
-				dstRow := y * dstW * 4
-				for x := 0; x < dstW; x++ {
-					si := srcRow + (x*width/dstW)*4
-					di := dstRow + x*4
-					copy(dst[di:di+4], bgra[si:si+4])
-				}
-			}
+			scaleBGRARows(dst, srcW, srcH, dstW, dstH, bgra, start, end)
 		}(y0, y1)
 	}
 	wg.Wait()
-	return dstW, dstH, dst
+	return dst
 }
 
 // ReasonReporter is implemented by encoders that can explain a JPEG fallback.

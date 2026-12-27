@@ -1,52 +1,123 @@
 package encode
 
-import "sync"
+import (
+	"fmt"
+	"runtime"
+	"sync"
+)
+
+func pixelWorkers(limit int) int {
+	workers := runtime.GOMAXPROCS(0)
+	if workers < 1 {
+		workers = 1
+	}
+	if workers > 8 {
+		workers = 8
+	}
+	if limit > 0 && workers > limit {
+		workers = limit
+	}
+	return workers
+}
+
+func evenRowBands(height, workers int) [][2]int {
+	if height <= 0 {
+		return nil
+	}
+	if workers < 1 {
+		workers = 1
+	}
+	pairs := height / 2
+	if pairs < 1 {
+		return [][2]int{{0, height}}
+	}
+	if workers > pairs {
+		workers = pairs
+	}
+	bands := make([][2]int, 0, workers)
+	for w := 0; w < workers; w++ {
+		y0 := (w * pairs / workers) * 2
+		y1 := ((w + 1) * pairs / workers) * 2
+		if w == workers-1 {
+			y1 = height
+		}
+		if y0 < y1 {
+			bands = append(bands, [2]int{y0, y1})
+		}
+	}
+	return bands
+}
+
+func nv12Size(width, height int) int {
+	return width*height + width*height/2
+}
+
+func bgraToNV12Rows(width, height int, bgra, yPlane, uvPlane []byte, y0, y1 int) {
+	for y := y0; y < y1; y++ {
+		for x := 0; x < width; x++ {
+			i := (y*width + x) * 4
+			b := int(bgra[i])
+			g := int(bgra[i+1])
+			r := int(bgra[i+2])
+			yPlane[y*width+x] = byte(clamp8((66*r+129*g+25*b+128)>>8 + 16))
+			if y%2 == 0 && x%2 == 0 {
+				u := clamp8(((-38*r - 74*g + 112*b + 128) >> 8) + 128)
+				v := clamp8(((112*r - 94*g - 18*b + 128) >> 8) + 128)
+				uv := (y/2)*width + x
+				uvPlane[uv] = byte(u)
+				uvPlane[uv+1] = byte(v)
+			}
+		}
+	}
+}
+
+func bgraToNV12Serial(width, height int, bgra, dst []byte) {
+	bgraToNV12Rows(width, height, bgra, dst[:width*height], dst[width*height:], 0, height)
+}
 
 // BGRAToNV12 converts BGRA pixels to NV12 using a parallel row loop.
 func BGRAToNV12(width, height int, bgra []byte) []byte {
+	return BGRAToNV12Into(nil, width, height, bgra)
+}
+
+// BGRAToNV12Into converts BGRA pixels into dst, growing dst only when needed.
+func BGRAToNV12Into(dst []byte, width, height int, bgra []byte) []byte {
 	if width <= 0 || height <= 0 || len(bgra) < width*height*4 {
 		return nil
 	}
 	width &^= 1
 	height &^= 1
-	out := make([]byte, width*height+width*height/2)
-	yPlane := out[:width*height]
-	uvPlane := out[width*height:]
-	workers := 4
+	need := nv12Size(width, height)
+	if cap(dst) < need {
+		dst = make([]byte, need)
+	} else {
+		dst = dst[:need]
+	}
+	yPlane := dst[:width*height]
+	uvPlane := dst[width*height:]
+	bands := evenRowBands(height, pixelWorkers(height/2))
+	if len(bands) <= 1 {
+		bgraToNV12Serial(width, height, bgra, dst)
+		return dst
+	}
 	var wg sync.WaitGroup
-	rows := (height + workers - 1) / workers
-	for w := 0; w < workers; w++ {
-		start := w * rows
-		end := start + rows
-		if end > height {
-			end = height
-		}
-		if start >= end {
-			continue
-		}
+	for _, band := range bands {
 		wg.Add(1)
 		go func(y0, y1 int) {
 			defer wg.Done()
-			for y := y0; y < y1; y++ {
-				for x := 0; x < width; x++ {
-					i := (y*width + x) * 4
-					b := int(bgra[i])
-					g := int(bgra[i+1])
-					r := int(bgra[i+2])
-					yPlane[y*width+x] = byte(clamp8((66*r+129*g+25*b+128)>>8 + 16))
-					if y%2 == 0 && x%2 == 0 {
-						u := clamp8(((-38*r - 74*g + 112*b + 128) >> 8) + 128)
-						v := clamp8(((112*r - 94*g - 18*b + 128) >> 8) + 128)
-						uv := (y/2)*width + x
-						uvPlane[uv] = byte(u)
-						uvPlane[uv+1] = byte(v)
-					}
-				}
-			}
-		}(start, end)
+			bgraToNV12Rows(width, height, bgra, yPlane, uvPlane, y0, y1)
+		}(band[0], band[1])
 	}
 	wg.Wait()
-	return out
+	return dst
+}
+
+// CodecFromSPS formats the WebCodecs/ avc1 codec string from an Annex-B SPS NAL.
+func CodecFromSPS(sps []byte) string {
+	if len(sps) < 4 {
+		return ""
+	}
+	return fmt.Sprintf("avc1.%02x%02x%02x", sps[1], sps[2], sps[3])
 }
 
 func clamp8(v int) int {

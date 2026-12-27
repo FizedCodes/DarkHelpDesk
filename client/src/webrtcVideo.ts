@@ -158,6 +158,86 @@ export function shouldReuseH264Decoder(options: {
   );
 }
 
+export type H264DecoderMode = "annexb" | "avcc";
+
+export interface H264DecoderCandidate {
+  mode: H264DecoderMode;
+  config: VideoDecoderConfig;
+}
+
+export interface SelectedH264DecoderConfig extends H264DecoderCandidate {
+  codec: string;
+  descriptionKey: string;
+}
+
+export type H264ConfigSupportProbe = (config: VideoDecoderConfig) => Promise<{ supported?: boolean } | boolean>;
+
+const H264_FALLBACK_CODECS = ["avc1.42e028", "avc1.4d4028"] as const;
+
+function uniqueCodecs(primary: string): string[] {
+  const codecs = [primary];
+  for (const fallback of H264_FALLBACK_CODECS) {
+    if (!codecs.some((codec) => codec.toLowerCase() === fallback.toLowerCase())) codecs.push(fallback);
+  }
+  return codecs;
+}
+
+export function h264DecoderConfigCandidates(annexB: Uint8Array): H264DecoderCandidate[] {
+  const description = avcDecoderDescription(annexB);
+  const candidates: H264DecoderCandidate[] = [];
+  for (const codec of uniqueCodecs(codecFromSps(annexB))) {
+    candidates.push({
+      mode: "annexb",
+      config: { codec, optimizeForLatency: true, hardwareAcceleration: "no-preference" },
+    });
+    candidates.push({
+      mode: "annexb",
+      config: { codec, optimizeForLatency: true, hardwareAcceleration: "prefer-software" },
+    });
+    if (description) {
+      candidates.push({
+        mode: "avcc",
+        config: { codec, description, optimizeForLatency: true, hardwareAcceleration: "no-preference" },
+      });
+      candidates.push({
+        mode: "avcc",
+        config: { codec, description, optimizeForLatency: true, hardwareAcceleration: "prefer-software" },
+      });
+    }
+  }
+  return candidates;
+}
+
+async function defaultH264ConfigProbe(config: VideoDecoderConfig): Promise<{ supported?: boolean }> {
+  if (typeof VideoDecoder === "undefined" || typeof VideoDecoder.isConfigSupported !== "function") {
+    return { supported: false };
+  }
+  return VideoDecoder.isConfigSupported(config);
+}
+
+export async function selectH264DecoderConfig(
+  annexB: Uint8Array,
+  probe: H264ConfigSupportProbe = defaultH264ConfigProbe,
+): Promise<SelectedH264DecoderConfig | null> {
+  const descriptionKey = avcDescriptionKey(avcDecoderDescription(annexB));
+  for (const candidate of h264DecoderConfigCandidates(annexB)) {
+    try {
+      const result = await probe(candidate.config);
+      const supported = typeof result === "boolean" ? result : Boolean(result?.supported);
+      if (supported) {
+        return { ...candidate, codec: candidate.config.codec, descriptionKey };
+      }
+    } catch {
+      // Try the next candidate when isConfigSupported rejects this combination.
+    }
+  }
+  return null;
+}
+
+export function h264ChunkData(mode: H264DecoderMode, annexB: Uint8Array): Uint8Array {
+  return mode === "annexb" ? annexB : annexBToAvcc(annexB);
+}
+
 export function canUseWebCodecs(videoDecoder: unknown = typeof VideoDecoder === "undefined" ? undefined : VideoDecoder): boolean {
   return typeof videoDecoder === "function";
 }
