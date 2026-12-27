@@ -7,6 +7,7 @@ export const PacketType = {
   video: 2,
   audio: 3,
   jpeg: 4,
+  audioADPCM: 6,
 } as const;
 
 export interface StreamerMessage {

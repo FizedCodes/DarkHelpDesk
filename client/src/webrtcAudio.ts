@@ -21,6 +21,142 @@ export function parsePcm16Frame(payload: Uint8Array): PcmPacket | null {
   return { sampleRate, channels, samples };
 }
 
+const IMA_INDEX_TABLE = [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8];
+const IMA_STEP_TABLE = [
+  7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118,
+  130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166,
+  1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845,
+  8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767,
+];
+
+interface AdpcmState {
+  pred: number;
+  index: number;
+}
+
+function clampIndex(index: number): number {
+  if (index < 0) return 0;
+  if (index > 88) return 88;
+  return index;
+}
+
+function clampPred(pred: number): number {
+  if (pred > 32767) return 32767;
+  if (pred < -32768) return -32768;
+  return pred;
+}
+
+function encodeNibble(sample: number, state: AdpcmState): number {
+  const step = IMA_STEP_TABLE[state.index] ?? 7;
+  let diff = sample - state.pred;
+  let nibble = 0;
+  if (diff < 0) {
+    nibble = 8;
+    diff = -diff;
+  }
+  let vpdiff = step >> 3;
+  if (diff >= step) {
+    nibble |= 4;
+    diff -= step;
+    vpdiff += step;
+  }
+  if (diff >= step >> 1) {
+    nibble |= 2;
+    diff -= step >> 1;
+    vpdiff += step >> 1;
+  }
+  if (diff >= step >> 2) {
+    nibble |= 1;
+    vpdiff += step >> 2;
+  }
+  state.pred = clampPred(nibble & 8 ? state.pred - vpdiff : state.pred + vpdiff);
+  state.index = clampIndex(state.index + (IMA_INDEX_TABLE[nibble] ?? 0));
+  return nibble;
+}
+
+function decodeNibble(nibble: number, state: AdpcmState): number {
+  const step = IMA_STEP_TABLE[state.index] ?? 7;
+  let vpdiff = step >> 3;
+  if (nibble & 4) vpdiff += step;
+  if (nibble & 2) vpdiff += step >> 1;
+  if (nibble & 1) vpdiff += step >> 2;
+  state.pred = clampPred(nibble & 8 ? state.pred - vpdiff : state.pred + vpdiff);
+  state.index = clampIndex(state.index + (IMA_INDEX_TABLE[nibble & 0x0f] ?? 0));
+  return state.pred;
+}
+
+export function encodeAdpcmFrame(sampleRate: number, channels: number, samples: ArrayLike<number>): Uint8Array {
+  const ch = channels === 1 ? 1 : 2;
+  const frames = Math.max(1, Math.floor(samples.length / ch));
+  const header = 5 + ch * 3;
+  const nibbleCount = frames > 1 ? (frames - 1) * ch : 0;
+  const out = new Uint8Array(header + Math.ceil(nibbleCount / 2));
+  out[0] = (sampleRate >>> 24) & 0xff;
+  out[1] = (sampleRate >>> 16) & 0xff;
+  out[2] = (sampleRate >>> 8) & 0xff;
+  out[3] = sampleRate & 0xff;
+  out[4] = ch;
+  const states: AdpcmState[] = [];
+  for (let channel = 0; channel < ch; channel += 1) {
+    const pred = samples[channel] ?? 0;
+    states.push({ pred, index: 0 });
+    const offset = 5 + channel * 3;
+    out[offset] = pred & 0xff;
+    out[offset + 1] = (pred >> 8) & 0xff;
+    out[offset + 2] = 0;
+  }
+  let nibbleAt = 0;
+  for (let frame = 1; frame < frames; frame += 1) {
+    for (let channel = 0; channel < ch; channel += 1) {
+      const nibble = encodeNibble(samples[frame * ch + channel] ?? 0, states[channel]!);
+      const packedAt = header + (nibbleAt >> 1);
+      if ((nibbleAt & 1) === 0) out[packedAt] = nibble;
+      else out[packedAt] = (out[packedAt] ?? 0) | (nibble << 4);
+      nibbleAt += 1;
+    }
+  }
+  return out;
+}
+
+export function decodeAdpcmFrame(payload: Uint8Array): PcmPacket | null {
+  if (payload.byteLength < 8) return null;
+  const sampleRate = ((payload[0] ?? 0) << 24) | ((payload[1] ?? 0) << 16) | ((payload[2] ?? 0) << 8) | (payload[3] ?? 0);
+  const channels = payload[4] ?? 0;
+  if (sampleRate < 8000 || sampleRate > 96000 || (channels !== 1 && channels !== 2)) return null;
+  const header = 5 + channels * 3;
+  if (payload.byteLength < header) return null;
+  const states: AdpcmState[] = [];
+  for (let channel = 0; channel < channels; channel += 1) {
+    const offset = 5 + channel * 3;
+    const lo = payload[offset] ?? 0;
+    const hi = payload[offset + 1] ?? 0;
+    let pred = (hi << 8) | lo;
+    if (pred >= 0x8000) pred -= 0x10000;
+    states.push({ pred, index: clampIndex(payload[offset + 2] ?? 0) });
+  }
+  const packed = payload.subarray(header);
+  const nibbleCount = packed.byteLength * 2;
+  let frames = 1 + Math.floor(nibbleCount / channels);
+  const twenty = Math.floor(sampleRate / 50);
+  if (twenty > 1 && twenty <= frames) frames = twenty;
+  const samples = new Int16Array(frames * channels);
+  for (let channel = 0; channel < channels; channel += 1) {
+    samples[channel] = states[channel]!.pred;
+  }
+  let nibbleAt = 0;
+  for (let frame = 1; frame < frames; frame += 1) {
+    for (let channel = 0; channel < channels; channel += 1) {
+      const packedAt = nibbleAt >> 1;
+      if (packedAt >= packed.byteLength) return { sampleRate, channels, samples: samples.subarray(0, frame * channels) };
+      const value = packed[packedAt] ?? 0;
+      const nibble = (nibbleAt & 1) === 0 ? value & 0x0f : value >> 4;
+      samples[frame * channels + channel] = decodeNibble(nibble, states[channel]!);
+      nibbleAt += 1;
+    }
+  }
+  return { sampleRate, channels, samples };
+}
+
 export function schedulePlayTime(options: {
   currentTime: number;
   nextPlayTime: number;

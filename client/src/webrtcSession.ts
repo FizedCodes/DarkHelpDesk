@@ -14,6 +14,7 @@ import {
   createDesktopAudioPlayer,
   iceStateFailed,
   iceStateNeedsGrace,
+  decodeAdpcmFrame,
   parsePcm16Frame,
   streamStalled,
   videoStalled,
@@ -204,8 +205,8 @@ export async function attachWebrtcViewer(options: {
     return audioCtx;
   };
 
-  const playPcm = (payload: Uint8Array) => {
-    const packet = parsePcm16Frame(payload);
+  const playPcm = (payload: Uint8Array, adpcm = false) => {
+    const packet = adpcm ? decodeAdpcmFrame(payload) : parsePcm16Frame(payload);
     if (!packet) return;
     ensureAudio();
     player?.play(packet);
@@ -403,7 +404,7 @@ export async function attachWebrtcViewer(options: {
     const target = mediaDecodeTarget(frame.kind);
     if (target === "audio") {
       bytes += frame.payload.byteLength;
-      playPcm(frame.payload);
+      playPcm(frame.payload, frame.kind === MediaKind.audioADPCM);
       return;
     }
     if (target === "h264") {

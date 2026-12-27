@@ -34,7 +34,15 @@ func newPacketWriter(conn net.Conn) *packetWriter {
 }
 
 func (w *packetWriter) sendAudio(payload []byte) {
-	pkt := outboundPacket{kind: protocol.TypeAudio, payload: payload}
+	w.sendAudioKind(protocol.TypeAudio, payload)
+}
+
+func (w *packetWriter) sendAudioADPCM(payload []byte) {
+	w.sendAudioKind(protocol.TypeAudioADPCM, payload)
+}
+
+func (w *packetWriter) sendAudioKind(kind byte, payload []byte) {
+	pkt := outboundPacket{kind: kind, payload: payload}
 	select {
 	case w.audio <- pkt:
 	default:

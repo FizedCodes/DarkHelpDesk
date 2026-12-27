@@ -125,7 +125,7 @@ async function handleWebrtc(
   const sendMedia = (kind: number, payload: Buffer) => {
     const congested = bufferedAmount() > highWater;
     if (congested) {
-      if (kind === MediaKind.audio) return;
+      if (kind === MediaKind.audio || kind === MediaKind.audioADPCM) return;
       if (kind === MediaKind.jpeg) return;
       if (kind === MediaKind.videoH264 && (payload[0] ?? 0) !== 1) return;
       if (kind === MediaKind.video && payload.byteLength > 0) return;
@@ -211,6 +211,8 @@ async function handleWebrtc(
           sendMedia(MediaKind.videoH264, packet.payload);
         } else if (packet.kind === PacketType.audio) {
           sendMedia(MediaKind.audio, packet.payload);
+        } else if (packet.kind === PacketType.audioADPCM) {
+          sendMedia(MediaKind.audioADPCM, packet.payload);
         }
       }
     } catch (err) {

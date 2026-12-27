@@ -87,3 +87,20 @@ func TestWritePacketUsesSingleWrite(t *testing.T) {
 		t.Fatalf("kind=%d payload=%q", kind, payload)
 	}
 }
+
+func TestAudioADPCMPacketKind(t *testing.T) {
+	var buf bytes.Buffer
+	if err := WritePacket(&buf, TypeAudioADPCM, []byte("adpcm-frame")); err != nil {
+		t.Fatal(err)
+	}
+	kind, payload, err := ReadPacket(&buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kind != TypeAudioADPCM || string(payload) != "adpcm-frame" {
+		t.Fatalf("kind=%d payload=%q", kind, payload)
+	}
+	if TypeAudio != 3 || TypeAudioADPCM != 6 {
+		t.Fatalf("PCM kind=%d ADPCM kind=%d", TypeAudio, TypeAudioADPCM)
+	}
+}

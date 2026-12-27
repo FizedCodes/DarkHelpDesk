@@ -14,10 +14,11 @@ const (
 )
 
 const (
-	TypeJSON  byte = 1
-	TypeVideo byte = 2
-	TypeAudio byte = 3
-	TypeJPEG  byte = 4
+	TypeJSON       byte = 1
+	TypeVideo      byte = 2
+	TypeAudio      byte = 3
+	TypeJPEG       byte = 4
+	TypeAudioADPCM byte = 6
 )
 
 type Message struct {

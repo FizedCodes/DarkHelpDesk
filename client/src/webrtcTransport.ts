@@ -10,6 +10,7 @@ export const MediaKind = {
   audio: 3,
   video: 4,
   videoH264: 5,
+  audioADPCM: 6,
 } as const;
 
 export interface MediaFrame {
@@ -61,6 +62,7 @@ export class ChunkAssembler {
   push(data: Uint8Array): MediaFrame | null {
     if (!isChunkPacket(data)) {
       if (data[0] === MediaKind.audio) return { kind: MediaKind.audio, payload: data.subarray(1) };
+      if (data[0] === MediaKind.audioADPCM) return { kind: MediaKind.audioADPCM, payload: data.subarray(1) };
       return { kind: MediaKind.jpeg, payload: data };
     }
     const kind = data[4] ?? MediaKind.jpeg;

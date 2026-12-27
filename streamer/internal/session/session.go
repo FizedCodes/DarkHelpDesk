@@ -2,6 +2,7 @@ package session
 
 import (
 	"net"
+	"runtime"
 	"sync"
 	"time"
 
@@ -286,6 +287,8 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 		defer diag.Recover("capture")
 		defer wg.Done()
 		defer close(latestCap)
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
 		next := time.Now()
 		for {
 			s.mu.Lock()
@@ -423,7 +426,7 @@ func (s *Server) pumpAudio(writer *packetWriter, done <-chan struct{}) {
 			if keepalive {
 				pcm = audio.SilentPCM(pcm)
 			}
-			writer.sendAudio(audio.FramePCM16(rate, audio.CanonicalChannels, pcm))
+			writer.sendAudioADPCM(audio.FrameADPCM(rate, audio.CanonicalChannels, pcm))
 		}
 	}
 }
