@@ -12,6 +12,7 @@ import (
 
 	"darkhelpdesk/streamer/internal/diag"
 	"darkhelpdesk/streamer/internal/mixer"
+	"darkhelpdesk/streamer/internal/winptr"
 	"github.com/go-ole/go-ole"
 	"github.com/moutend/go-wca/pkg/wca"
 	"golang.org/x/sys/windows"
@@ -53,6 +54,7 @@ func (silentCapturer) Outputs() []mixer.Mic {
 }
 func (silentCapturer) SetOutput(string) error      { return nil }
 func (silentCapturer) SetMicDevice(string) error   { return nil }
+func (silentCapturer) CloseMic()                   {}
 func (silentCapturer) SetApp(int, int, bool) error { return nil }
 func (silentCapturer) SetMicBoost(bool)            {}
 func (silentCapturer) DetectedMic() string         { return "" }
@@ -421,6 +423,7 @@ func (c *wasapiCapturer) defaultCaptureID() string {
 }
 
 func (c *wasapiCapturer) closeMic() {
+	wasOpen := c.micOpen || c.micClient != nil || c.micCapture != nil
 	if c.micClient != nil {
 		_ = c.micClient.Stop()
 	}
@@ -434,6 +437,18 @@ func (c *wasapiCapturer) closeMic() {
 	}
 	c.micOpen = false
 	c.micFIFO.Reset()
+	if wasOpen {
+		diag.Printf("mic closed device=%s", c.lastMicID)
+	}
+}
+
+func (c *wasapiCapturer) CloseMic() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.micOpen {
+		c.closeMic()
+	}
+	c.autoMicLock = false
 }
 
 func (c *wasapiCapturer) Refresh() ([]mixer.Session, []mixer.Mic, error) {
@@ -578,7 +593,7 @@ func (c *wasapiCapturer) sessionsOn(deviceID, outputName string) ([]mixer.Sessio
 			ctl.Release()
 			continue
 		}
-		ctl2 := (*wca.IAudioSessionControl2)(unsafe.Pointer(raw))
+		ctl2 := (*wca.IAudioSessionControl2)(winptr.FromUintptr(raw))
 		systemSounds := ctl2.IsSystemSoundsSession() == nil
 		var pid uint32
 		_ = ctl2.GetProcessId(&pid)
@@ -595,7 +610,7 @@ func (c *wasapiCapturer) sessionsOn(deviceID, outputName string) ([]mixer.Sessio
 		volume := 100
 		muted := false
 		if volRaw, err := queryIface(&ctl.IUnknown, wca.IID_ISimpleAudioVolume); err == nil {
-			vol := (*wca.ISimpleAudioVolume)(unsafe.Pointer(volRaw))
+			vol := (*wca.ISimpleAudioVolume)(winptr.FromUintptr(volRaw))
 			var level float32
 			var mute bool
 			_ = vol.GetMasterVolume(&level)
@@ -685,7 +700,7 @@ func (c *wasapiCapturer) setAppOn(deviceID string, pid int, volume int, muted bo
 			ctl.Release()
 			continue
 		}
-		ctl2 := (*wca.IAudioSessionControl2)(unsafe.Pointer(raw))
+		ctl2 := (*wca.IAudioSessionControl2)(winptr.FromUintptr(raw))
 		var got uint32
 		_ = ctl2.GetProcessId(&got)
 		image := processImageName(got)
@@ -700,7 +715,7 @@ func (c *wasapiCapturer) setAppOn(deviceID string, pid int, volume int, muted bo
 		name := mixer.FriendlyProcessName(image, display, int(got))
 		if mixer.SessionPID(int(got), name) == pid || int(got) == pid {
 			if volRaw, err := queryIface(&ctl.IUnknown, wca.IID_ISimpleAudioVolume); err == nil {
-				vol := (*wca.ISimpleAudioVolume)(unsafe.Pointer(volRaw))
+				vol := (*wca.ISimpleAudioVolume)(winptr.FromUintptr(volRaw))
 				_ = vol.SetMasterVolume(float32(volume)/100, nil)
 				_ = vol.SetMute(muted, nil)
 				vol.Release()
@@ -867,7 +882,7 @@ func propVariantString(value wca.PROPVARIANT) string {
 	if ptr == 0 {
 		return ""
 	}
-	return windows.UTF16PtrToString((*uint16)(unsafe.Pointer(ptr)))
+	return windows.UTF16PtrToString((*uint16)(winptr.FromUintptr(ptr)))
 }
 
 func (c *wasapiCapturer) followActiveMic(micDevice string) {

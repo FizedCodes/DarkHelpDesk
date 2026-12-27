@@ -82,14 +82,26 @@ export interface PcmPlayer {
 }
 
 const PCM_WORKLET_NAME = "dhd-pcm-ring";
+export const PCM_WORKLET_MAX_MS = 200;
 const PCM_WORKLET_SOURCE = `
 class DhdPcmRingProcessor extends AudioWorkletProcessor {
   constructor() {
     super();
     this.queue = [];
     this.offset = 0;
+    this.queuedSamples = 0;
+    this.maxSamples = Math.max(2, Math.round(sampleRate * 0.2) * 2);
     this.port.onmessage = (event) => {
-      if (event.data) this.queue.push(event.data);
+      if (!event.data) return;
+      const chunk = event.data;
+      this.queue.push(chunk);
+      this.queuedSamples += chunk.length;
+      while (this.queuedSamples > this.maxSamples && this.queue.length > 1) {
+        const dropped = this.queue.shift();
+        this.queuedSamples -= dropped.length;
+        if (this.queue.length === 1) this.offset = 0;
+        else if (this.offset >= (this.queue[0]?.length ?? 0)) this.offset = 0;
+      }
     };
   }
   process(_inputs, outputs) {
@@ -99,6 +111,7 @@ class DhdPcmRingProcessor extends AudioWorkletProcessor {
     const right = output[1] || output[0];
     for (let i = 0; i < left.length; i += 1) {
       while (this.queue.length && this.offset >= this.queue[0].length) {
+        this.queuedSamples -= this.queue[0].length;
         this.queue.shift();
         this.offset = 0;
       }
@@ -118,12 +131,84 @@ class DhdPcmRingProcessor extends AudioWorkletProcessor {
 registerProcessor("${PCM_WORKLET_NAME}", DhdPcmRingProcessor);
 `;
 
-export function pcmPacketToInterleaved(packet: PcmPacket): Float32Array {
-  const out = new Float32Array(packet.samples.length);
-  for (let i = 0; i < packet.samples.length; i += 1) {
+export function pcmPacketToStereoFloat(packet: PcmPacket): Float32Array {
+  const channels = packet.channels === 1 ? 1 : 2;
+  const frames = Math.floor(packet.samples.length / channels);
+  const out = new Float32Array(frames * 2);
+  if (channels === 1) {
+    for (let i = 0; i < frames; i += 1) {
+      const sample = (packet.samples[i] ?? 0) / 32768;
+      out[i * 2] = sample;
+      out[i * 2 + 1] = sample;
+    }
+    return out;
+  }
+  for (let i = 0; i < frames * 2; i += 1) {
     out[i] = (packet.samples[i] ?? 0) / 32768;
   }
   return out;
+}
+
+export function pcmPacketToInterleaved(packet: PcmPacket): Float32Array {
+  return pcmPacketToStereoFloat(packet);
+}
+
+export interface PcmResamplerState {
+  pending: Float32Array;
+  phase: number;
+  inputRate: number;
+}
+
+export function createPcmResamplerState(): PcmResamplerState {
+  return { pending: new Float32Array(0), phase: 0, inputRate: 0 };
+}
+
+export function resampleStereoToRate(
+  stereo: Float32Array,
+  inputRate: number,
+  outputRate: number,
+  state: PcmResamplerState = createPcmResamplerState(),
+): Float32Array {
+  if (stereo.length < 2 || inputRate <= 0 || outputRate <= 0) return new Float32Array(0);
+  if (state.inputRate !== 0 && state.inputRate !== inputRate) {
+    state.pending = new Float32Array(0);
+    state.phase = 0;
+  }
+  state.inputRate = inputRate;
+  const merged = new Float32Array(state.pending.length + stereo.length);
+  merged.set(state.pending);
+  merged.set(stereo, state.pending.length);
+  if (inputRate === outputRate) {
+    state.pending = new Float32Array(0);
+    state.phase = 0;
+    return merged;
+  }
+  const inFrames = Math.floor(merged.length / 2);
+  if (inFrames < 2) {
+    state.pending = merged;
+    return new Float32Array(0);
+  }
+  const ratio = inputRate / outputRate;
+  const emitted: number[] = [];
+  while (state.phase + 1 < inFrames) {
+    const i0 = Math.floor(state.phase);
+    const i1 = i0 + 1;
+    const frac = state.phase - i0;
+    for (let ch = 0; ch < 2; ch += 1) {
+      const a = merged[i0 * 2 + ch] ?? 0;
+      const b = merged[i1 * 2 + ch] ?? a;
+      emitted.push(a + (b - a) * frac);
+    }
+    state.phase += ratio;
+  }
+  const consumed = Math.floor(state.phase);
+  state.pending = merged.subarray(consumed * 2);
+  state.phase -= consumed;
+  return Float32Array.from(emitted);
+}
+
+export function resamplePcmPacket(packet: PcmPacket, outputRate: number, state?: PcmResamplerState): Float32Array {
+  return resampleStereoToRate(pcmPacketToStereoFloat(packet), packet.sampleRate, outputRate, state ?? createPcmResamplerState());
 }
 
 export function createBufferSourcePlayer(ctx: AudioContext, destination: AudioNode): PcmPlayer {
@@ -181,9 +266,11 @@ export async function createWorkletPlayer(ctx: AudioContext, destination: AudioN
   }
   const node = new AudioWorkletNode(ctx, PCM_WORKLET_NAME, { outputChannelCount: [2] });
   node.connect(destination);
+  const resampler = createPcmResamplerState();
   return {
     play: (packet) => {
-      node.port.postMessage(pcmPacketToInterleaved(packet));
+      const resampled = resamplePcmPacket(packet, ctx.sampleRate, resampler);
+      if (resampled.length > 0) node.port.postMessage(resampled);
     },
     close: () => {
       try {

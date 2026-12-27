@@ -9,6 +9,7 @@ import (
 	"unsafe"
 
 	"darkhelpdesk/streamer/internal/diag"
+	"darkhelpdesk/streamer/internal/winptr"
 	"github.com/go-ole/go-ole"
 	"github.com/moutend/go-wca/pkg/wca"
 	"golang.org/x/sys/windows"
@@ -160,24 +161,33 @@ func completionQueryInterface(this uintptr, riid uintptr, out uintptr) uintptr {
 	if out == 0 {
 		return 0x80004003
 	}
-	guid := (*ole.GUID)(unsafe.Pointer(riid))
+	guid := (*ole.GUID)(winptr.FromUintptr(riid))
+	if guid == nil {
+		return 0x80004003
+	}
 	if ole.IsEqualGUID(guid, iidIUnknown) || ole.IsEqualGUID(guid, iidActivateCompletion) || ole.IsEqualGUID(guid, iidIAgileObject) {
-		*(*uintptr)(unsafe.Pointer(out)) = this
+		*(*uintptr)(winptr.FromUintptr(out)) = this
 		completionAddRef(this)
 		return sOK
 	}
-	*(*uintptr)(unsafe.Pointer(out)) = 0
+	*(*uintptr)(winptr.FromUintptr(out)) = 0
 	return 0x80004002
 }
 
 func completionAddRef(this uintptr) uintptr {
-	h := (*completionHandler)(unsafe.Pointer(this))
+	h := (*completionHandler)(winptr.FromUintptr(this))
+	if h == nil {
+		return 0
+	}
 	h.refs++
 	return uintptr(h.refs)
 }
 
 func completionRelease(this uintptr) uintptr {
-	h := (*completionHandler)(unsafe.Pointer(this))
+	h := (*completionHandler)(winptr.FromUintptr(this))
+	if h == nil {
+		return 0
+	}
 	if h.refs > 0 {
 		h.refs--
 	}
@@ -185,10 +195,16 @@ func completionRelease(this uintptr) uintptr {
 }
 
 func completionActivateCompleted(this uintptr, op uintptr) uintptr {
-	h := (*completionHandler)(unsafe.Pointer(this))
+	h := (*completionHandler)(winptr.FromUintptr(this))
+	if h == nil {
+		return 0x80004003
+	}
 	var activateHR uintptr
 	var unk uintptr
-	async := (*asyncOperation)(unsafe.Pointer(op))
+	async := (*asyncOperation)(winptr.FromUintptr(op))
+	if async == nil || async.vtbl == nil {
+		return 0x80004003
+	}
 	hr, _, _ := syscall.SyscallN(async.vtbl.GetActivateResult, op, uintptr(unsafe.Pointer(&activateHR)), uintptr(unsafe.Pointer(&unk)))
 	outcome := activateOutcome{}
 	if hr != sOK {
@@ -198,7 +214,7 @@ func completionActivateCompleted(this uintptr, op uintptr) uintptr {
 	} else if unk == 0 {
 		outcome.err = fmt.Errorf("process loopback returned no client")
 	} else {
-		outcome.client = (*wca.IAudioClient)(unsafe.Pointer(unk))
+		outcome.client = (*wca.IAudioClient)(winptr.FromUintptr(unk))
 	}
 	select {
 	case h.done <- outcome:
@@ -211,6 +227,6 @@ func releaseUnknown(unk uintptr) {
 	if unk == 0 {
 		return
 	}
-	vtbl := *(**[3]uintptr)(unsafe.Pointer(unk))
+	vtbl := *(**[3]uintptr)(winptr.FromUintptr(unk))
 	syscall.SyscallN(vtbl[2], unk)
 }

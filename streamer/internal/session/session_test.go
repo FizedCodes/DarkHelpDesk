@@ -3,6 +3,7 @@ package session
 import (
 	"errors"
 	"net"
+	"sync"
 	"testing"
 	"time"
 
@@ -23,6 +24,7 @@ func (f failMixerAudio) Outputs() []mixer.Mic {
 }
 func (f failMixerAudio) SetOutput(string) error      { return f.outputErr }
 func (f failMixerAudio) SetMicDevice(string) error   { return f.micErr }
+func (f failMixerAudio) CloseMic()                   {}
 func (f failMixerAudio) SetApp(int, int, bool) error { return nil }
 func (f failMixerAudio) SetMicBoost(bool)            {}
 func (f failMixerAudio) DetectedMic() string         { return "" }
@@ -30,6 +32,71 @@ func (f failMixerAudio) ReadPCM(bool, string, int, int, bool) ([]int16, error) {
 	return make([]int16, 8), nil
 }
 func (f failMixerAudio) Close() {}
+
+type micOrderAudio struct {
+	failMixerAudio
+	mu    sync.Mutex
+	calls []string
+}
+
+func (m *micOrderAudio) SetMicDevice(string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.calls = append(m.calls, "set")
+	return nil
+}
+func (m *micOrderAudio) CloseMic() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.calls = append(m.calls, "close")
+}
+func (m *micOrderAudio) snapshot() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]string(nil), m.calls...)
+}
+
+func TestMicDisableClosesWithoutOpening(t *testing.T) {
+	srv, err := New(Options{Listen: "127.0.0.1:0", FPS: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	audio := &micOrderAudio{}
+	srv.audio = audio
+
+	client, server := net.Pipe()
+	defer client.Close()
+	defer server.Close()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		srv.handle(server)
+	}()
+
+	_ = client.SetDeadline(time.Now().Add(3 * time.Second))
+	if err := drainUntil(client, "ready"); err != nil {
+		t.Fatal(err)
+	}
+	if err := protocol.WriteJSON(client, protocol.Message{Type: "mixer-mic", MicDevice: "fifine", CaptureMic: false, MicVolume: 80}); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	var calls []string
+	for time.Now().Before(deadline) {
+		calls = audio.snapshot()
+		if len(calls) >= 2 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if len(calls) < 2 || calls[0] != "close" || calls[1] != "set" {
+		t.Fatalf("disable must close the mic before storing the device, calls=%v", calls)
+	}
+	_ = client.Close()
+	_ = server.Close()
+	<-done
+}
 
 func TestSingleActiveViewerReplacesPrevious(t *testing.T) {
 	srv, err := New(Options{Listen: "127.0.0.1:0", FPS: 10})

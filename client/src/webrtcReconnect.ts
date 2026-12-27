@@ -57,6 +57,8 @@ export function createReconnectController(options: ReconnectControllerOptions): 
   let lastTriggerAt = 0;
   let disposed = false;
   let inFlight = false;
+  let generationLive = false;
+  let needFresh = false;
 
   const cancelPending = () => {
     if (pending == null) return;
@@ -73,10 +75,13 @@ export function createReconnectController(options: ReconnectControllerOptions): 
     closeViewer();
     generation += 1;
     const gen = generation;
+    generationLive = false;
     inFlight = true;
     try {
-      if (reason === "session-gone" && options.startFreshSession) {
-        await options.startFreshSession();
+      const startFresh = Boolean(options.startFreshSession) && (reason === "session-gone" || needFresh);
+      if (startFresh) {
+        needFresh = false;
+        await options.startFreshSession?.();
         return;
       }
       await options.startViewer(gen, reason);
@@ -93,12 +98,16 @@ export function createReconnectController(options: ReconnectControllerOptions): 
       disposed = false;
       cancelPending();
       attempts = 0;
+      generationLive = false;
+      needFresh = false;
       generation += 1;
       return generation;
     },
     noteLive: (value) => {
       if (disposed || value !== generation) return false;
       attempts = 0;
+      generationLive = true;
+      needFresh = false;
       cancelPending();
       options.onLive?.();
       return true;
@@ -110,6 +119,8 @@ export function createReconnectController(options: ReconnectControllerOptions): 
       if (pending != null && now - lastTriggerAt < debounceMs) return;
       if (inFlight && now - lastTriggerAt < debounceMs) return;
       lastTriggerAt = now;
+      if (!generationLive && attempts >= 1) needFresh = true;
+      if (reason === "session-gone") needFresh = true;
       if (attempts >= maxAttempts) {
         cancelPending();
         closeViewer();

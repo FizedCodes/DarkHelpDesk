@@ -36,6 +36,12 @@ func TestInitWritesFileOnlyAndKeepsPreviousLog(t *testing.T) {
 	if !strings.Contains(text, "log started") || !strings.Contains(text, "after-init marker") {
 		t.Fatalf("log file missing diagnostics: %q", text)
 	}
+	if !strings.Contains(text, "crash log path=") {
+		t.Fatalf("crash log was not wired: %q", text)
+	}
+	if _, err := os.Stat(CrashPath()); err != nil {
+		t.Fatalf("crash log missing: %v", err)
+	}
 	if len(data) == 0 {
 		t.Fatal("dhd-webrtc.log must not be empty")
 	}

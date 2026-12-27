@@ -12,6 +12,7 @@ import (
 	"golang.org/x/sys/windows"
 
 	"darkhelpdesk/streamer/internal/diag"
+	"darkhelpdesk/streamer/internal/winptr"
 )
 
 const (
@@ -409,7 +410,7 @@ func activateHardwareH264() (uintptr, error) {
 		return 0, fmt.Errorf("no hardware H.264 MFT")
 	}
 	defer coTaskMemFree(activates)
-	ptrs := unsafe.Slice((*uintptr)(unsafe.Pointer(activates)), count)
+	ptrs := unsafe.Slice((*uintptr)(winptr.FromUintptr(activates)), count)
 	for i := uint32(0); i < count; i++ {
 		act := ptrs[i]
 		if act == 0 {
@@ -531,7 +532,7 @@ func sampleFromBytes(data []byte, sampleTime int64) (uintptr, error) {
 		release(buf)
 		return 0, fmt.Errorf("Lock 0x%x", hr)
 	}
-	copy(unsafe.Slice((*byte)(unsafe.Pointer(ptr)), len(data)), data)
+	copy(unsafe.Slice((*byte)(winptr.FromUintptr(ptr)), len(data)), data)
 	comCall(buf, 4)
 	comCall(buf, 6, uintptr(len(data)))
 	sample, err := mfCreateSample()
@@ -577,7 +578,7 @@ func sampleBytes(sample uintptr) []byte {
 		comCall(buf, 5, uintptr(unsafe.Pointer(&length)))
 	}
 	out := make([]byte, length)
-	copy(out, unsafe.Slice((*byte)(unsafe.Pointer(ptr)), length))
+	copy(out, unsafe.Slice((*byte)(winptr.FromUintptr(ptr)), length))
 	return out
 }
 
@@ -710,8 +711,8 @@ func comCall(this uintptr, index int, args ...uintptr) uintptr {
 	if this == 0 {
 		return 0x80004003
 	}
-	vtbl := *(*uintptr)(unsafe.Pointer(this))
-	method := *(*uintptr)(unsafe.Pointer(vtbl + uintptr(index)*unsafe.Sizeof(uintptr(0))))
+	vtbl := *(*uintptr)(winptr.FromUintptr(this))
+	method := *(*uintptr)(unsafe.Add(winptr.FromUintptr(vtbl), uintptr(index)*unsafe.Sizeof(uintptr(0))))
 	all := append([]uintptr{this}, args...)
 	hr, _, _ := syscall.SyscallN(method, all...)
 	return hr

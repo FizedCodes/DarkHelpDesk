@@ -7,6 +7,7 @@ type Capturer interface {
 	Outputs() []mixer.Mic
 	SetOutput(deviceID string) error
 	SetMicDevice(deviceID string) error
+	CloseMic()
 	SetApp(pid int, volume int, muted bool) error
 	SetMicBoost(boost bool)
 	DetectedMic() string

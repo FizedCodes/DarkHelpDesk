@@ -365,7 +365,7 @@ export function DesktopPage({ popout = false }: { popout?: boolean }) {
           sessionIdRef.current = progress.sessionId;
           setSessionId(progress.sessionId);
           if (progress.monitors.length > 0) setMonitors(sortMonitorsByPhysical(progress.monitors));
-          const generation = reconnectRef.current?.begin() ?? 1;
+          const generation = reconnectRef.current?.generation() ?? 1;
           await attachViewerGeneration(progress.sessionId, generation);
         } catch (err) {
           failSession(err instanceof Error ? err.message : String(err));

@@ -3,7 +3,15 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { nativeCanvasHidden, sideBySideLayoutVisible } from "../client/src/desktopUi.js";
-import { iceStateFailed, iceStateNeedsGrace, ICE_GRACE_MS, videoStalled } from "../client/src/webrtcAudio.js";
+import {
+  createPcmResamplerState,
+  iceStateFailed,
+  iceStateNeedsGrace,
+  ICE_GRACE_MS,
+  pcmPacketToStereoFloat,
+  resamplePcmPacket,
+  videoStalled,
+} from "../client/src/webrtcAudio.js";
 import {
   createReconnectController,
   MAX_RECONNECT_ATTEMPTS,
@@ -129,6 +137,70 @@ describe("WebRTC reconnect controller and stall recovery", () => {
     expect(generation).toBeGreaterThan(0);
   });
 
+  it("starts a fresh session after a failed reattach to a dead session ID", async () => {
+    const clock = fakeClock();
+    const starts: string[] = [];
+    const controller = createReconnectController({
+      clock,
+      closeViewer: () => undefined,
+      startViewer: () => {
+        starts.push("reattach");
+      },
+      startFreshSession: () => {
+        starts.push("fresh");
+      },
+      onStalled: () => undefined,
+      onExhausted: () => undefined,
+    });
+    const first = controller.begin();
+    controller.noteLive(first);
+    controller.requestReconnect("stall", first);
+    clock.advance(RECONNECT_BACKOFF_MS[0]);
+    await Promise.resolve();
+    expect(starts).toEqual(["reattach"]);
+    controller.requestReconnect("error", controller.generation());
+    clock.advance(RECONNECT_BACKOFF_MS[1]);
+    await Promise.resolve();
+    expect(starts).toEqual(["reattach", "fresh"]);
+  });
+
+  it("resamples worklet PCM across common device rates and mono packets", () => {
+    const packet = (sampleRate: number, channels: number, frames: number) => ({
+      sampleRate,
+      channels,
+      samples: Int16Array.from({ length: frames * channels }, (_, index) => (index % 2 === 0 ? 1000 : -1000)),
+    });
+    const framesOf = (samples: Float32Array) => samples.length / 2;
+
+    const up = resamplePcmPacket(packet(48000, 2, 960), 96000, createPcmResamplerState());
+    expect(framesOf(up)).toBeGreaterThanOrEqual(1918);
+    expect(framesOf(up)).toBeLessThanOrEqual(1920);
+
+    const same = resamplePcmPacket(packet(48000, 2, 960), 48000, createPcmResamplerState());
+    expect(framesOf(same)).toBe(960);
+
+    const low = resamplePcmPacket(packet(24000, 2, 480), 96000, createPcmResamplerState());
+    expect(framesOf(low)).toBeGreaterThanOrEqual(1916);
+    expect(framesOf(low)).toBeLessThanOrEqual(1920);
+
+    const down = resamplePcmPacket(packet(48000, 2, 960), 44100, createPcmResamplerState());
+    expect(framesOf(down)).toBeGreaterThan(860);
+    expect(framesOf(down)).toBeLessThan(900);
+
+    const mono = pcmPacketToStereoFloat(packet(48000, 1, 4));
+    expect(mono.length).toBe(8);
+    expect(mono[0]).toBeCloseTo(mono[1] ?? 0);
+    const monoUp = resamplePcmPacket(packet(48000, 1, 960), 96000, createPcmResamplerState());
+    expect(framesOf(monoUp)).toBeGreaterThanOrEqual(1918);
+    expect(framesOf(monoUp)).toBeLessThanOrEqual(1920);
+
+    const state = createPcmResamplerState();
+    const first = resamplePcmPacket(packet(48000, 2, 960), 96000, state);
+    const second = resamplePcmPacket(packet(48000, 2, 960), 96000, state);
+    expect(framesOf(first) + framesOf(second)).toBeGreaterThanOrEqual(3838);
+    expect(framesOf(first) + framesOf(second)).toBeLessThanOrEqual(3840);
+  });
+
   it("starts a fresh session when the old session ID is gone", async () => {
     const clock = fakeClock();
     let fresh = 0;
@@ -185,5 +257,8 @@ describe("WebRTC reconnect controller and stall recovery", () => {
     const audio = await readFile(path.join(root, "client/src/webrtcAudio.ts"), "utf8");
     expect(audio).toContain("AudioWorklet");
     expect(audio).toContain("createBufferSourcePlayer");
+    expect(audio).toContain("resamplePcmPacket");
+    expect(audio).toContain("PCM_WORKLET_MAX_MS");
+    expect(audio).toContain("packet.channels === 1");
   });
 });

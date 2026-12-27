@@ -9,6 +9,7 @@ import (
 	"unsafe"
 
 	"darkhelpdesk/streamer/internal/protocol"
+	"darkhelpdesk/streamer/internal/winptr"
 	"github.com/go-ole/go-ole"
 	"golang.org/x/sys/windows"
 )
@@ -150,7 +151,7 @@ func (c *dxgiCapturer) captureDXGI(monitorID string) (Frame, error) {
 	defer comCall(c.context, 15, c.staging, 0)
 
 	bgra := make([]byte, c.width*c.height*4)
-	src := unsafe.Slice((*byte)(unsafe.Pointer(mapped.PData)), int(mapped.RowPitch)*c.height)
+	src := unsafe.Slice((*byte)(winptr.FromUintptr(mapped.PData)), int(mapped.RowPitch)*c.height)
 	for y := 0; y < c.height; y++ {
 		copy(bgra[y*c.width*4:(y+1)*c.width*4], src[y*int(mapped.RowPitch):y*int(mapped.RowPitch)+c.width*4])
 	}
@@ -335,8 +336,8 @@ func comCall(this uintptr, index int, args ...uintptr) uintptr {
 	if this == 0 {
 		return 0x80004003
 	}
-	vtbl := *(*uintptr)(unsafe.Pointer(this))
-	method := *(*uintptr)(unsafe.Pointer(vtbl + uintptr(index)*unsafe.Sizeof(uintptr(0))))
+	vtbl := *(*uintptr)(winptr.FromUintptr(this))
+	method := *(*uintptr)(unsafe.Add(winptr.FromUintptr(vtbl), uintptr(index)*unsafe.Sizeof(uintptr(0))))
 	all := append([]uintptr{this}, args...)
 	hr, _, _ := syscall.SyscallN(method, all...)
 	return hr

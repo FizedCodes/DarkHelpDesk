@@ -10,8 +10,9 @@ import (
 )
 
 var (
-	mu   sync.Mutex
-	file *os.File
+	mu        sync.Mutex
+	file      *os.File
+	crashFile *os.File
 )
 
 func logDir() string {
@@ -44,7 +45,28 @@ func Init() {
 	mu.Unlock()
 	log.SetOutput(f)
 	log.SetFlags(log.LstdFlags | log.Lmicroseconds)
+	enableCrashOutput()
 	Printf("log started path=%s", path)
+}
+
+func enableCrashOutput() {
+	path := CrashPath()
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		Errorf("crash log open failed: %v", err)
+		return
+	}
+	mu.Lock()
+	if crashFile != nil {
+		_ = crashFile.Close()
+	}
+	crashFile = f
+	mu.Unlock()
+	if err := debug.SetCrashOutput(f, debug.CrashOptions{}); err != nil {
+		Errorf("crash output unavailable: %v", err)
+		return
+	}
+	Printf("crash log path=%s", path)
 }
 
 func copyFile(src, dst string) error {
@@ -77,6 +99,10 @@ func Close() {
 		_ = file.Close()
 		file = nil
 	}
+	if crashFile != nil {
+		_ = crashFile.Close()
+		crashFile = nil
+	}
 }
 
 func Path() string {
@@ -85,6 +111,10 @@ func Path() string {
 
 func PrevPath() string {
 	return filepath.Join(logDir(), "dhd-webrtc.prev.log")
+}
+
+func CrashPath() string {
+	return filepath.Join(logDir(), "dhd-webrtc-crash.log")
 }
 
 func HRESULT(op string, hr uintptr) string {

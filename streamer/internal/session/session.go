@@ -233,11 +233,19 @@ func (s *Server) handleMessage(writer *packetWriter, msg protocol.Message) {
 		s.refreshMixer()
 		s.writeMixer(writer)
 	case "mixer-mic":
-		if err := s.audio.SetMicDevice(msg.MicDevice); err != nil {
+		if !msg.CaptureMic {
+			s.audio.CloseMic()
+			if err := s.audio.SetMicDevice(msg.MicDevice); err != nil {
+				s.reportMixerError(writer, "mic device="+msg.MicDevice, err)
+				return
+			}
+			diag.Printf("mic closed capture=false device=%s boost=%v volume=%d", msg.MicDevice, msg.MicBoost, msg.MicVolume)
+		} else if err := s.audio.SetMicDevice(msg.MicDevice); err != nil {
 			s.reportMixerError(writer, "mic switch device="+msg.MicDevice, err)
 			return
+		} else {
+			diag.Printf("mic capture=%v device=%s boost=%v volume=%d", msg.CaptureMic, msg.MicDevice, msg.MicBoost, msg.MicVolume)
 		}
-		diag.Printf("mic capture=%v device=%s boost=%v volume=%d", msg.CaptureMic, msg.MicDevice, msg.MicBoost, msg.MicVolume)
 		s.mixer.ClearError()
 		s.mixer.SetMicBoost(msg.CaptureMic, msg.MicVolume, msg.MicDevice, msg.MicBoost)
 		s.audio.SetMicBoost(msg.MicBoost)

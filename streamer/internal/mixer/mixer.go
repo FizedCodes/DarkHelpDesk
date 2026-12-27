@@ -31,14 +31,30 @@ type State struct {
 	Error        string
 }
 
+// Snapshot is a lock-free copy of mixer state for broadcasts and fingerprints.
+type Snapshot struct {
+	Master       int
+	Muted        bool
+	CaptureMic   bool
+	MicVolume    int
+	MicDevice    string
+	MicBoost     bool
+	DetectedMic  string
+	OutputDevice string
+	Sessions     []Session
+	Mics         []Mic
+	Outputs      []Mic
+	Error        string
+}
+
 func New() *State {
 	return &State{Master: 100, MicVolume: 80, CaptureMic: false, MicDevice: "auto", OutputDevice: "auto"}
 }
 
-func (s *State) Snapshot() State {
+func (s *State) Snapshot() Snapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := State{
+	return Snapshot{
 		Master:       s.Master,
 		Muted:        s.Muted,
 		CaptureMic:   s.CaptureMic,
@@ -52,7 +68,6 @@ func (s *State) Snapshot() State {
 		Outputs:      append([]Mic(nil), s.Outputs...),
 		Error:        s.Error,
 	}
-	return out
 }
 
 func (s *State) SetMaster(volume int, muted bool) {
