@@ -40,6 +40,7 @@ describe("Console and Live Logs dock", () => {
     expect(layout).toContain('{ to: "/settings", label: "Settings" }');
     expect(layout).not.toContain('{ to: "/console", label: "Console" }');
     expect(layout).not.toContain('{ to: "/logs", label: "Live Logs" }');
+    expect(layout).toContain("sidebar-collapsed");
     expect(layout).not.toContain("friend PC");
   });
 
@@ -125,6 +126,10 @@ describe("Console and Live Logs dock", () => {
     expect(drawer).toContain("tools-dock-resize");
     expect(drawer).toContain("<TerminalPane host={selected} fill />");
     expect(drawer).not.toContain("friend PC");
+
+    const css = await readFile(path.join(root, "client/src/index.css"), "utf8");
+    expect(css).toContain(".sidebar-collapsed .log-drawer");
+    expect(css).toContain("left: 16px");
 
     expect(fleet).toContain('openDock("console")');
     expect(fleet).not.toContain('to={withHostParam("/console"');

@@ -220,6 +220,10 @@ select {
   padding: 8px 12px 12px;
 }
 
+.sidebar-collapsed .log-drawer {
+  left: 16px;
+}
+
 .tools-dock-resize {
   display: block;
   width: 100%;
