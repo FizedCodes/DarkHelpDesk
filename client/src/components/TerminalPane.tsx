@@ -3,6 +3,7 @@ import { Terminal } from "@xterm/xterm";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import type { FriendHost, JobRecord } from "../types";
+import { CONSOLE_STAGES, StageLoader } from "./StageLoader";
 import { useSilent } from "./SilentContext";
 
 const SNIPPETS = [
@@ -276,26 +277,14 @@ export function TerminalPane({
           </div>
         </div>
       ) : null}
-      {connecting || (progress && progress.percent < 100) ? (
-        <div className="panel p-3">
-          <div className="mb-2 flex items-center justify-between text-sm">
-            <span>
-              Stage {progress?.stage ?? 1}/{progress?.total ?? 4}: {progress?.label ?? "Opening SOCKS5 tunnel"}
-            </span>
-            <span className="text-xs text-[var(--muted)]">{Math.round(progress?.percent ?? 8)}%</span>
-          </div>
-          <div className="ssh-steps mb-2">
-            {["Opening SOCKS5 tunnel", "SSH handshake", "Authenticating", "Shell ready"].map((label, index) => (
-              <div key={label} className={`ssh-step ${(progress?.stage ?? 1) > index + 1 ? "ssh-step-done" : (progress?.stage ?? 1) === index + 1 ? "ssh-step-active" : ""}`}>
-                {index + 1}. {label}
-              </div>
-            ))}
-          </div>
-          <div className="h-2 overflow-hidden rounded bg-[#0f131a]">
-            <div className="h-2 rounded bg-[var(--accent)]" style={{ width: `${Math.max(6, progress?.percent ?? 8)}%` }} />
-          </div>
-        </div>
-      ) : null}
+      <StageLoader
+        active={connecting || Boolean(progress && progress.percent < 100)}
+        stages={CONSOLE_STAGES}
+        stage={progress?.stage ?? 1}
+        total={progress?.total ?? 4}
+        label={progress?.label ?? "Opening SOCKS5 tunnel"}
+        percent={progress?.percent ?? 8}
+      />
       <div className={`terminal-snippets flex gap-2 ${fill ? "overflow-x-auto pb-1" : "flex-wrap"}`}>
         {SNIPPETS.map((snippet) => (
           <button

@@ -8,6 +8,7 @@ import { useHosts } from "../components/HostContext";
 import { Lightbox } from "../components/Lightbox";
 import { LogView } from "../components/LogView";
 import { ProgressBanner } from "../components/ProgressBanner";
+import { FIXES_STAGES, SCREENSHOT_STAGES, StageLoader } from "../components/StageLoader";
 import { useRelay } from "../components/RelayContext";
 import { useSilent } from "../components/SilentContext";
 import { useToolsDock } from "../components/ToolsDockContext";
@@ -32,12 +33,10 @@ export function FleetPage() {
   const [actionHost, setActionHost] = useState<FriendHost | null>(null);
   const [scanHost, setScanHost] = useState<FriendHost | null>(null);
   const [scanLines, setScanLines] = useState<string[]>([]);
-  const [scanStarted, setScanStarted] = useState<string | null>(null);
   const [scanRunning, setScanRunning] = useState(false);
   const [shotHost, setShotHost] = useState<FriendHost | null>(null);
   const [shots, setShots] = useState<string[]>([]);
   const [shotStatus, setShotStatus] = useState("");
-  const [shotStarted, setShotStarted] = useState<string | null>(null);
   const [shotRunning, setShotRunning] = useState(false);
   const [lightbox, setLightbox] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -124,7 +123,6 @@ export function FleetPage() {
     setScanHost(host);
     setScanLines([]);
     setScanRunning(true);
-    setScanStarted(new Date().toISOString());
     const data = await api<{ job: JobRecord }>(`/api/hosts/${host.id}/scan`, { method: "POST" });
     scanSource.current?.close();
     const source = openEventSource(
@@ -148,7 +146,6 @@ export function FleetPage() {
     setShots([]);
     setShotMeta([]);
     setShotRunning(true);
-    setShotStarted(new Date().toISOString());
     setShotStatus("Capturing displays...");
     try {
       const data = await api<{ job: JobRecord }>(`/api/hosts/${host.id}/screenshot`, {
@@ -464,7 +461,7 @@ export function FleetPage() {
                 Close
               </button>
             </div>
-            <ProgressBanner active={scanRunning} label="Silent Scan running" startedAt={scanStarted} detail={scanLines.at(-1) ?? "Connecting over SSH"} />
+            <StageLoader active={scanRunning} stages={FIXES_STAGES} detail={scanLines.at(-1) ?? "Connecting over SSH"} />
             <LogView lines={scanLines} className="min-h-0 flex-1" />
           </div>
         </div>
@@ -484,7 +481,7 @@ export function FleetPage() {
                 Close
               </button>
             </div>
-            <ProgressBanner active={shotRunning} label="Grabbing silent multi-monitor screenshots" startedAt={shotStarted} detail={shotStatus} />
+            <StageLoader active={shotRunning} stages={SCREENSHOT_STAGES} detail={shotStatus} />
             <div className="mb-3">
               <button
                 className="btn"

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, openEventSource } from "../../api";
 import type { ActionPreset, FriendHost, JobRecord } from "../../types";
 import { useConfirm } from "../ConfirmDialog";
+import { FIXES_STAGES, StageLoader } from "../StageLoader";
 import { useSilent } from "../SilentContext";
 import { MobileOutputBox } from "./MobileOutputBox";
 
@@ -98,6 +99,10 @@ export function MobileFixesTab({ host }: { host: FriendHost }) {
         >
           {silentMode ? "Silent Fix" : "Visible Fix"}
         </button>
+      </div>
+
+      <div className="mt-3">
+        <StageLoader active={busy || jobState === "running"} stages={FIXES_STAGES} />
       </div>
 
       {jobState ? (

@@ -8,7 +8,7 @@ import { useDesktopSession } from "../components/DesktopSessionContext";
 import { useHostPicker } from "../components/HostPicker";
 import { useHosts } from "../components/HostContext";
 import { Lightbox } from "../components/Lightbox";
-import { ProgressBanner } from "../components/ProgressBanner";
+import { DESKTOP_STAGES, SCREENSHOT_STAGES, StageLoader } from "../components/StageLoader";
 import { useRelay } from "../components/RelayContext";
 import { attachWebrtcViewer, type WebrtcViewerHandle } from "../webrtcSession";
 import { createReconnectController, VIEWER_REPLACED_MESSAGE, type ReconnectController, type ReconnectReason } from "../webrtcReconnect";
@@ -62,7 +62,21 @@ interface VncProgress {
 type SessionStatus = "Idle" | "Connecting" | "Live" | "Stalled" | "Disconnected";
 type Engine = "webrtc" | "vnc";
 
-export function DesktopPage({ popout = false, persist = false, mobile = false }: { popout?: boolean; persist?: boolean; mobile?: boolean }) {
+export function DesktopPage({
+  popout = false,
+  persist = false,
+  mobile = false,
+  landscapeTheater = false,
+  landscapeUi = false,
+  onToggleLandscapeUi,
+}: {
+  popout?: boolean;
+  persist?: boolean;
+  mobile?: boolean;
+  landscapeTheater?: boolean;
+  landscapeUi?: boolean;
+  onToggleLandscapeUi?: () => void;
+}) {
   const { selected } = useHostPicker();
   const { reloadHosts } = useHosts();
   const { relayEnabled } = useRelay();
@@ -112,7 +126,6 @@ export function DesktopPage({ popout = false, persist = false, mobile = false }:
   const [shots, setShots] = useState<string[]>([]);
   const [shotStatus, setShotStatus] = useState("");
   const [shotRunning, setShotRunning] = useState(false);
-  const [shotStarted, setShotStarted] = useState<string | null>(null);
   const [shotOpen, setShotOpen] = useState(false);
   const [lightbox, setLightbox] = useState<string | null>(null);
   const [device, setDevice] = useState<DeviceIdentity | null>(null);
@@ -126,6 +139,7 @@ export function DesktopPage({ popout = false, persist = false, mobile = false }:
   const [previewCache, setPreviewCache] = useState<CachedCapture | null>(null);
   const [previewBusy, setPreviewBusy] = useState(false);
   const [controlsOpen, setControlsOpen] = useState(false);
+  const [landscapePillDimmed, setLandscapePillDimmed] = useState(false);
   const mobilePrimaryApplied = useRef(false);
   const viewOnlyRef = useRef(viewOnly);
   const clickToTrackRef = useRef(clickToTrack);
@@ -547,7 +561,6 @@ export function DesktopPage({ popout = false, persist = false, mobile = false }:
     if (!selected) return;
     setShotOpen(true);
     setShotRunning(true);
-    setShotStarted(new Date().toISOString());
     setShotStatus("Capturing displays...");
     setShots([]);
     try {
@@ -851,13 +864,44 @@ export function DesktopPage({ popout = false, persist = false, mobile = false }:
           </div>
         </div>
       ) : null}
-      <ProgressBanner
-        active={connecting}
-        label={progress?.label ?? "Starting Remote Desktop"}
-        percent={progress?.percent}
-        startedAt={progress?.startedAt}
-        detail={remoteDesktopProgressDetail(engine)}
-      />
+      {mobile && (landscapeTheater || landscapeUi) ? (
+        <div
+          className={`mobile-landscape-pill ${landscapePillDimmed ? "is-dimmed" : ""}`}
+          onClick={() => setLandscapePillDimmed(false)}
+        >
+          {audioSuspended ? (
+            <button
+              className="btn"
+              onClick={() => {
+                unlockDesktopAudio();
+                setAudioSuspended(shouldShowUnmutePrompt(desktopAudioState()));
+              }}
+            >
+              Unmute
+            </button>
+          ) : (
+            <button
+              className="btn"
+              onClick={() => {
+                const next = !localMuted;
+                setLocalMuted(next);
+                webrtcRef.current?.setLocalMuted(next);
+              }}
+            >
+              {localMuted ? "Unmute" : "Mute"}
+            </button>
+          )}
+          <button className="btn" onClick={() => setMixerOpen(true)}>
+            Audio
+          </button>
+          <button className="btn" onClick={() => setControlsOpen(true)}>
+            Controls
+          </button>
+          <button className="btn" onClick={() => onToggleLandscapeUi?.()}>
+            {landscapeUi ? "Hide UI" : "Show UI"}
+          </button>
+        </div>
+      ) : null}
       {mobile ? (
         <div className="mobile-rd-bar">
           <button className="btn btn-accent" onClick={() => void connect()} disabled={!selected || connecting}>
@@ -1114,9 +1158,6 @@ export function DesktopPage({ popout = false, persist = false, mobile = false }:
                 VNC
               </button>
             </div>
-            <button className="btn w-full" onClick={() => { setMixerOpen(true); setControlsOpen(false); }}>
-              Audio Mixer
-            </button>
             <button className="btn w-full" onClick={() => { setClipboardOpen((prev) => !prev); setControlsOpen(false); }}>
               Clipboard
             </button>
@@ -1198,7 +1239,23 @@ export function DesktopPage({ popout = false, persist = false, mobile = false }:
           </button>
         </div>
       ) : null}
-      <div ref={stageRef} className={`panel relative flex ${theaterMode || mobile ? "min-h-0" : "min-h-[62vh]"} flex-1 flex-col overflow-hidden ${live ? "desktop-live bg-black" : "desktop-preview bg-[#0b1016]"}`}>
+      <div
+        ref={stageRef}
+        className={`panel relative flex ${theaterMode || mobile ? "min-h-0" : "min-h-[62vh]"} flex-1 flex-col overflow-hidden ${live ? "desktop-live bg-black" : "desktop-preview bg-[#0b1016]"}`}
+        onClick={() => {
+          if (landscapeTheater) setLandscapePillDimmed((prev) => !prev);
+        }}
+      >
+        {connecting ? (
+          <div className="desktop-stage-loader">
+            <StageLoader
+              active={connecting}
+              stages={DESKTOP_STAGES}
+              percent={progress?.percent}
+              detail={remoteDesktopProgressDetail(engine)}
+            />
+          </div>
+        ) : null}
         {showPreview ? (
           <div className="absolute inset-0 z-10 flex gap-2 overflow-auto p-2">
             {(previewMonitors.length > 0 ? previewMonitors : orderedMonitors).length > 0 ? (
@@ -1323,7 +1380,7 @@ export function DesktopPage({ popout = false, persist = false, mobile = false }:
                 Close
               </button>
             </div>
-            <ProgressBanner active={shotRunning} label="Grabbing silent multi-monitor screenshots" startedAt={shotStarted} detail={shotStatus} />
+            <StageLoader active={shotRunning} stages={SCREENSHOT_STAGES} detail={shotStatus} />
             <div className="grid gap-3 md:grid-cols-2">
               {shots.map((rel) => (
                 <div key={rel} className="overflow-hidden rounded-lg border border-[var(--line)]">

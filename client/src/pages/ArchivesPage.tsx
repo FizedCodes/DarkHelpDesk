@@ -4,7 +4,7 @@ import { api, archiveRawUrl } from "../api";
 import { useConfirm } from "../components/ConfirmDialog";
 import { useHosts } from "../components/HostContext";
 import { Lightbox } from "../components/Lightbox";
-import { ProgressBanner } from "../components/ProgressBanner";
+import { SCREENSHOT_STAGES, StageLoader } from "../components/StageLoader";
 import { useRelay } from "../components/RelayContext";
 import { screenshotCacheUrl } from "../monitorLayout";
 import type { ArchiveFriend, CachedCapture, CaptureMetadata, JobRecord, MonitorLayout } from "../types";
@@ -44,7 +44,6 @@ export function ArchivesPage() {
   const [shotOpen, setShotOpen] = useState(false);
   const [shots, setShots] = useState<string[]>([]);
   const [shotStatus, setShotStatus] = useState("");
-  const [shotStarted, setShotStarted] = useState<string | null>(null);
   const [shotRunning, setShotRunning] = useState(false);
   const [shotMeta, setShotMeta] = useState<MonitorLayout[]>([]);
   const [compareCache, setCompareCache] = useState<{ latest: CachedCapture | null; previous: CachedCapture | null } | null>(null);
@@ -166,7 +165,6 @@ export function ArchivesPage() {
     setShots([]);
     setShotMeta([]);
     setShotRunning(true);
-    setShotStarted(new Date().toISOString());
     setShotStatus("Capturing displays...");
     try {
       const data = await api<{ job: JobRecord }>(`/api/hosts/${selectedHost.id}/screenshot`, {
@@ -208,7 +206,7 @@ export function ArchivesPage() {
   return (
     <div>
       {selectedHost ? (
-        <div className="panel mb-4 grid grid-cols-2 gap-2 p-3 md:hidden">
+        <div className="panel mb-4 grid grid-cols-2 gap-2 p-3 md:hidden dhd-archive-mobile-actions">
           <button className="btn btn-accent" onClick={() => void startShots()} disabled={shotRunning}>
             Grab Screenshot
           </button>
@@ -364,7 +362,7 @@ export function ArchivesPage() {
         </div>
       </div>
       {shotOpen ? (
-        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-3 md:hidden">
+        <div className="dhd-archive-mobile-sheet fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-3 md:hidden">
           <div className="panel max-h-[85vh] w-full overflow-auto p-3">
             <div className="mb-3 flex items-start justify-between gap-2">
               <div>
@@ -375,7 +373,7 @@ export function ArchivesPage() {
                 Close
               </button>
             </div>
-            <ProgressBanner active={shotRunning} label="Grabbing silent multi-monitor screenshots" startedAt={shotStarted} detail={shotStatus} />
+            <StageLoader active={shotRunning} stages={SCREENSHOT_STAGES} detail={shotStatus} />
             <div className="grid gap-3">
               {shots.map((rel) => {
                 const file = rel.split("/").pop() ?? rel;
@@ -395,7 +393,7 @@ export function ArchivesPage() {
       ) : null}
 
       {compareCache && selectedHost ? (
-        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-3 md:hidden">
+        <div className="dhd-archive-mobile-sheet fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-3 md:hidden">
           <div className="panel max-h-[85vh] w-full overflow-auto p-3">
             <div className="mb-3 flex items-center justify-between">
               <h2 className="font-semibold">Compare · {selectedHost.name}</h2>

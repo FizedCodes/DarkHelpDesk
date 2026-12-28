@@ -12,6 +12,7 @@ import {
 } from "../../mobileShell";
 import { useHosts } from "../HostContext";
 import { useSilent } from "../SilentContext";
+import { useIsMobileLandscape } from "../useMobileShell";
 import { MobileConsoleTab } from "./MobileConsoleTab";
 import { MobileDesktopTab } from "./MobileDesktopTab";
 import { MobileFixesTab } from "./MobileFixesTab";
@@ -30,6 +31,9 @@ export function MobileHubScreen() {
   const toolPage = isMobileToolPath(location.pathname);
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [desktopKept, setDesktopKept] = useState(tab === "desktop" && !toolPage);
+  const [landscapeUi, setLandscapeUi] = useState(false);
+  const landscape = useIsMobileLandscape();
+  const landscapeTheater = landscape && tab === "desktop" && !toolPage && !landscapeUi;
   const latency = host?.status?.latencyMs != null ? `${Math.round(host.status.latencyMs)}ms` : null;
 
   useEffect(() => {
@@ -50,6 +54,10 @@ export function MobileHubScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [host?.id]);
 
+  useEffect(() => {
+    if (!landscape || tab !== "desktop" || toolPage) setLandscapeUi(false);
+  }, [landscape, tab, toolPage]);
+
   const goTab = (next: MobileHubTab) => {
     if (!host) return;
     writeMobileHubTab(next);
@@ -61,7 +69,7 @@ export function MobileHubScreen() {
   };
 
   return (
-    <div className="mobile-shell mobile-shell-hub">
+    <div className={`mobile-shell mobile-shell-hub ${landscapeTheater ? "mobile-landscape-theater" : ""} ${landscape && landscapeUi && tab === "desktop" && !toolPage ? "mobile-landscape-ui" : ""}`}>
       <header className="mobile-topbar">
         <button className="mobile-fleet-back" onClick={goFleet}>
           {"< Fleet"}
@@ -81,7 +89,15 @@ export function MobileHubScreen() {
       </header>
 
       <main className={`mobile-main ${tab === "console" || tab === "desktop" ? "mobile-main-fill" : ""}`}>
-        {host && desktopKept ? <MobileDesktopTab host={host} active={tab === "desktop" && !toolPage} /> : null}
+        {host && desktopKept ? (
+          <MobileDesktopTab
+            host={host}
+            active={tab === "desktop" && !toolPage}
+            landscapeTheater={landscapeTheater}
+            landscapeUi={landscapeUi}
+            onToggleLandscapeUi={() => setLandscapeUi((prev) => !prev)}
+          />
+        ) : null}
         {!host ? <div className="panel p-6 text-[var(--muted)]">Add a PC from Fleet to open the control hub.</div> : null}
         {host && toolPage ? (
           <div className="mobile-tab-view">

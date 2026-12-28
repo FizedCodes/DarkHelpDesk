@@ -1,4 +1,10 @@
-import { desktopAudioState } from "./desktopAudio";
+import {
+  desktopAudioState,
+  ensureIosPlaybackElement,
+  playHtmlAudioSync,
+  releaseIosPlaybackElement,
+  shouldUseHtmlAudioPlayback,
+} from "./desktopAudio";
 
 export interface PcmPacket {
   sampleRate: number;
@@ -607,6 +613,129 @@ export async function createWorkletPlayer(ctx: AudioContext, destination: AudioN
       } catch {
         // ignore
       }
+    },
+  };
+}
+
+export interface HtmlAudioRoute {
+  destination: AudioNode;
+  usedHtmlAudio: boolean;
+  mediaDest: MediaStreamAudioDestinationNode | null;
+  audioEl: HTMLAudioElement | null;
+  fallbackToDestination: () => void;
+  cleanup: () => void;
+}
+
+export function canCreateMediaStreamDestination(ctx: AudioContext | null | undefined): boolean {
+  return Boolean(ctx && typeof ctx.createMediaStreamDestination === "function");
+}
+
+export function connectGainThroughHtmlAudio(options: {
+  ctx: AudioContext;
+  gain: GainNode;
+  audioEl?: HTMLAudioElement | null;
+  preferHtmlAudio?: boolean;
+}): HtmlAudioRoute {
+  const preferHtml = options.preferHtmlAudio ?? shouldUseHtmlAudioPlayback();
+  const fallback = () => {
+    try {
+      options.gain.disconnect();
+    } catch {
+      // ignore
+    }
+    try {
+      options.gain.connect(options.ctx.destination);
+    } catch {
+      // ignore
+    }
+  };
+
+  if (!preferHtml || !canCreateMediaStreamDestination(options.ctx)) {
+    options.gain.connect(options.ctx.destination);
+    return {
+      destination: options.ctx.destination,
+      usedHtmlAudio: false,
+      mediaDest: null,
+      audioEl: null,
+      fallbackToDestination: fallback,
+      cleanup: () => undefined,
+    };
+  }
+
+  let mediaDest: MediaStreamAudioDestinationNode | null = null;
+  try {
+    mediaDest = options.ctx.createMediaStreamDestination();
+  } catch {
+    mediaDest = null;
+  }
+  const audioEl = options.audioEl ?? ensureIosPlaybackElement();
+  if (!mediaDest || !audioEl) {
+    options.gain.connect(options.ctx.destination);
+    return {
+      destination: options.ctx.destination,
+      usedHtmlAudio: false,
+      mediaDest: null,
+      audioEl: null,
+      fallbackToDestination: fallback,
+      cleanup: () => undefined,
+    };
+  }
+
+  options.gain.connect(mediaDest);
+  try {
+    audioEl.srcObject = mediaDest.stream;
+  } catch {
+    fallback();
+    return {
+      destination: options.ctx.destination,
+      usedHtmlAudio: false,
+      mediaDest: null,
+      audioEl,
+      fallbackToDestination: fallback,
+      cleanup: () => undefined,
+    };
+  }
+
+  const playResult = playHtmlAudioSync(audioEl);
+  if (playResult && typeof playResult.catch === "function") {
+    void playResult.catch(() => {
+      fallback();
+    });
+  }
+
+  return {
+    destination: mediaDest,
+    usedHtmlAudio: true,
+    mediaDest,
+    audioEl,
+    fallbackToDestination: fallback,
+    cleanup: () => {
+      try {
+        options.gain.disconnect();
+      } catch {
+        // ignore
+      }
+      try {
+        mediaDest?.disconnect();
+      } catch {
+        // ignore
+      }
+      try {
+        audioEl.pause();
+      } catch {
+        // ignore
+      }
+      try {
+        audioEl.srcObject = null;
+      } catch {
+        // ignore
+      }
+      try {
+        audioEl.remove();
+      } catch {
+        // ignore
+      }
+      releaseIosPlaybackElement();
     },
   };
 }

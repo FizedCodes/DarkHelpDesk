@@ -122,7 +122,7 @@ select {
   background: rgba(230, 192, 123, 0.28);
 }
 
-@media (max-width: 767px) {
+@media (max-width: 767px), ((max-height: 500px) and (pointer: coarse)) {
   .action-drawer-shell {
     flex-direction: column;
   }
@@ -347,7 +347,7 @@ select {
   overflow: auto;
 }
 
-@media (max-width: 767px) {
+@media (max-width: 767px), ((max-height: 500px) and (pointer: coarse)) {
   .log-drawer {
     left: 16px;
     right: 12px;
@@ -377,16 +377,21 @@ select {
   }
 }
 
-.ssh-steps {
+.ssh-steps,
+.stage-loader-steps {
   display: grid;
   gap: 6px;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: 1fr 1fr;
 }
 
-@media (max-width: 720px) {
-  .ssh-steps {
-    grid-template-columns: 1fr 1fr;
-  }
+.stage-loader-bar {
+  background: linear-gradient(90deg, #7fd962, #3dd6c6);
+  box-shadow: 0 0 12px rgba(61, 214, 198, 0.55);
+  transition: width 180ms ease;
+}
+
+.stage-loader-compact {
+  margin: 0;
 }
 
 .ssh-step {
@@ -401,11 +406,13 @@ select {
   border-color: #2a6d66;
   color: #b8fff6;
   background: #163834;
+  box-shadow: 0 0 10px rgba(61, 214, 198, 0.38);
 }
 
 .ssh-step-done {
   border-color: #2f5a28;
   color: #c8f5b4;
+  box-shadow: 0 0 8px rgba(127, 217, 98, 0.22);
 }
 
 .status-pill-preview {
@@ -984,8 +991,12 @@ select {
 .mobile-rd-bar .btn {
   min-width: 0;
   min-height: 2.1rem;
-  padding: 0.28rem 0.35rem;
-  font-size: 0.75rem;
+  padding: 0.28rem 0.25rem;
+  padding-inline: 0.25rem;
+  font-size: clamp(0.72rem, 3.2vw, 0.85rem);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .mobile-monitor-row {
@@ -1124,7 +1135,49 @@ select {
 
 } /* @layer components */
 
-@media (max-width: 767px) {
+.desktop-stage-loader {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  background: rgba(8, 10, 14, 0.72);
+}
+
+.desktop-stage-loader .stage-loader {
+  width: min(28rem, 100%);
+}
+
+.mobile-landscape-pill {
+  position: fixed;
+  top: calc(0.45rem + env(safe-area-inset-top));
+  right: calc(0.45rem + env(safe-area-inset-right));
+  z-index: 60;
+  display: flex;
+  gap: 0.3rem;
+  padding: 0.28rem;
+  border: 1px solid rgba(61, 214, 198, 0.35);
+  border-radius: 999px;
+  background: rgba(12, 16, 22, 0.72);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  backdrop-filter: blur(10px);
+  transition: opacity 180ms ease;
+}
+
+.mobile-landscape-pill.is-dimmed {
+  opacity: 0.28;
+}
+
+.mobile-landscape-pill .btn {
+  min-height: 1.9rem;
+  padding: 0.2rem 0.55rem;
+  font-size: 0.72rem;
+  white-space: nowrap;
+}
+
+@media (max-width: 767px), ((max-height: 500px) and (pointer: coarse)) {
   html,
   body,
   #root {
@@ -1154,5 +1207,84 @@ select {
     overscroll-behavior: contain;
     -webkit-overflow-scrolling: touch;
     padding-bottom: calc(1rem + env(safe-area-inset-bottom));
+  }
+}
+
+@media (max-height: 500px) and (pointer: coarse) and (min-width: 768px) {
+  .dhd-process-cards {
+    display: grid !important;
+  }
+
+  .dhd-process-table {
+    display: none !important;
+  }
+
+  .dhd-archive-mobile-actions {
+    display: grid !important;
+  }
+
+  .dhd-archive-mobile-sheet {
+    display: flex !important;
+  }
+
+  .dhd-files-upload {
+    display: inline-flex !important;
+  }
+}
+
+@media (max-height: 500px) and (orientation: landscape) and (pointer: coarse) {
+  .mobile-shell-hub.mobile-landscape-theater .mobile-topbar,
+  .mobile-shell-hub.mobile-landscape-theater .mobile-bottom-nav,
+  .mobile-shell-hub.mobile-landscape-theater .mobile-rd-bar,
+  .mobile-shell-hub.mobile-landscape-theater .mobile-monitor-row,
+  .mobile-shell-hub.mobile-landscape-theater .mobile-trackpad-deck,
+  .mobile-shell-hub.mobile-landscape-theater .rd-error {
+    display: none !important;
+  }
+
+  .mobile-shell-hub.mobile-landscape-theater .mobile-main,
+  .mobile-shell-hub.mobile-landscape-theater .mobile-desktop-tab,
+  .mobile-shell-hub.mobile-landscape-theater .mobile-desktop-zoom-clip,
+  .mobile-shell-hub.mobile-landscape-theater .mobile-desktop-zoom-stage,
+  .mobile-shell-hub.mobile-landscape-theater .mobile-desktop-embed,
+  .mobile-shell-hub.mobile-landscape-theater .mobile-desktop-embed > div {
+    padding: 0 !important;
+    margin: 0 !important;
+    width: 100vw;
+    height: 100dvh;
+    max-height: 100dvh;
+    background: #000;
+  }
+
+  .mobile-shell-hub.mobile-landscape-theater .desktop-live,
+  .mobile-shell-hub.mobile-landscape-theater .desktop-preview,
+  .mobile-shell-hub.mobile-landscape-theater canvas {
+    background: #000;
+  }
+
+  .mobile-shell-hub.mobile-landscape-theater canvas {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+  }
+
+  .mobile-shell-hub.mobile-landscape-ui .mobile-topbar {
+    display: flex !important;
+  }
+
+  .mobile-shell-hub.mobile-landscape-ui .mobile-bottom-nav {
+    display: grid !important;
+  }
+
+  .mobile-shell-hub.mobile-landscape-ui .mobile-rd-bar {
+    display: grid !important;
+  }
+
+  .mobile-shell-hub.mobile-landscape-ui .mobile-monitor-row {
+    display: flex !important;
+  }
+
+  .mobile-shell-hub.mobile-landscape-ui .mobile-trackpad-deck {
+    display: flex !important;
   }
 }

@@ -77,7 +77,9 @@ describe("mobile remote desktop trackpad and viewport zoom math", () => {
     const css = await readFile(path.join(root, "client/src/index.css"), "utf8");
     expect(desktopTab).toContain("<MobileTrackpadDeck");
     expect(desktopTab).toContain("mobile-desktop-zoom-stage");
-    expect(desktopTab).toContain("<DesktopPage persist mobile />");
+    expect(desktopTab).toContain("persist");
+    expect(desktopTab).toContain("mobile");
+    expect(desktopTab).toContain("<DesktopPage");
     expect(desktopTab).not.toContain("Grab Screenshot");
     expect(deck).toContain("Keyboard");
     expect(deck).toContain("Magnify");

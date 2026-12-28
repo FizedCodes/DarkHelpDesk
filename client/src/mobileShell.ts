@@ -2,6 +2,9 @@ import { withHostParam } from "./hostQuery";
 import type { ToolsDockMode } from "./toolsDock";
 
 export const MOBILE_SHELL_MAX_PX = 767;
+export const MOBILE_LANDSCAPE_MAX_HEIGHT_PX = 500;
+export const MOBILE_SHELL_MEDIA_QUERY = "(max-width: 767px), ((max-height: 500px) and (pointer: coarse))";
+export const MOBILE_LANDSCAPE_MEDIA_QUERY = "(max-height: 500px) and (orientation: landscape) and (pointer: coarse)";
 export const MOBILE_HUB_TAB_KEY = "dhd.mobileHubTab";
 export const MOBILE_CONSOLE_MODE_KEY = "dhd.mobileConsoleMode";
 
@@ -21,7 +24,75 @@ export function isMobileShellWidth(width: number): boolean {
   return Number.isFinite(width) && width > 0 && width < 768;
 }
 
+export function isCoarsePointer(pointer: string | null | undefined): boolean {
+  return pointer === "coarse";
+}
+
+export function isMobileViewport(options: {
+  width: number;
+  height: number;
+  pointer?: string | null;
+  pointerCoarse?: boolean;
+}): boolean {
+  if (isMobileShellWidth(options.width)) return true;
+  const coarse = options.pointerCoarse ?? isCoarsePointer(options.pointer);
+  return Boolean(coarse) && Number.isFinite(options.height) && options.height > 0 && options.height <= MOBILE_LANDSCAPE_MAX_HEIGHT_PX;
+}
+
+export function isMobileLandscapeViewport(options: {
+  width: number;
+  height: number;
+  pointer?: string | null;
+  pointerCoarse?: boolean;
+  orientation?: string | null;
+}): boolean {
+  const coarse = options.pointerCoarse ?? isCoarsePointer(options.pointer);
+  if (!coarse) return false;
+  if (!Number.isFinite(options.height) || options.height <= 0 || options.height > MOBILE_LANDSCAPE_MAX_HEIGHT_PX) return false;
+  if (options.orientation === "landscape") return true;
+  if (options.orientation === "portrait") return false;
+  return Number.isFinite(options.width) && options.width > options.height;
+}
+
+export function readViewportPointer(win: Pick<Window, "matchMedia"> | undefined = typeof window === "undefined" ? undefined : window): string {
+  if (!win?.matchMedia) return "fine";
+  try {
+    return win.matchMedia("(pointer: coarse)").matches ? "coarse" : "fine";
+  } catch {
+    return "fine";
+  }
+}
+
+export function readIsMobileViewport(
+  win: Pick<Window, "innerWidth" | "innerHeight" | "matchMedia"> | undefined = typeof window === "undefined" ? undefined : window,
+): boolean {
+  if (!win) return false;
+  return isMobileViewport({
+    width: win.innerWidth,
+    height: win.innerHeight,
+    pointer: readViewportPointer(win),
+  });
+}
+
+export function readIsMobileLandscape(
+  win: (Pick<Window, "innerWidth" | "innerHeight" | "matchMedia"> & { screen?: { orientation?: { type?: string } } }) | undefined = typeof window ===
+  "undefined"
+    ? undefined
+    : window,
+): boolean {
+  if (!win) return false;
+  const orientationType = win.screen?.orientation?.type ?? "";
+  const orientation = orientationType.startsWith("landscape") ? "landscape" : orientationType.startsWith("portrait") ? "portrait" : null;
+  return isMobileLandscapeViewport({
+    width: win.innerWidth,
+    height: win.innerHeight,
+    pointer: readViewportPointer(win),
+    orientation,
+  });
+}
+
 export function readMobileShellWidth(viewportWidth = typeof window === "undefined" ? 1024 : window.innerWidth): boolean {
+  if (typeof window !== "undefined" && viewportWidth === window.innerWidth) return readIsMobileViewport(window);
   return isMobileShellWidth(viewportWidth);
 }
 

@@ -22,6 +22,7 @@ import { AUDIO_WS_RETRY_MS, shouldRetryAudioSocket, webrtcViewerSocketUrl } from
 import {
   ICE_GRACE_MS,
   clientLocalGain,
+  connectGainThroughHtmlAudio,
   createBufferSourcePlayer,
   createDesktopAudioPlayer,
   iceStateFailed,
@@ -35,6 +36,7 @@ import {
   shouldPreferBufferAudioPlayer,
   streamStalled,
   videoStalled,
+  type HtmlAudioRoute,
   type PcmPlayer,
 } from "./webrtcAudio";
 import {
@@ -105,6 +107,7 @@ export async function attachWebrtcViewer(options: {
   const assembler = new ChunkAssembler();
   let audioCtx: AudioContext | null = desktopAudioContext();
   let gain: GainNode | null = null;
+  let htmlAudioRoute: HtmlAudioRoute | null = null;
   let player: PcmPlayer | null = null;
   let localMuted = false;
   let frames = 0;
@@ -233,7 +236,11 @@ export async function attachWebrtcViewer(options: {
     if (!gain) {
       gain = audioCtx.createGain();
       gain.gain.value = clientLocalGain(localMuted);
-      gain.connect(audioCtx.destination);
+      htmlAudioRoute = connectGainThroughHtmlAudio({
+        ctx: audioCtx,
+        gain,
+        preferHtmlAudio: shouldPreferBufferAudioPlayer(),
+      });
     }
     if (!player && gain) {
       player = createBufferSourcePlayer(audioCtx, gain);
@@ -854,6 +861,8 @@ export async function attachWebrtcViewer(options: {
       clearIceGrace();
       player?.close();
       player = null;
+      htmlAudioRoute?.cleanup();
+      htmlAudioRoute = null;
       resetDesktopAudioDiagnostics();
       controlRoot.removeEventListener("mousemove", onMove);
       controlRoot.removeEventListener("mousedown", onDown);
@@ -883,6 +892,7 @@ export async function attachWebrtcViewer(options: {
       } catch {
         // ignore
       }
+      gain = null;
     },
   };
 }

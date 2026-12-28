@@ -2,7 +2,19 @@ import { DesktopPage } from "../../pages/DesktopPage";
 import type { FriendHost } from "../../types";
 import { MobileTrackpadDeck } from "./MobileTrackpadDeck";
 
-export function MobileDesktopTab({ host, active }: { host: FriendHost; active: boolean }) {
+export function MobileDesktopTab({
+  host,
+  active,
+  landscapeTheater = false,
+  landscapeUi = false,
+  onToggleLandscapeUi,
+}: {
+  host: FriendHost;
+  active: boolean;
+  landscapeTheater?: boolean;
+  landscapeUi?: boolean;
+  onToggleLandscapeUi?: () => void;
+}) {
   return (
     <div
       className={`mobile-desktop-tab ${active ? "" : "hidden"}`}
@@ -13,11 +25,17 @@ export function MobileDesktopTab({ host, active }: { host: FriendHost; active: b
       <div className="mobile-desktop-zoom-clip">
         <div className="mobile-desktop-zoom-stage">
           <div className="mobile-desktop-embed">
-            <DesktopPage persist mobile />
+            <DesktopPage
+              persist
+              mobile
+              landscapeTheater={landscapeTheater}
+              landscapeUi={landscapeUi}
+              onToggleLandscapeUi={onToggleLandscapeUi}
+            />
           </div>
         </div>
       </div>
-      <MobileTrackpadDeck active={active} />
+      <MobileTrackpadDeck active={active && !landscapeTheater} />
     </div>
   );
 }

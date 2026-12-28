@@ -3,7 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { api } from "../api";
 import { useConfirm } from "../components/ConfirmDialog";
 import { useHostPicker } from "../components/HostPicker";
-import { ProgressBanner } from "../components/ProgressBanner";
+import { PROCESSES_STAGES, StageLoader } from "../components/StageLoader";
 import { useRelay } from "../components/RelayContext";
 import { withHostParam } from "../hostQuery";
 import { isProtectedProcess } from "../processGuard";
@@ -40,7 +40,6 @@ export function ProcessesPage() {
   const [snapshot, setSnapshot] = useState<ProcessSnapshot | null>(null);
   const [load, setLoad] = useState<SystemLoad | null>(null);
   const [loading, setLoading] = useState(false);
-  const [startedAt, setStartedAt] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [query, setQuery] = useState("");
@@ -73,7 +72,6 @@ export function ProcessesPage() {
       const seq = ++requestSeq.current;
       inFlight.current = true;
       setLoading(true);
-      setStartedAt(new Date().toISOString());
       try {
         const data = await api<ProcessSnapshot>(`/api/hosts/${hostId}/processes`);
         if (seq === requestSeq.current) {
@@ -208,7 +206,7 @@ export function ProcessesPage() {
         </div>
       </div>
 
-      <ProgressBanner active={loading} label="Refreshing process snapshot" startedAt={startedAt} detail="Sampling CPU, RAM, GPU, and disk over SSH" />
+      <StageLoader active={loading} stages={PROCESSES_STAGES} detail="Sampling CPU, RAM, GPU, and disk over SSH" />
 
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <input
@@ -245,7 +243,7 @@ export function ProcessesPage() {
       {error ? <p className="mb-3 text-sm text-[var(--danger)]">{error}</p> : null}
       {notice ? <p className="mb-3 text-sm text-[var(--ok)]">{notice}</p> : null}
 
-      <div className="grid gap-2 md:hidden">
+      <div className="grid gap-2 md:hidden dhd-process-cards">
         {rows.map((proc) => {
           const locked = proc.isProtected || isProtectedProcess(proc.name, proc.pid);
           return (
@@ -279,7 +277,7 @@ export function ProcessesPage() {
         ) : null}
       </div>
 
-      <div className="panel hidden min-h-0 min-w-0 flex-1 overflow-auto md:block">
+      <div className="panel hidden min-h-0 min-w-0 flex-1 overflow-auto md:block dhd-process-table">
         <table className="w-full table-fixed text-sm">
           <colgroup>
             <col className="w-[18%]" />

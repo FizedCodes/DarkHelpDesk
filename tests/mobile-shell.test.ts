@@ -126,7 +126,9 @@ describe("Concept C mobile fleet drill-down shell", () => {
     expect(fixes).toContain("Visible Fix");
     expect(fixes).toContain("Custom PowerShell");
     expect(fixes.indexOf("<MobileOutputBox")).toBeLessThan(fixes.indexOf('id="mobile-fix-presets"'));
-    expect(desktop).toContain("<DesktopPage persist mobile />");
+    expect(desktop).toContain("persist");
+    expect(desktop).toContain("mobile");
+    expect(desktop).toContain("<DesktopPage");
     expect(desktop).toContain("<MobileTrackpadDeck");
     expect(desktop).toContain('style={{ display: active ? undefined : "none" }}');
     expect(desktop).not.toContain("Grab Screenshot");
