@@ -1,5 +1,6 @@
 import http from "node:http";
 import https from "node:https";
+import net from "node:net";
 import tls from "node:tls";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
@@ -30,7 +31,7 @@ export function stripFrameHeaders(headers: http.IncomingHttpHeaders): http.Outgo
     const lower = key.toLowerCase();
     if (HOP_BY_HOP.has(lower)) continue;
     if (lower === "x-frame-options") continue;
-    if (lower === "content-security-policy") {
+    if (lower === "content-security-policy" || lower === "content-security-policy-report-only") {
       const cleaned = stripFrameAncestors(Array.isArray(value) ? value.join("; ") : String(value));
       if (cleaned) out[key] = cleaned;
       continue;
@@ -78,11 +79,18 @@ export function createTunnelHttpServer(
   return server;
 }
 
+export function tlsServerName(targetHost: string): string | undefined {
+  const host = targetHost.trim();
+  if (!host || net.isIP(host)) return undefined;
+  return host;
+}
+
 export async function proxyRootHttp(
   tunnels: TunnelManager,
   tunnelId: string,
   req: IncomingMessage,
   res: ServerResponse,
+  mode: "root" | "preview" = "root",
 ): Promise<void> {
   const live = tunnels.getLive(tunnelId);
   if (!live) {
@@ -114,8 +122,9 @@ export async function proxyRootHttp(
     const socket = useTls ? (tlsSocket = await wrapTls(stream, live.targetIp)) : stream;
 
     await new Promise<void>((resolve, reject) => {
-      const headers = filterRequestHeaders(req.headers, live);
+      const headers = filterRequestHeaders(req.headers, live, mode === "preview");
       const requestFn = useTls ? https.request : http.request;
+      const servername = tlsServerName(live.targetIp);
       const upstream = requestFn(
         {
           host: live.targetIp,
@@ -126,10 +135,25 @@ export async function proxyRootHttp(
           agent: false,
           createConnection: () => socket as never,
           rejectUnauthorized: false,
-          servername: live.targetIp,
+          ...(servername ? { servername } : {}),
         },
         (upstreamRes) => {
-          const outHeaders = rewriteResponseHeaders(upstreamRes.headers, live);
+          const outHeaders = rewriteResponseHeaders(upstreamRes.headers, live, mode);
+          const contentType = String(upstreamRes.headers["content-type"] ?? "");
+          if (mode === "preview" && /text\/html/i.test(contentType)) {
+            const chunks: Buffer[] = [];
+            upstreamRes.on("data", (chunk: Buffer) => chunks.push(chunk));
+            upstreamRes.on("end", () => {
+              const html = injectBaseHref(rewriteHtmlUrls(Buffer.concat(chunks).toString("utf8"), live.id), live.id);
+              delete outHeaders["content-length"];
+              delete outHeaders["content-encoding"];
+              res.writeHead(upstreamRes.statusCode ?? 502, outHeaders);
+              res.end(html);
+              resolve();
+            });
+            upstreamRes.on("error", reject);
+            return;
+          }
           res.writeHead(upstreamRes.statusCode ?? 502, outHeaders);
           upstreamRes.pipe(res);
           upstreamRes.on("end", resolve);
@@ -218,34 +242,52 @@ export async function proxyRootUpgrade(
   }
 }
 
-function wrapTls(stream: ClientChannel, servername: string): Promise<tls.TLSSocket> {
+function wrapTls(stream: ClientChannel, targetHost: string): Promise<tls.TLSSocket> {
   return new Promise((resolve, reject) => {
+    const servername = tlsServerName(targetHost);
     const tlsSocket = tls.connect({
       socket: stream as unknown as Duplex,
       rejectUnauthorized: false,
-      servername,
+      ...(servername ? { servername } : {}),
     });
     tlsSocket.once("secureConnect", () => resolve(tlsSocket));
     tlsSocket.once("error", reject);
   });
 }
 
-function filterRequestHeaders(headers: IncomingMessage["headers"], live: LiveTunnel): http.OutgoingHttpHeaders {
+function filterRequestHeaders(
+  headers: IncomingMessage["headers"],
+  live: LiveTunnel,
+  dropEncoding = false,
+): http.OutgoingHttpHeaders {
   const out: http.OutgoingHttpHeaders = {};
   for (const [key, value] of Object.entries(headers)) {
     if (value === undefined) continue;
-    if (HOP_BY_HOP.has(key.toLowerCase())) continue;
+    const lower = key.toLowerCase();
+    if (HOP_BY_HOP.has(lower)) continue;
+    if (dropEncoding && lower === "accept-encoding") continue;
     out[key] = value;
   }
   out.host = `${live.targetIp}:${live.targetPort}`;
   return out;
 }
 
-function rewriteResponseHeaders(headers: IncomingMessage["headers"], live: LiveTunnel): http.OutgoingHttpHeaders {
+function rewriteResponseHeaders(
+  headers: IncomingMessage["headers"],
+  live: LiveTunnel,
+  mode: "root" | "preview" = "root",
+): http.OutgoingHttpHeaders {
   const out = stripFrameHeaders(headers);
   const location = headers.location;
   if (typeof location === "string") {
-    out.location = rewriteRootLocation(location, live);
+    out.location = mode === "preview" ? rewriteLocation(location, live) : rewriteRootLocation(location, live);
+  }
+  if (mode === "preview") {
+    const cookies = headers["set-cookie"];
+    if (cookies) {
+      const list = Array.isArray(cookies) ? cookies : [cookies];
+      out["set-cookie"] = list.map((cookie) => rewriteSetCookie(cookie, live.id));
+    }
   }
   return out;
 }
@@ -267,27 +309,92 @@ export function proxyPrefix(tunnelId: string): string {
   return `/api/tunnels/${tunnelId}/proxy`;
 }
 
+export function previewPrefix(tunnelId: string): string {
+  return `/api/tunnels/${tunnelId}/preview`;
+}
+
 export function stripProxyPrefix(urlPath: string, tunnelId: string): string {
-  const prefix = proxyPrefix(tunnelId);
-  if (urlPath === prefix || urlPath === `${prefix}/`) return "/";
-  if (urlPath.startsWith(`${prefix}/`)) return urlPath.slice(prefix.length) || "/";
-  return urlPath.startsWith("/") ? urlPath : `/${urlPath}`;
+  return stripMountedPrefix(urlPath, proxyPrefix(tunnelId));
+}
+
+export function stripPreviewPrefix(urlPath: string, tunnelId: string): string {
+  return stripMountedPrefix(urlPath, previewPrefix(tunnelId));
+}
+
+function stripMountedPrefix(urlPath: string, prefix: string): string {
+  const qIndex = urlPath.indexOf("?");
+  const path = qIndex === -1 ? urlPath : urlPath.slice(0, qIndex);
+  const query = qIndex === -1 ? "" : urlPath.slice(qIndex);
+  if (path === prefix || path === `${prefix}/`) return `/${query}`;
+  if (path.startsWith(`${prefix}/`)) return `${path.slice(prefix.length) || "/"}${query}`;
+  const normalized = path.startsWith("/") ? path : `/${path}`;
+  return `${normalized}${query}`;
 }
 
 export function rewriteLocation(location: string, tunnel: { id: string; targetIp: string; targetPort: number }): string {
-  return rewriteRootLocation(location, tunnel as LiveTunnel);
+  const prefix = previewPrefix(tunnel.id);
+  const join = (pathname: string, search = "", hash = "") => {
+    const path = pathname.startsWith("/") ? pathname : `/${pathname}`;
+    return `${prefix}${path}${search}${hash}`;
+  };
+  if (location.startsWith("/") && !location.startsWith("//")) return join(location);
+  try {
+    const parsed = new URL(location, `http://${tunnel.targetIp}:${tunnel.targetPort}`);
+    if (
+      parsed.hostname === tunnel.targetIp ||
+      parsed.hostname === "127.0.0.1" ||
+      parsed.hostname === "localhost" ||
+      parsed.hostname === "::1"
+    ) {
+      return join(parsed.pathname || "/", parsed.search, parsed.hash);
+    }
+    return location;
+  } catch {
+    return location;
+  }
 }
 
-export function rewriteSetCookie(cookie: string, _tunnelId: string): string {
-  return cookie;
+export function rewriteSetCookie(cookie: string, tunnelId: string): string {
+  const prefix = previewPrefix(tunnelId);
+  const parts = cookie
+    .split(";")
+    .map((part) => part.trim())
+    .filter(Boolean);
+  const [nameValue, ...attrs] = parts;
+  if (!nameValue) return cookie;
+  const kept = [nameValue];
+  let pathSet = false;
+  for (const attr of attrs) {
+    const eq = attr.indexOf("=");
+    const key = (eq === -1 ? attr : attr.slice(0, eq)).trim();
+    const value = eq === -1 ? "" : attr.slice(eq + 1).trim();
+    if (/^domain$/i.test(key)) continue;
+    if (/^path$/i.test(key)) {
+      const scoped = !value || value === "/" ? prefix : `${prefix}${value.startsWith("/") ? value : `/${value}`}`;
+      kept.push(`Path=${scoped}`);
+      pathSet = true;
+      continue;
+    }
+    kept.push(eq === -1 ? key : `${key}=${value}`);
+  }
+  if (!pathSet) kept.push(`Path=${prefix}`);
+  return kept.join("; ");
 }
 
-export function injectBaseHref(html: string, _tunnelId: string): string {
-  return html;
+export function injectBaseHref(html: string, tunnelId: string): string {
+  const tag = `<base href="${previewPrefix(tunnelId)}/">`;
+  if (/<base\b/i.test(html)) return html.replace(/<base\b[^>]*>/i, tag);
+  if (/<head[^>]*>/i.test(html)) return html.replace(/<head[^>]*>/i, (open) => `${open}${tag}`);
+  if (/<html[^>]*>/i.test(html)) return html.replace(/<html[^>]*>/i, (open) => `${open}<head>${tag}</head>`);
+  return `${tag}${html}`;
 }
 
-export function rewriteHtmlUrls(html: string, _tunnelId: string): string {
-  return html;
+export function rewriteHtmlUrls(html: string, tunnelId: string): string {
+  const prefix = previewPrefix(tunnelId);
+  return html.replace(/\b(href|src|action)\s*=\s*(["'])(\/(?!\/)[^"']*)/gi, (_match, attr: string, quote: string, path: string) => {
+    if (path === prefix || path.startsWith(`${prefix}/`)) return `${attr}=${quote}${path}`;
+    return `${attr}=${quote}${prefix}${path}`;
+  });
 }
 
 export async function proxyTunnelHttp(
@@ -299,6 +406,28 @@ export async function proxyTunnelHttp(
   const original = req.url ?? "/";
   req.url = stripProxyPrefix(original, tunnelId);
   await proxyRootHttp(tunnels, tunnelId, req, res);
+}
+
+export async function proxyPreviewHttp(
+  tunnels: TunnelManager,
+  tunnelId: string,
+  req: IncomingMessage,
+  res: ServerResponse,
+): Promise<void> {
+  const original = (req as IncomingMessage & { originalUrl?: string }).originalUrl ?? req.url ?? "/";
+  req.url = stripPreviewPrefix(original, tunnelId);
+  await proxyRootHttp(tunnels, tunnelId, req, res, "preview");
+}
+
+export async function proxyPreviewUpgrade(
+  tunnels: TunnelManager,
+  tunnelId: string,
+  req: IncomingMessage,
+  socket: Duplex,
+  head: Buffer,
+): Promise<void> {
+  req.url = stripPreviewPrefix(req.url ?? "/", tunnelId);
+  await proxyRootUpgrade(tunnels, tunnelId, req, socket, head);
 }
 
 export async function proxyTunnelUpgrade(

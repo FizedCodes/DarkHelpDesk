@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import { useConfirm } from "../components/ConfirmDialog";
 import { useHostPicker } from "../components/HostPicker";
@@ -22,9 +22,22 @@ function tunnelRootUrl(tunnel: TunnelRecord): string {
   return `http://${window.location.hostname}:${tunnel.localPort}/`;
 }
 
+function previewHref(tunnelId: string, path: string): string {
+  const trimmed = path.trim() || "/";
+  const normalized = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
+  return `/api/tunnels/${tunnelId}/preview${normalized === "/" ? "/" : normalized}`;
+}
+
+function pathFromPreviewLocation(tunnelId: string, pathname: string, search: string): string {
+  const prefix = `/api/tunnels/${tunnelId}/preview`;
+  const rest = pathname.startsWith(prefix) ? pathname.slice(prefix.length) || "/" : pathname || "/";
+  return `${rest.startsWith("/") ? rest : `/${rest}`}${search}`;
+}
+
 export function TunnelPage() {
   const { selected } = useHostPicker();
   const { confirm } = useConfirm();
+  const iframeRef = useRef<HTMLIFrameElement>(null);
   const [gateway, setGateway] = useState<string | null>(null);
   const [targetIp, setTargetIp] = useState("192.168.1.1");
   const [targetPort, setTargetPort] = useState(80);
@@ -34,6 +47,8 @@ export function TunnelPage() {
   const [startedAt, setStartedAt] = useState<string | null>(null);
   const [previewId, setPreviewId] = useState<string | null>(null);
   const [previewHeight, setPreviewHeight] = useState(520);
+  const [previewPath, setPreviewPath] = useState("/");
+  const [frameSrc, setFrameSrc] = useState("");
 
   const refresh = async () => {
     const data = await api<{ tunnels: TunnelRecord[] }>("/api/tunnels");
@@ -54,6 +69,18 @@ export function TunnelPage() {
       })
       .catch(() => setGateway(null));
   }, [selected?.id]);
+
+  const preview = tunnels.find((tunnel) => tunnel.id === previewId) ?? tunnels[0];
+
+  useEffect(() => {
+    if (!preview) {
+      setFrameSrc("");
+      setPreviewPath("/");
+      return;
+    }
+    setPreviewPath("/");
+    setFrameSrc(previewHref(preview.id, "/"));
+  }, [preview?.id]);
 
   const openTunnel = async (ip: string, port: number) => {
     if (!selected) return;
@@ -87,11 +114,18 @@ export function TunnelPage() {
     await refresh();
   };
 
-  const preview = tunnels.find((tunnel) => tunnel.id === previewId) ?? tunnels[0];
-  const reachableHost = window.location.hostname;
-  const proxyUrl = preview ? (preview.httpPreview ? tunnelRootUrl(preview) : `${window.location.origin}${preview.proxyPath}`) : "";
-  const tcpAddress = preview ? `${reachableHost}:${preview.localPort}` : "";
+  const navigatePreview = (path: string) => {
+    if (!preview) return;
+    const next = path.trim() || "/";
+    const normalized = next.startsWith("/") ? next : `/${next}`;
+    setPreviewPath(normalized);
+    setFrameSrc(previewHref(preview.id, normalized));
+  };
 
+  const previewWindow = () => iframeRef.current?.contentWindow ?? null;
+  const reachableHost = window.location.hostname;
+  const sameOriginPreview = preview ? `${window.location.origin}${previewHref(preview.id, previewPath)}` : "";
+  const tcpAddress = preview ? `${reachableHost}:${preview.localPort}` : "";
   const previewable = useMemo(() => Boolean(preview), [preview]);
 
   return (
@@ -134,7 +168,7 @@ export function TunnelPage() {
               <div className="text-sm text-[var(--muted)]">
                 {tunnel.httpPreview ? (
                   <>
-                    Root preview: <span className="mono text-[var(--accent)]">{tunnelRootUrl(tunnel)}</span>
+                    Same-origin preview: <span className="mono text-[var(--accent)]">{previewHref(tunnel.id, "/")}</span>
                   </>
                 ) : (
                   <>
@@ -144,7 +178,7 @@ export function TunnelPage() {
               </div>
               <div className="text-xs text-[var(--muted)]">
                 {tunnel.httpPreview
-                  ? `HTTP reverse proxy on ${reachableHost}:${tunnel.localPort} · bound on 0.0.0.0 while the tunnel is open`
+                  ? `HTTPS preview on this dashboard · HTTP listener still available at ${tunnelRootUrl(tunnel)}`
                   : `Raw TCP on this dashboard host: ${reachableHost}:${tunnel.localPort}${tunnel.localHost === "127.0.0.1" ? " · bound to localhost unless BIND_HOST is a Tailscale IP" : ""}`}
               </div>
             </div>
@@ -152,7 +186,12 @@ export function TunnelPage() {
               <button className="btn" onClick={() => setPreviewId(tunnel.id)}>
                 Preview
               </button>
-              <a className="btn" href={tunnel.httpPreview ? tunnelRootUrl(tunnel) : tunnel.proxyPath} target="_blank" rel="noreferrer">
+              <a
+                className="btn"
+                href={tunnel.httpPreview ? previewHref(tunnel.id, "/") : tunnel.proxyPath}
+                target="_blank"
+                rel="noreferrer"
+              >
                 Open in new tab
               </a>
               <button className="btn btn-danger" onClick={() => void closeTunnel(tunnel)}>
@@ -164,36 +203,84 @@ export function TunnelPage() {
       </div>
       {preview && previewable ? (
         <div className="panel mt-4 p-3">
-          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-            <div className="text-sm">
-              Embedded preview · {preview.targetIp}:{preview.targetPort}
-            </div>
-            <div className="flex items-center gap-2">
-              <label className="text-xs text-[var(--muted)]">
-                Height
-                <input
-                  className="ml-2"
-                  type="range"
-                  min={280}
-                  max={900}
-                  value={previewHeight}
-                  onChange={(e) => setPreviewHeight(Number(e.target.value))}
-                />
-              </label>
-              <a className="btn" href={proxyUrl} target="_blank" rel="noreferrer">
-                Open in new tab
-              </a>
-            </div>
+          <div className="mb-2 flex flex-wrap items-center gap-2">
+            <button className="btn text-xs" type="button" onClick={() => previewWindow()?.history.back()}>
+              Back
+            </button>
+            <button className="btn text-xs" type="button" onClick={() => previewWindow()?.history.forward()}>
+              Forward
+            </button>
+            <button
+              className="btn text-xs"
+              type="button"
+              onClick={() => {
+                const win = previewWindow();
+                if (win) win.location.reload();
+                else navigatePreview(previewPath);
+              }}
+            >
+              Reload
+            </button>
+            <form
+              className="flex min-w-[12rem] flex-1 items-center gap-2"
+              onSubmit={(event) => {
+                event.preventDefault();
+                navigatePreview(previewPath);
+              }}
+            >
+              <input
+                className="input mono"
+                value={previewPath}
+                onChange={(event) => setPreviewPath(event.target.value)}
+                aria-label="Preview path"
+                placeholder="/"
+              />
+            </form>
+            <label className="text-xs text-[var(--muted)]">
+              Height
+              <input
+                className="ml-2"
+                type="range"
+                min={280}
+                max={900}
+                value={previewHeight}
+                onChange={(e) => setPreviewHeight(Number(e.target.value))}
+              />
+            </label>
+            <a className="btn" href={sameOriginPreview} target="_blank" rel="noreferrer">
+              Open in new tab
+            </a>
           </div>
           {preview.httpPreview || preview.targetPort === 80 || preview.targetPort === 443 ? (
-            <iframe title="LAN tunnel preview" src={tunnelRootUrl(preview)} className="w-full rounded-lg border border-[var(--line)] bg-white" style={{ height: previewHeight }} />
+            <iframe
+              ref={iframeRef}
+              title="LAN tunnel preview"
+              src={frameSrc || previewHref(preview.id, "/")}
+              className="w-full rounded-lg border border-[var(--line)] bg-white"
+              style={{ height: previewHeight }}
+              onLoad={() => {
+                try {
+                  const loc = iframeRef.current?.contentWindow?.location;
+                  if (!loc || !preview) return;
+                  setPreviewPath(pathFromPreviewLocation(preview.id, loc.pathname, loc.search));
+                } catch {
+                  // Ignore cross-origin reads if a page navigates away from the preview proxy.
+                }
+              }}
+            />
           ) : (
             <div className="rounded-lg border border-[var(--line)] p-4 text-sm text-[var(--muted)]">
               This port is treated as raw TCP. From a device that can reach DarkHelpDesk, connect to{" "}
               <span className="mono text-[var(--text)]">{tcpAddress}</span>. If the dashboard is bound to localhost, bind it to the Lab
-              Tailscale IP first. You can still try the HTTP proxy if the service speaks HTTP.
+              Tailscale IP first. You can still try the HTTP preview if the service speaks HTTP.
               <div className="mt-3">
-                <iframe title="LAN tunnel preview" src={preview.proxyPath} className="w-full rounded-lg border border-[var(--line)] bg-white" style={{ height: previewHeight }} />
+                <iframe
+                  ref={iframeRef}
+                  title="LAN tunnel preview"
+                  src={frameSrc || previewHref(preview.id, "/")}
+                  className="w-full rounded-lg border border-[var(--line)] bg-white"
+                  style={{ height: previewHeight }}
+                />
               </div>
             </div>
           )}

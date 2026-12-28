@@ -4,7 +4,7 @@ import { attachConsoleServer, createConsoleWss, upgradeConsole } from "./console
 import { loadEnv } from "./env.js";
 import { attachVncBridge, createVncWss, upgradeVnc } from "./remote/bridge.js";
 import { attachWebrtcBridge, createWebrtcWss, upgradeWebrtc } from "./remote/webrtc-bridge.js";
-import { proxyTunnelUpgrade } from "./remote/proxy.js";
+import { proxyPreviewUpgrade, proxyTunnelUpgrade } from "./remote/proxy.js";
 
 async function main(): Promise<void> {
   const env = loadEnv();
@@ -32,14 +32,16 @@ async function main(): Promise<void> {
       upgradeWebrtc(webrtcWss, req, socket, head);
       return;
     }
-    const proxyMatch = url.match(/^\/api\/tunnels\/([^/]+)\/proxy/);
+    const proxyMatch = url.match(/^\/api\/tunnels\/([^/]+)\/(proxy|preview)/);
     if (proxyMatch) {
       const token = readUpgradeToken(req);
       if (!ctx.auth.isValid(token)) {
         socket.destroy();
         return;
       }
-      void proxyTunnelUpgrade(ctx.remote.tunnels, decodeURIComponent(proxyMatch[1]), req, socket, head).catch(() => {
+      const tunnelId = decodeURIComponent(proxyMatch[1]);
+      const upgrade = proxyMatch[2] === "preview" ? proxyPreviewUpgrade : proxyTunnelUpgrade;
+      void upgrade(ctx.remote.tunnels, tunnelId, req, socket, head).catch(() => {
         socket.destroy();
       });
       return;

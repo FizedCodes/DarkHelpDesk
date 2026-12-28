@@ -173,9 +173,9 @@ describe("progress stores and proxy rewrites", () => {
 
   it("rewrites tunnel proxy locations, cookies, and HTML base paths", () => {
     expect(stripProxyPrefix("/api/tunnels/abc/proxy/cgi-bin/luci", "abc")).toBe("/cgi-bin/luci");
-    expect(rewriteLocation("/login", { id: "abc", targetIp: "192.168.1.1", targetPort: 80 })).toBe("/login");
-    expect(rewriteSetCookie("sid=1; Path=/", "abc")).toBe("sid=1; Path=/");
-    expect(injectBaseHref("<html><head></head></html>", "abc")).toBe("<html><head></head></html>");
+    expect(rewriteLocation("/login", { id: "abc", targetIp: "192.168.1.1", targetPort: 80 })).toBe("/api/tunnels/abc/preview/login");
+    expect(rewriteSetCookie("sid=1; Path=/", "abc")).toBe("sid=1; Path=/api/tunnels/abc/preview");
+    expect(injectBaseHref("<html><head></head></html>", "abc")).toContain('<base href="/api/tunnels/abc/preview/">');
   });
 
   it("returns 404 for a missing tunnel proxy and persists SOCKS5 settings", async () => {

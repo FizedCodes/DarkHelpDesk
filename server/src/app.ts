@@ -23,7 +23,7 @@ import { parseCaptureMetadata } from "./screenshots/layout.js";
 import { DEVICE_QUERY_SCRIPT, parseDeviceOutput } from "./hosts/device.js";
 import { execCommand, powershellCommand } from "./ssh/client.js";
 import { registerRemoteRoutes, type RemoteServices } from "./remote/routes.js";
-import { proxyTunnelHttp } from "./remote/proxy.js";
+import { proxyPreviewHttp, proxyTunnelHttp } from "./remote/proxy.js";
 import { SizeScanStore } from "./remote/scan.js";
 import { TunnelManager } from "./remote/tunnels.js";
 import { inspectVncTools, VncSessionManager } from "./remote/vnc.js";
@@ -121,7 +121,7 @@ export function createApp(ctx: AppContext): express.Express {
       next();
       return;
     }
-    if (req.path.includes("/proxy")) {
+    if (req.path.includes("/proxy") || req.path.includes("/preview")) {
       next();
       return;
     }
@@ -623,6 +623,9 @@ export function createApp(ctx: AppContext): express.Express {
 
   app.use("/api/tunnels/:id/proxy", (req, res, next) => {
     void proxyTunnelHttp(ctx.remote.tunnels, String(req.params.id), req, res).catch(next);
+  });
+  app.use("/api/tunnels/:id/preview", (req, res, next) => {
+    void proxyPreviewHttp(ctx.remote.tunnels, String(req.params.id), req, res).catch(next);
   });
 
   if (fs.existsSync(ctx.env.clientDist)) {
