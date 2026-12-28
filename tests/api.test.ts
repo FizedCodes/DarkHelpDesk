@@ -87,6 +87,7 @@ describe("API endpoints", () => {
     expect(settings.body.socks5Port).toBe(1080);
     expect(settings.body.relayMode).toBe("off");
     expect(settings.body.relayEnabled).toBe(false);
+    expect(settings.body.silentMode).toBe(true);
   });
 
   it("loads legacy host route fields and still accepts the old ssh-route API", async () => {

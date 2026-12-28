@@ -6,6 +6,7 @@ import { DesktopSessionProvider } from "./components/DesktopSessionContext";
 import { HostProvider } from "./components/HostContext";
 import { Layout } from "./components/Layout";
 import { RelayProvider } from "./components/RelayContext";
+import { SilentProvider } from "./components/SilentContext";
 import { ToolsDockRedirect } from "./components/ToolsDockRedirect";
 import { ArchivesPage } from "./pages/ArchivesPage";
 import { DesktopPage } from "./pages/DesktopPage";
@@ -53,6 +54,7 @@ export default function App() {
     <ConfirmProvider>
       <HostProvider>
         <RelayProvider>
+        <SilentProvider>
         <DesktopSessionProvider>
         {popout ? (
           <div className="h-screen overflow-hidden bg-[var(--bg)] p-3">
@@ -86,6 +88,7 @@ export default function App() {
           </Routes>
         )}
         </DesktopSessionProvider>
+        </SilentProvider>
         </RelayProvider>
       </HostProvider>
     </ConfirmProvider>

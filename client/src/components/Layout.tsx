@@ -6,6 +6,7 @@ import { useHosts } from "./HostContext";
 import { HostPicker } from "./HostPicker";
 import { LogDrawer } from "./LogDrawer";
 import { useRelay } from "./RelayContext";
+import { useSilent } from "./SilentContext";
 import { readSidebarCollapsed, writeSidebarCollapsed } from "../desktopUi";
 import { DesktopPage } from "../pages/DesktopPage";
 import { DesktopMiniPlayer } from "./DesktopMiniPlayer";
@@ -34,6 +35,7 @@ export function Layout({
 }) {
   const { visibleHosts, selected, setHost } = useHosts();
   const { relayEnabled, toggleRelay } = useRelay();
+  const { silentMode, toggleSilent } = useSilent();
   const { snapshot, theaterMode, setTheaterMode } = useDesktopSession();
   const location = useLocation();
   const onDesktop = location.pathname === "/desktop";
@@ -165,6 +167,13 @@ export function Layout({
               title="Low-Data Mode"
             >
               {relayEnabled ? "Low-Data ON" : "Low-Data OFF"}
+            </button>
+            <button
+              className={`badge ${silentMode ? "badge-online" : ""}`}
+              onClick={() => void toggleSilent()}
+              title="Silent ON runs all actions and uploads invisibly in the background with zero popups. Silent OFF keeps the visible DarkHelpDesk Repair console."
+            >
+              {silentMode ? "Silent ON" : "Silent OFF"}
             </button>
           </div>
         </header>

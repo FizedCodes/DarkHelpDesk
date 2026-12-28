@@ -325,6 +325,11 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 		runtime.LockOSThread()
 		defer runtime.UnlockOSThread()
 		next := time.Now()
+		timer := time.NewTimer(time.Hour)
+		if !timer.Stop() {
+			<-timer.C
+		}
+		defer timer.Stop()
 		for {
 			s.mu.Lock()
 			fps := s.opt.FPS
@@ -357,10 +362,11 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 				next = time.Now()
 				wait = 0
 			}
+			timer.Reset(wait)
 			select {
 			case <-done:
 				return
-			case <-time.After(wait):
+			case <-timer.C:
 			}
 		}
 	}()

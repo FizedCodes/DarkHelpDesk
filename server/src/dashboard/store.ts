@@ -12,6 +12,7 @@ const prefsSchema = z.object({
   zerotierNetworkId: z.string().trim().max(32).default(""),
   zerotierApiToken: z.string().max(200).default(""),
   relayMode: z.preprocess((value) => (value === "on" ? "on" : "off"), z.enum(["on", "off"])).default("off"),
+  silentMode: z.boolean().default(true),
 });
 
 export const DEFAULT_PREFS: DashboardPrefs = {
@@ -22,6 +23,7 @@ export const DEFAULT_PREFS: DashboardPrefs = {
   zerotierNetworkId: "",
   zerotierApiToken: "",
   relayMode: "off",
+  silentMode: true,
 };
 
 export class DashboardStore {
@@ -57,6 +59,10 @@ export class DashboardStore {
     return resolveRelayMode(this.prefs);
   }
 
+  isSilentMode(): boolean {
+    return this.prefs.silentMode !== false;
+  }
+
   getSocks5(): Socks5Prefs {
     return {
       enabled: this.prefs.socks5Enabled,
@@ -78,6 +84,10 @@ export class DashboardStore {
 
   async setRelayMode(relayMode: RelayModePref | "auto"): Promise<DashboardPrefs> {
     return this.patch({ relayMode: relayMode === "on" ? "on" : "off" });
+  }
+
+  async setSilentMode(silentMode: boolean): Promise<DashboardPrefs> {
+    return this.patch({ silentMode });
   }
 
   async setSocks5(input: Partial<Socks5Prefs>): Promise<DashboardPrefs> {

@@ -60,7 +60,7 @@ export interface HostInput {
 
 export interface JobRecord {
   id: string;
-  kind: "scan" | "screenshot" | "action";
+  kind: "scan" | "screenshot" | "action" | "run-file";
   hostId: string;
   hostName: string;
   hostname: string;
@@ -155,6 +155,7 @@ export interface AppSettings {
   zerotierConfigured: boolean;
   relayMode: RelayModePref;
   relayEnabled: boolean;
+  silentMode: boolean;
 }
 
 export interface SystemLoad {

@@ -3,6 +3,7 @@ package main
 import (
 	"flag"
 	"log"
+	"runtime/debug"
 	"time"
 
 	"darkhelpdesk/streamer/internal/diag"
@@ -12,6 +13,9 @@ import (
 )
 
 func main() {
+	debug.SetGCPercent(50)
+	debug.SetMemoryLimit(256 << 20)
+
 	listen := flag.String("listen", "127.0.0.1:5910", "loopback listen address")
 	monitor := flag.String("monitor", "all", "monitor id or all")
 	fps := flag.Int("fps", 30, "target frames per second")

@@ -1,7 +1,9 @@
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import { useEffect, useRef, useState } from "react";
-import type { FriendHost } from "../types";
+import { api } from "../api";
+import type { FriendHost, JobRecord } from "../types";
+import { useSilent } from "./SilentContext";
 
 const SNIPPETS = [
   { label: "hostname", command: "hostname\r" },
@@ -10,17 +12,27 @@ const SNIPPETS = [
   { label: "ZeroTier service", command: "powershell -NoProfile -Command \"Get-Service *ZeroTier*\"\r" },
 ];
 
+const RUN_ACCEPT = ".bat,.cmd,.ps1,.py,.exe,.msi";
+
 export function TerminalPane({ host, fill = false }: { host: FriendHost; fill?: boolean }) {
+  const { silentMode } = useSilent();
   const mountRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const socketRef = useRef<WebSocket | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
   const [status, setStatus] = useState("Disconnected");
   const [routeLabel, setRouteLabel] = useState<string | null>(host.status?.activeRouteLabel ?? null);
   const [mirror, setMirror] = useState(false);
   const [connected, setConnected] = useState(false);
   const [progress, setProgress] = useState<{ stage: number; total: number; label: string; percent: number } | null>(null);
   const [connecting, setConnecting] = useState(false);
+  const [runOpen, setRunOpen] = useState(false);
+  const [runFile, setRunFile] = useState<File | null>(null);
+  const [runArgs, setRunArgs] = useState("");
+  const [runSilentOverride, setRunSilentOverride] = useState<boolean | null>(null);
+  const [runBusy, setRunBusy] = useState(false);
+  const [runStatus, setRunStatus] = useState<string | null>(null);
 
   const disconnect = () => {
     socketRef.current?.close();
@@ -133,6 +145,10 @@ export function TerminalPane({ host, fill = false }: { host: FriendHost; fill?: 
         <button className="btn" onClick={disconnect}>
           Disconnect
         </button>
+        <button className="btn" onClick={() => setRunOpen((open) => !open)}>
+          Run This
+        </button>
+        {runStatus ? <span className="text-xs text-[var(--muted)]">{runStatus}</span> : null}
         <label className={`flex items-center gap-2 text-sm text-[var(--muted)] ${fill ? "" : "ml-auto"}`}>
           <input
             type="checkbox"
@@ -148,6 +164,102 @@ export function TerminalPane({ host, fill = false }: { host: FriendHost; fill?: 
           Mirror to live-session.log
         </label>
       </div>
+      {runOpen ? (
+        <div className="panel p-3">
+          <div className="mb-2 text-sm font-medium">Run This</div>
+          <p className="mb-2 text-xs text-[var(--muted)]">
+            Upload a .bat, .cmd, .ps1, .py, .exe, or .msi and execute it on this PC. Output streams into Live Logs.
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              ref={fileRef}
+              type="file"
+              accept={RUN_ACCEPT}
+              className="text-xs"
+              onChange={(event) => setRunFile(event.target.files?.[0] ?? null)}
+            />
+            <input
+              className="input min-w-[14rem] flex-1 text-xs"
+              value={runArgs}
+              onChange={(event) => setRunArgs(event.target.value)}
+              placeholder="Optional args, e.g. /S or /qn"
+            />
+          </div>
+          <div className="mt-2 flex flex-wrap items-center gap-3 text-xs text-[var(--muted)]">
+            <span>
+              {(runSilentOverride ?? silentMode) ? "Silent (Zero Popups)" : "Visible"}
+            </span>
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={runSilentOverride ?? silentMode}
+                onChange={(event) => setRunSilentOverride(event.target.checked)}
+              />
+              Silent for this run
+            </label>
+          </div>
+          <div className="mt-3 flex gap-2">
+            <button
+              className="btn btn-accent"
+              disabled={runBusy || !runFile}
+              onClick={() => {
+                if (!runFile) return;
+                void (async () => {
+                  setRunBusy(true);
+                  setRunStatus("Uploading and running...");
+                  try {
+                    const silent = runSilentOverride ?? silentMode;
+                    const params = new URLSearchParams({
+                      filename: runFile.name,
+                      args: runArgs,
+                      silent: silent ? "true" : "false",
+                    });
+                    const res = await fetch(`/api/hosts/${host.id}/run-file?${params.toString()}`, {
+                      method: "POST",
+                      credentials: "include",
+                      headers: { "Content-Type": "application/octet-stream" },
+                      body: runFile,
+                    });
+                    const data = (await res.json().catch(() => ({ error: "Run This failed" }))) as {
+                      error?: string;
+                      job?: JobRecord;
+                    };
+                    if (!res.ok || !data.job) throw new Error(data.error || "Run This failed");
+                    const started = Date.now();
+                    let job = data.job;
+                    while (job.state === "running" && Date.now() - started < 9 * 60_000) {
+                      await new Promise((resolve) => window.setTimeout(resolve, 800));
+                      const next = await api<{ job: JobRecord }>(`/api/jobs/${job.id}`);
+                      job = next.job;
+                    }
+                    const result = job.result ?? {};
+                    const exitCode = result.exitCode;
+                    const stdout = typeof result.stdout === "string" ? result.stdout.trim() : "";
+                    const snippet = stdout ? ` · ${stdout.slice(0, 80)}` : "";
+                    setRunStatus(
+                      job.state === "succeeded"
+                        ? `Finished exit ${exitCode ?? 0}${snippet}`
+                        : `Failed${job.error ? `: ${job.error}` : ""}${snippet}`,
+                    );
+                    if (termRef.current) {
+                      termRef.current.writeln(`\r\n\x1b[36mRun This ${runFile.name}: ${job.state} exit=${String(exitCode ?? "")}\x1b[0m`);
+                    }
+                  } catch (err) {
+                    setRunStatus(err instanceof Error ? err.message : String(err));
+                  } finally {
+                    setRunBusy(false);
+                  }
+                })();
+              }}
+            >
+              {runBusy ? "Running..." : "Run"}
+            </button>
+            <button className="btn" onClick={() => setRunOpen(false)}>
+              Close
+            </button>
+          </div>
+        </div>
+      ) : null}
       {connecting || (progress && progress.percent < 100) ? (
         <div className="panel p-3">
           <div className="mb-2 flex items-center justify-between text-sm">

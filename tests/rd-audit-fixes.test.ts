@@ -105,7 +105,9 @@ describe("audit leak and reliability fixes", () => {
     expect(bridge).toContain("bufferedAmountLowThreshold");
     expect(bridge).toContain("if (closed) return");
     expect(bridge).toContain("markDetached");
-    expect(proxy).toContain("upstream.setTimeout(30_000");
+    expect(proxy).toContain("reqTimer = setTimeout");
+    expect(proxy).toContain("Upstream tunnel request timed out");
+    expect(proxy).not.toContain("upstream.setTimeout");
     expect(proxy).toContain('upstream.on("close", close)');
     expect(tunnels).toContain("SSH connection closed before the tunnel was ready");
     expect(webrtc).toContain("markDetached");

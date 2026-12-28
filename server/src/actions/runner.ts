@@ -1,7 +1,7 @@
 import { JobStore } from "../jobs.js";
 import { formatBanner, formatLiveLine } from "../logs/format.js";
 import { LiveLog } from "../logs/live.js";
-import { execCommand, powershellCommand, powershellWatchdogMs, type SshGateway } from "../ssh/client.js";
+import { execCommand, execStream, powershellCommand, powershellWatchdogMs, type SshGateway } from "../ssh/client.js";
 import type { FriendHost, JobRecord } from "../types.js";
 import { oneShotTaskCleanupPs, oneShotTaskSettingsPs } from "../remote/hidden-task.js";
 
@@ -84,6 +84,100 @@ if (Test-Path $done) {
 }
 ${oneShotTaskCleanupPs(taskName, ACTION_DIR)}
 `.trim();
+}
+
+export const SILENT_ACTION_TIMEOUT_MS = 15 * 60_000;
+
+export function silentActionScript(actionScript: string): string {
+  if (actionScript.split(/\r?\n/).some((line) => line.trim() === "'@")) {
+    throw Object.assign(new Error("Action script contains an unsupported here-string terminator"), { status: 400 });
+  }
+  return `
+$ErrorActionPreference = 'Continue'
+Write-Output "DarkHelpDesk silent action"
+Write-Output "=========================="
+${actionScript}
+Write-Output ""
+Write-Output "Finished."
+`.trim();
+}
+
+export function startRepairAction(
+  host: FriendHost,
+  title: string,
+  script: string,
+  jobs: JobStore,
+  liveLog: LiveLog,
+  ssh: SshGateway,
+  silent: boolean,
+): { job: JobRecord; done: Promise<JobRecord> } {
+  if (silent) return startSilentAction(host, title, script, jobs, liveLog, ssh);
+  return startVisibleAction(host, title, script, jobs, liveLog, ssh);
+}
+
+export function startSilentAction(
+  host: FriendHost,
+  title: string,
+  script: string,
+  jobs: JobStore,
+  liveLog: LiveLog,
+  ssh: SshGateway,
+): { job: JobRecord; done: Promise<JobRecord> } {
+  if (script.length > 32_000) {
+    throw Object.assign(new Error("Action script is too long"), { status: 400 });
+  }
+  const job = jobs.create("action", host);
+  const done = runSilentAction(job, host, title, script, jobs, liveLog, ssh);
+  return { job, done };
+}
+
+async function runSilentAction(
+  job: JobRecord,
+  host: FriendHost,
+  title: string,
+  script: string,
+  jobs: JobStore,
+  liveLog: LiveLog,
+  ssh: SshGateway,
+): Promise<JobRecord> {
+  const emit = async (message: string) => {
+    const line = formatLiveLine(host, message);
+    jobs.append(job.id, line);
+    await liveLog.append(line);
+  };
+
+  await liveLog.append(formatBanner("START", "ACTION", host));
+  await emit(`Launching silent action: ${title}`);
+
+  try {
+    await ssh.withSsh(host, async (conn) => {
+      await emit(`Connected via ${ssh.pathLabel()}`);
+      await emit("Running in Session 0 over SSH with no desktop window");
+      const command = powershellCommand(silentActionScript(script), { watchdogMs: powershellWatchdogMs(SILENT_ACTION_TIMEOUT_MS) });
+      const result = await execStream(
+        conn,
+        command,
+        (line, stream) => {
+          const text = stream === "stderr" ? `stderr: ${line}` : line;
+          const formatted = formatLiveLine(host, text);
+          jobs.append(job.id, formatted);
+          void liveLog.append(formatted);
+        },
+        { timeoutMs: SILENT_ACTION_TIMEOUT_MS },
+      );
+      if (result.code && result.code !== 0) {
+        throw new Error(`Silent action exited with code ${result.code}`);
+      }
+    });
+    await emit("Silent action finished");
+    await liveLog.append(formatBanner("END", "ACTION", host));
+    return jobs.finish(job.id, "succeeded")!;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    await emit(`Silent action failed: ${message}`);
+    await liveLog.append(formatBanner("END", "ACTION", host));
+    return jobs.finish(job.id, "failed", message)!;
+  }
 }
 
 export function startVisibleAction(

@@ -42,6 +42,7 @@ export interface DashboardPrefs {
   zerotierNetworkId: string;
   zerotierApiToken: string;
   relayMode: RelayModePref;
+  silentMode: boolean;
 }
 
 export function resolveRelayMode(prefs: Pick<DashboardPrefs, "relayMode"> | { relayMode?: string | null }): boolean {
@@ -64,7 +65,7 @@ export interface HostStatus {
   routeMode: SshRouteMode;
 }
 
-export type JobKind = "scan" | "screenshot" | "action";
+export type JobKind = "scan" | "screenshot" | "action" | "run-file";
 
 export type JobState = "running" | "succeeded" | "failed";
 
@@ -122,6 +123,7 @@ export interface AppSettings {
   zerotierConfigured: boolean;
   relayMode: RelayModePref;
   relayEnabled: boolean;
+  silentMode: boolean;
 }
 
 export interface EnvConfig {

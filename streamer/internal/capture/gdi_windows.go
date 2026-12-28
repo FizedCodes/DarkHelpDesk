@@ -57,6 +57,9 @@ type gdiCapturer struct {
 	bmp        uintptr
 	width      int
 	height     int
+	bgra       []byte
+	snaps      [2][]byte
+	snapI      int
 }
 
 var (
@@ -156,7 +159,11 @@ func (c *gdiCapturer) Capture(monitorID string) (Frame, error) {
 		return Frame{}, fmt.Errorf("BitBlt failed")
 	}
 
-	bgra := make([]byte, w*h*4)
+	need := w * h * 4
+	if cap(c.bgra) < need {
+		c.bgra = make([]byte, need)
+	}
+	bgra := c.bgra[:need]
 	type bitmapInfoHeader struct {
 		Size          uint32
 		Width         int32
@@ -172,7 +179,14 @@ func (c *gdiCapturer) Capture(monitorID string) (Frame, error) {
 	}
 	hdr := bitmapInfoHeader{Size: 40, Width: int32(w), Height: -int32(h), Planes: 1, BitCount: 32}
 	procGetDIBits.Call(c.mem, c.bmp, 0, uintptr(h), uintptr(unsafe.Pointer(&bgra[0])), uintptr(unsafe.Pointer(&hdr)), dibRGBColors)
-	return Frame{Width: w, Height: h, BGRA: bgra, X: x, Y: y}, nil
+	i := c.snapI
+	c.snapI ^= 1
+	if cap(c.snaps[i]) < need {
+		c.snaps[i] = make([]byte, need)
+	}
+	dst := c.snaps[i][:need]
+	copy(dst, bgra)
+	return Frame{Width: w, Height: h, BGRA: dst, X: x, Y: y}, nil
 }
 
 func (c *gdiCapturer) ensureSurface(w, h int) error {

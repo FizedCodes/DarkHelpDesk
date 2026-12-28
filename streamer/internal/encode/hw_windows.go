@@ -26,7 +26,12 @@ const (
 	mftOutputStreamProvidesSamples = 0x00000100
 	mfETransformNeedMoreInput      = 0xC00D6D72
 	mfETransformStreamChange       = 0xC00D6D61
+	mfENoEventsAvailable           = 0xC00D3E8C
 	clsctxInprocServer             = 0x1
+	// IMFMediaEventGenerator: IUnknown 0-2, GetEvent=3, BeginGetEvent=4, EndGetEvent=5, QueueEvent=6.
+	imfMediaEventGeneratorGetEvent = 3
+	// IMFMediaEvent inherits IMFAttributes (IUnknown 0-2 + 30 attribute methods = 3-32), so GetType is 33.
+	imfMediaEventGetType = 33
 )
 
 type mfEncoder struct {
@@ -60,6 +65,8 @@ type mfEncoder struct {
 	dxgiManager       uintptr
 	d3dResetToken     uint32
 	d3dAttached       bool
+	outBuf            []byte
+	annexBuf          []byte
 }
 
 func (e *mfEncoder) SetLowData(lowData bool) {
@@ -179,6 +186,11 @@ func (e *mfEncoder) openTransform() error {
 		}
 	}
 	e.hardware = hardware
+	if e.hardware && transformD3D11Aware(transform) && !e.d3dAttached {
+		if err := e.attachD3DManager(transform); err != nil {
+			diag.Errorf("hardware H.264 MFT rejected D3D11 manager after unlock: %v", err)
+		}
+	}
 	e.logEncoderPath()
 	return nil
 }
@@ -325,6 +337,18 @@ func (e *mfEncoder) configure(width, height, bitrate, qualityVsSpeed int) error 
 	setSize(outType, guidMFMTFrameSize, uint32(width), uint32(height))
 	setRatio(outType, guidMFMTFrameRate, fps, 1)
 	setRatio(outType, guidMFMTPixelAspect, 1, 1)
+	if e.async {
+		if err := unlockAsyncTransform(e.transform); err != nil {
+			diag.Errorf("async MFT unlock before media types failed: %v", err)
+			return err
+		}
+	}
+	if e.hardware && transformD3D11Aware(e.transform) {
+		if err := e.attachD3DManager(e.transform); err != nil {
+			diag.Errorf("SET_D3D_MANAGER before SetOutputType failed: %v", err)
+			return err
+		}
+	}
 	if hr := comCall(e.transform, 16, 0, outType, 0); hr != 0 {
 		diag.Errorf("%s", diag.HRESULT("SetOutputType", hr))
 		return fmt.Errorf("SetOutputType 0x%x", hr)
@@ -358,7 +382,7 @@ func (e *mfEncoder) configure(width, height, bitrate, qualityVsSpeed int) error 
 		e.needInputCount = 0
 		e.haveOutputCount = 0
 		_ = e.eventGenerator()
-		if err := e.collectAsyncEvents(500*time.Millisecond, func() bool { return e.needInputCount > 0 }); err != nil {
+		if err := e.collectAsyncEvents(3*time.Second, func() bool { return e.needInputCount > 0 }); err != nil {
 			diag.Errorf("async MFT did not emit METransformNeedInput after START_OF_STREAM: %v", err)
 		}
 	}
@@ -412,7 +436,7 @@ func (e *mfEncoder) encodeNV12(nv12 []byte, key bool) ([]byte, error) {
 	}
 	defer release(sample)
 	if e.async {
-		if err := e.waitAsyncEvent(meTransformNeedInput, 40*time.Millisecond); err != nil {
+		if err := e.waitAsyncEvent(meTransformNeedInput, 250*time.Millisecond); err != nil {
 			return nil, err
 		}
 	}
@@ -421,7 +445,7 @@ func (e *mfEncoder) encodeNV12(nv12 []byte, key bool) ([]byte, error) {
 		return nil, fmt.Errorf("ProcessInput 0x%x", hr)
 	}
 	if e.async {
-		if err := e.waitAsyncEvent(meTransformHaveOutput, 40*time.Millisecond); err != nil {
+		if err := e.waitAsyncEvent(meTransformHaveOutput, 250*time.Millisecond); err != nil {
 			if err == errNeedMoreInput {
 				return nil, errNeedMoreInput
 			}
@@ -430,7 +454,7 @@ func (e *mfEncoder) encodeNV12(nv12 []byte, key bool) ([]byte, error) {
 	}
 	var info mftOutputStreamInfo
 	comCall(e.transform, 7, 0, uintptr(unsafe.Pointer(&info)))
-	var collected []byte
+	e.annexBuf = e.annexBuf[:0]
 	maxDrain := 4
 	if e.async {
 		maxDrain = 2
@@ -446,7 +470,7 @@ func (e *mfEncoder) encodeNV12(nv12 []byte, key bool) ([]byte, error) {
 			var err error
 			outSample, err = emptySample(size)
 			if err != nil {
-				return collected, err
+				return e.annexBuf, err
 			}
 		}
 		buf := mftOutputDataBuffer{Sample: outSample}
@@ -457,8 +481,8 @@ func (e *mfEncoder) encodeNV12(nv12 []byte, key bool) ([]byte, error) {
 			buf.Events = 0
 		}
 		if buf.Sample != 0 {
-			payload := sampleBytes(buf.Sample)
-			collected = append(collected, payload...)
+			payload := e.sampleBytesInto(buf.Sample)
+			e.annexBuf = append(e.annexBuf, payload...)
 			release(buf.Sample)
 		} else if outSample != 0 {
 			release(outSample)
@@ -470,24 +494,22 @@ func (e *mfEncoder) encodeNV12(nv12 []byte, key bool) ([]byte, error) {
 			continue
 		}
 		if hr != 0 {
-			if len(collected) > 0 {
+			if len(e.annexBuf) > 0 {
 				break
 			}
 			diag.Errorf("%s", diag.HRESULT("ProcessOutput", hr))
 			return nil, fmt.Errorf("ProcessOutput 0x%x", hr)
 		}
-		if len(payloadOrNil(collected)) > 0 && hr == 0 {
+		if len(e.annexBuf) > 0 && hr == 0 {
 			// Keep draining while the MFT still has output.
 			continue
 		}
 	}
-	if len(collected) == 0 {
+	if len(e.annexBuf) == 0 {
 		return nil, errNeedMoreInput
 	}
-	return collected, nil
+	return e.annexBuf, nil
 }
-
-func payloadOrNil(b []byte) []byte { return b }
 
 func (e *mfEncoder) activateHardwareH264() (uintptr, error) {
 	mfplat := windows.NewLazySystemDLL("mfplat.dll")
@@ -611,13 +633,21 @@ func (e *mfEncoder) pumpAsyncEvent() bool {
 		return false
 	}
 	var event uintptr
-	hr := comCall(gen, 3, mfEventFlagNoWait, uintptr(unsafe.Pointer(&event)))
+	hr := uint32(comCall(gen, imfMediaEventGeneratorGetEvent, mfEventFlagNoWait, uintptr(unsafe.Pointer(&event))))
+	if hr == mfENoEventsAvailable || (hr == 0 && event == 0) {
+		return false
+	}
 	if hr != 0 || event == 0 {
+		diag.Errorf("%s", diag.HRESULT("IMFMediaEventGenerator.GetEvent", uintptr(hr)))
 		return false
 	}
 	var kind uint32
-	comCall(event, 3, uintptr(unsafe.Pointer(&kind)))
+	typeHR := uint32(comCall(event, imfMediaEventGetType, uintptr(unsafe.Pointer(&kind))))
 	release(event)
+	if typeHR != 0 {
+		diag.Errorf("%s", diag.HRESULT("IMFMediaEvent.GetType", uintptr(typeHR)))
+		return false
+	}
 	e.noteAsyncEvent(kind)
 	return true
 }
@@ -759,6 +789,20 @@ func sampleBytes(sample uintptr) []byte {
 	out := make([]byte, length)
 	copy(out, unsafe.Slice((*byte)(winptr.FromUintptr(ptr)), length))
 	return out
+}
+
+func (e *mfEncoder) sampleBytesInto(sample uintptr) []byte {
+	payload := sampleBytes(sample)
+	if len(payload) == 0 {
+		return payload
+	}
+	need := len(payload)
+	if cap(e.outBuf) < need {
+		e.outBuf = make([]byte, need)
+	}
+	e.outBuf = e.outBuf[:need]
+	copy(e.outBuf, payload)
+	return e.outBuf
 }
 
 func codecAPI(transform uintptr) uintptr {

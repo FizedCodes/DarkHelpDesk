@@ -127,6 +127,13 @@ export async function proxyRootHttp(
       // socket (already TLS-wrapped for :443/:8443) so HTTP is written there.
       const agent = new http.Agent({ keepAlive: false });
       agent.createConnection = () => socket as unknown as net.Socket;
+      let reqTimer: NodeJS.Timeout | undefined;
+      const clearReqTimer = () => {
+        if (reqTimer) {
+          clearTimeout(reqTimer);
+          reqTimer = undefined;
+        }
+      };
       const upstream = http.request(
         {
           host: live.targetIp,
@@ -137,6 +144,7 @@ export async function proxyRootHttp(
           agent,
         },
         (upstreamRes) => {
+          clearReqTimer();
           const outHeaders = rewriteResponseHeaders(upstreamRes.headers, live, mode);
           const contentType = String(upstreamRes.headers["content-type"] ?? "");
           if (mode === "preview" && /text\/html/i.test(contentType)) {
@@ -159,10 +167,14 @@ export async function proxyRootHttp(
           upstreamRes.on("error", reject);
         },
       );
-      upstream.setTimeout(30_000, () => {
-        upstream.destroy(new Error("Tunnel upstream timed out"));
-      });
+      // ssh2 ClientChannel is a Duplex without socket.setTimeout(). Node's
+      // ClientRequest.setTimeout() forwards to that method and crashes preview.
+      reqTimer = setTimeout(() => {
+        upstream.destroy(new Error("Upstream tunnel request timed out"));
+      }, 30_000);
+      reqTimer.unref?.();
       upstream.on("error", (err) => {
+        clearReqTimer();
         if (!res.headersSent) {
           res.statusCode = 502;
           res.end(err.message);
@@ -171,8 +183,12 @@ export async function proxyRootHttp(
         }
         reject(err);
       });
+      upstream.on("close", () => {
+        clearReqTimer();
+      });
       const abort = () => {
         if (res.writableEnded) return;
+        clearReqTimer();
         upstream.destroy();
         resolve();
       };

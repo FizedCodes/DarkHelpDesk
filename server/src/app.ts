@@ -4,7 +4,8 @@ import cookieParser from "cookie-parser";
 import express, { type NextFunction, type Request, type Response } from "express";
 import { ZodError } from "zod";
 import { ACTION_PRESETS, getPreset } from "./actions/presets.js";
-import { startVisibleAction } from "./actions/runner.js";
+import { startRepairAction } from "./actions/runner.js";
+import { readRunFileUpload, startRunFile } from "./actions/run-file.js";
 import { AuthService } from "./auth.js";
 import type { IncomingMessage } from "node:http";
 import { DashboardStore } from "./dashboard/store.js";
@@ -121,6 +122,10 @@ export function createApp(ctx: AppContext): express.Express {
       next();
       return;
     }
+    if (req.path.includes("/run-file")) {
+      next();
+      return;
+    }
     if (req.path.includes("/proxy") || req.path.includes("/preview")) {
       next();
       return;
@@ -199,11 +204,30 @@ export function createApp(ctx: AppContext): express.Express {
         zerotierConfigured: Boolean(ctx.dashboard.get().zerotierApiToken),
         relayMode: ctx.dashboard.getRelayMode(),
         relayEnabled: ctx.dashboard.isRelayMode(),
+        silentMode: ctx.dashboard.isSilentMode(),
       });
     } catch (err) {
       next(err);
     }
   });
+
+  const writeSilentMode = async (req: { body?: { silentMode?: unknown } }, res: express.Response, next: NextFunction) => {
+    try {
+      const raw = req.body?.silentMode;
+      if (raw !== true && raw !== false) {
+        res.status(400).json({ error: "silentMode must be true or false" });
+        return;
+      }
+      const prefs = await ctx.dashboard.setSilentMode(raw);
+      res.json({ silentMode: prefs.silentMode });
+    } catch (err) {
+      next(err);
+    }
+  };
+
+  app.put("/api/settings", writeSilentMode);
+  app.patch("/api/settings", writeSilentMode);
+  app.put("/api/settings/silent-mode", writeSilentMode);
 
   app.put("/api/settings/relay-mode", async (req, res, next) => {
     try {
@@ -411,9 +435,26 @@ export function createApp(ctx: AppContext): express.Express {
         res.status(400).json({ error: "Provide a presetId or custom script" });
         return;
       }
-      const { job, done } = startVisibleAction(host, title, script, ctx.jobs, ctx.liveLog, ctx.ssh);
+      const { job, done } = startRepairAction(host, title, script, ctx.jobs, ctx.liveLog, ctx.ssh, ctx.dashboard.isSilentMode());
       void done;
       res.status(202).json({ job });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post("/api/hosts/:id/run-file", async (req, res, next) => {
+    try {
+      const host = await requireHost(ctx, req.params.id);
+      const declared = Number(req.headers["content-length"] ?? 0);
+      if (Number.isFinite(declared) && declared > 70 * 1024 * 1024) {
+        res.status(413).json({ error: "File is larger than 50 MB" });
+        return;
+      }
+      const upload = await readRunFileUpload(req, ctx.dashboard.isSilentMode());
+      const { job, done } = startRunFile(host, upload, ctx.jobs, ctx.liveLog, ctx.ssh);
+      void done;
+      res.status(202).json({ job, silent: upload.silent, filename: upload.filename });
     } catch (err) {
       next(err);
     }
