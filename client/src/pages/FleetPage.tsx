@@ -9,6 +9,7 @@ import { Lightbox } from "../components/Lightbox";
 import { LogView } from "../components/LogView";
 import { ProgressBanner } from "../components/ProgressBanner";
 import { useRelay } from "../components/RelayContext";
+import { useSilent } from "../components/SilentContext";
 import { useToolsDock } from "../components/ToolsDockContext";
 import { withHostParam } from "../hostQuery";
 import { screenshotCacheUrl } from "../monitorLayout";
@@ -24,6 +25,7 @@ export function FleetPage() {
   const { hosts, visibleHosts, selected, setHost, reloadHosts } = useHosts();
   const { confirm } = useConfirm();
   const { relayEnabled } = useRelay();
+  const { silentMode } = useSilent();
   const { openDock } = useToolsDock();
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState<FriendHost | "new" | null>(null);
@@ -263,8 +265,8 @@ export function FleetPage() {
             >
               Last Capture / Compare
             </button>
-            <button className="btn" onClick={() => setActionHost(active)}>
-              Visible Fix
+            <button className="btn btn-fix" onClick={() => setActionHost(active)}>
+              {silentMode ? "Silent Fix" : "Visible Fix"}
             </button>
             <button
               className="btn"

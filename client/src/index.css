@@ -78,6 +78,67 @@ select {
   color: #ffc9cd;
 }
 
+.btn-fix {
+  background: #3a2e14;
+  border-color: #c9a227;
+  color: #f3d27a;
+}
+
+.btn-fix:hover {
+  border-color: #e6c07b;
+  background: #4a3a18;
+}
+
+.action-drawer-shell {
+  display: flex;
+  height: 100%;
+  width: 100%;
+  justify-content: flex-end;
+  align-items: stretch;
+}
+
+.action-output-panel {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+  border-left: 1px solid var(--line);
+  background: #0b0e13;
+}
+
+.action-output-resize {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 8px;
+  cursor: ew-resize;
+  z-index: 2;
+}
+
+.action-output-resize:hover,
+.action-output-resize:focus-visible {
+  background: rgba(230, 192, 123, 0.28);
+}
+
+@media (max-width: 767px) {
+  .action-drawer-shell {
+    flex-direction: column;
+  }
+
+  .action-output-panel {
+    width: 100% !important;
+    max-height: 46vh;
+    border-left: 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .action-output-resize {
+    display: none;
+  }
+}
+
 .input {
   width: 100%;
   background: #0f131a;

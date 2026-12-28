@@ -93,6 +93,7 @@ export function silentActionScript(actionScript: string): string {
     throw Object.assign(new Error("Action script contains an unsupported here-string terminator"), { status: 400 });
   }
   return `
+$ProgressPreference = 'SilentlyContinue'
 $ErrorActionPreference = 'Continue'
 Write-Output "DarkHelpDesk silent action"
 Write-Output "=========================="
@@ -100,6 +101,17 @@ ${actionScript}
 Write-Output ""
 Write-Output "Finished."
 `.trim();
+}
+
+export function isClixmlNoise(line: string): boolean {
+  const text = line.replace(/^stderr:\s*/i, "").trim();
+  if (!text) return false;
+  if (text.includes("#< CLIXML")) return true;
+  if (/<Objs\s+Version=/i.test(text)) return true;
+  if (/^<\/?Objs[\s>]/i.test(text)) return true;
+  if (/^<\/?Obj[\s>]/i.test(text)) return true;
+  if (text.includes("<Obj S=") || text.includes("<TNRef ") || text.includes("<MS ")) return true;
+  return false;
 }
 
 export function startRepairAction(
@@ -158,7 +170,9 @@ async function runSilentAction(
         conn,
         command,
         (line, stream) => {
+          if (isClixmlNoise(line)) return;
           const text = stream === "stderr" ? `stderr: ${line}` : line;
+          if (isClixmlNoise(text)) return;
           const formatted = formatLiveLine(host, text);
           jobs.append(job.id, formatted);
           void liveLog.append(formatted);

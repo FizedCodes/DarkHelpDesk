@@ -1,8 +1,16 @@
 package encode
 
+const mfENoEventsAvailableHR = 0xC00D3E8C
+
 // COMInitOK reports whether CoInitializeEx succeeded (S_OK or S_FALSE).
 func COMInitOK(hr uintptr) bool {
 	return hr == 0 || hr == 1
+}
+
+// MfNoEventsAvailable reports the normal async MFT poll result MF_E_NO_EVENTS_AVAILABLE.
+// COM HRESULTs may arrive zero-extended or sign-extended, so compare the low 32 bits.
+func MfNoEventsAvailable(hr uintptr) bool {
+	return uint32(hr) == mfENoEventsAvailableHR
 }
 
 // ConsecutiveJPEGFallback reports whether H.264 should yield to JPEG.

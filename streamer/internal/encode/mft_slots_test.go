@@ -28,6 +28,7 @@ func TestNvidiaAsyncMFTEventSlotsAndStartupOrder(t *testing.T) {
 		"NOTIFY_BEGIN_STREAMING",
 		"NOTIFY_START_OF_STREAM",
 		"collectAsyncEvents(3*time.Second",
+		"MfNoEventsAvailable(rawHR)",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("hw_windows.go missing %q", want)

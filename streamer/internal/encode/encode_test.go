@@ -26,6 +26,18 @@ func TestCOMInitAcceptsSOKAndSFalse(t *testing.T) {
 	}
 }
 
+func TestMfNoEventsAvailableMasksHRESULT(t *testing.T) {
+	if !MfNoEventsAvailable(0xC00D3E8C) {
+		t.Fatal("zero-extended MF_E_NO_EVENTS_AVAILABLE must be treated as a normal empty poll")
+	}
+	if !MfNoEventsAvailable(uintptr(0xFFFFFFFFC00D3E8C)) {
+		t.Fatal("sign-extended MF_E_NO_EVENTS_AVAILABLE must be treated as a normal empty poll")
+	}
+	if MfNoEventsAvailable(0x80004005) {
+		t.Fatal("unexpected HRESULTs must still be reported")
+	}
+}
+
 type solidEncoder struct{}
 
 func (solidEncoder) Encode(width, height int, _ []byte, _ int) (Encoded, error) {

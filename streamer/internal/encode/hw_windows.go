@@ -633,12 +633,15 @@ func (e *mfEncoder) pumpAsyncEvent() bool {
 		return false
 	}
 	var event uintptr
-	hr := uint32(comCall(gen, imfMediaEventGeneratorGetEvent, mfEventFlagNoWait, uintptr(unsafe.Pointer(&event))))
-	if hr == mfENoEventsAvailable || (hr == 0 && event == 0) {
+	rawHR := comCall(gen, imfMediaEventGeneratorGetEvent, mfEventFlagNoWait, uintptr(unsafe.Pointer(&event)))
+	hr := uint32(rawHR)
+	if MfNoEventsAvailable(rawHR) || (hr == 0 && event == 0) {
 		return false
 	}
 	if hr != 0 || event == 0 {
-		diag.Errorf("%s", diag.HRESULT("IMFMediaEventGenerator.GetEvent", uintptr(hr)))
+		if !MfNoEventsAvailable(rawHR) {
+			diag.Errorf("%s", diag.HRESULT("IMFMediaEventGenerator.GetEvent", uintptr(hr)))
+		}
 		return false
 	}
 	var kind uint32

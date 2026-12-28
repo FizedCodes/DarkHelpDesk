@@ -4,7 +4,8 @@ import net from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AddressInfo } from "node:net";
 import request from "supertest";
-import { silentActionScript } from "../server/src/actions/runner.js";
+import { isClixmlNoise, silentActionScript } from "../server/src/actions/runner.js";
+import { clampActionOutputWidth } from "../client/src/actionOutput.js";
 import {
   buildRunFileCommand,
   parseRunFileSilent,
@@ -94,8 +95,17 @@ describe("silentMode dashboard setting", () => {
     const script = silentActionScript("Write-Host 'flush'");
     expect(script).toContain("DarkHelpDesk silent action");
     expect(script).toContain("Write-Host 'flush'");
+    expect(script).toContain("$ProgressPreference = 'SilentlyContinue'");
     expect(script).not.toContain("DarkHelpDesk Repair");
     expect(script).not.toContain("WindowStyle Normal");
+  });
+
+  it("strips PowerShell CLIXML progress noise from silent action output", () => {
+    expect(isClixmlNoise("#< CLIXML")).toBe(true);
+    expect(isClixmlNoise('<Objs Version="1.1.0.1" xmlns="http://schemas.microsoft.com/powershell/2004/04">')).toBe(true);
+    expect(isClixmlNoise("stderr: #< CLIXML")).toBe(true);
+    expect(isClixmlNoise("Flushing DNS cache...")).toBe(false);
+    expect(isClixmlNoise("Finished.")).toBe(false);
   });
 });
 
@@ -261,5 +271,23 @@ describe("Silent and Run This UI copy", () => {
     expect(term).toContain("Silent (Zero Popups)");
     expect(layout).not.toContain("friend PC");
     expect(term).not.toContain("friend PC");
+  });
+
+  it("labels the Fleet Fix button from silentMode and opens a resizable live-output panel", async () => {
+    const fleet = await fs.readFile(path.join(process.cwd(), "client/src/pages/FleetPage.tsx"), "utf8");
+    const drawer = await fs.readFile(path.join(process.cwd(), "client/src/components/ActionDrawer.tsx"), "utf8");
+    const css = await fs.readFile(path.join(process.cwd(), "client/src/index.css"), "utf8");
+    expect(fleet).toContain('silentMode ? "Silent Fix" : "Visible Fix"');
+    expect(fleet).toContain("btn-fix");
+    expect(css).toContain(".btn-fix");
+    expect(drawer).toContain("Keep open");
+    expect(drawer).toContain("Auto-close (10s)");
+    expect(drawer).toContain("Resize live output panel");
+    expect(drawer).toContain("Live action output");
+    expect(clampActionOutputWidth(100)).toBe(320);
+    expect(clampActionOutputWidth(900)).toBe(760);
+    expect(clampActionOutputWidth(480)).toBe(480);
+    expect(fleet).not.toContain("friend PC");
+    expect(drawer).not.toContain("friend PC");
   });
 });
