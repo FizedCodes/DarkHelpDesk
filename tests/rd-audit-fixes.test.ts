@@ -21,14 +21,12 @@ describe("audit leak and reliability fixes", () => {
     vi.restoreAllMocks();
   });
 
-  it("starts a stdin watchdog before ReadToEnd so dropped SSH calls cannot pin Session 0 PowerShell", () => {
+  it("reads stdin in the shared loader without a PowerShell timer ScriptBlock", () => {
     expect(POWERSHELL_STDIN_WATCHDOG_MS).toBe(20_000);
-    const timerAt = POWERSHELL_STDIN_LOADER.indexOf("System.Threading.Timer");
-    const readAt = POWERSHELL_STDIN_LOADER.indexOf("[Console]::In.ReadToEnd()");
-    expect(timerAt).toBeGreaterThanOrEqual(0);
-    expect(readAt).toBeGreaterThan(timerAt);
-    expect(POWERSHELL_STDIN_LOADER).toContain("[Environment]::Exit(124)");
-    expect(POWERSHELL_STDIN_LOADER).toContain("$dhdStdinWatchdog.Dispose()");
+    expect(POWERSHELL_STDIN_LOADER).toContain("$ProgressPreference = 'SilentlyContinue'");
+    expect(POWERSHELL_STDIN_LOADER).toContain("[Console]::In.ReadToEnd()");
+    expect(POWERSHELL_STDIN_LOADER).not.toContain("System.Threading.Timer");
+    expect(POWERSHELL_STDIN_LOADER).not.toContain("Register-ObjectEvent");
   });
 
   it("extends PowerShell watchdogs past long SSH timeouts", () => {
@@ -122,7 +120,7 @@ describe("audit leak and reliability fixes", () => {
     expect(drawer).toContain("pointercancel");
     expect(desktop).toContain("shotAliveRef");
     expect(desktop).toContain("Capture may stay black until the session is unlocked");
-    expect(fleet).toContain("Locked");
+    expect(fleet).toContain("formatLockPill");
     expect(fleet).toContain("Lid Closed");
     expect(fleet).not.toContain("friend PC");
     expect(desktop).not.toContain("friend PC");

@@ -308,10 +308,19 @@ export function createApp(ctx: AppContext): express.Express {
   app.get("/api/zerotier/members", async (_req, res, next) => {
     try {
       const zt = ctx.dashboard.getZeroTier();
+      if (!zt.networkId.trim() || !zt.apiToken.trim()) {
+        res.json({
+          configured: false,
+          members: [],
+          message: "Add your ZeroTier API token and Network ID in Settings to sync members.",
+        });
+        return;
+      }
       const discovery = await fetchZeroTierMembers(zt.networkId, zt.apiToken);
       const hosts = await ctx.hosts.list();
       const known = new Set(hosts.map((host) => host.zerotierIp));
       res.json({
+        configured: true,
         networkId: discovery.networkId,
         members: discovery.members.map((member) => ({
           ...member,
@@ -614,6 +623,7 @@ export function createApp(ctx: AppContext): express.Express {
       const host = await requireHost(ctx, req.params.id);
       const cached = ctx.deviceCache.get(host.id);
       if (cached && Date.now() - cached.at < 60_000) {
+        ctx.probes.noteLockState(host.id, cached.device.locked);
         res.json({ device: cached.device });
         return;
       }
@@ -624,6 +634,7 @@ export function createApp(ctx: AppContext): express.Express {
         }),
       );
       ctx.deviceCache.set(host.id, { at: Date.now(), device });
+      ctx.probes.noteLockState(host.id, device.locked);
       res.json({ device });
     } catch (err) {
       next(err);

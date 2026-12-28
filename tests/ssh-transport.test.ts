@@ -52,24 +52,22 @@ const REMOTE_SCRIPTS: Record<string, string> = {
 };
 
 describe("universal PowerShell self-exit watchdog", () => {
-  it("wraps every powershellCommand with a 65s Timer watchdog by default", () => {
+  it("leaves scripts unchanged and relies on the Node-side exec timeout", () => {
     expect(DEFAULT_POWERSHELL_WATCHDOG_MS).toBe(65_000);
     const wrapped = wrapPowerShellWatchdog("Write-Output 1");
-    expect(wrapped).toContain("New-Object System.Threading.Timer([System.Threading.TimerCallback]{ [Environment]::Exit(124) }, $null, 65000, -1)");
-    expect(wrapped).toContain("try {");
-    expect(wrapped).toContain("Write-Output 1");
-    expect(wrapped).toContain("$dhdUniversalWatchdog.Dispose()");
+    expect(wrapped).toBe("Write-Output 1");
+    expect(wrapped).not.toContain("System.Threading.Timer");
     expect(decodePowerShellStdin(powershellCommand("Write-Output 1").stdin ?? "")).toBe(wrapped);
   });
 
-  it("honors a custom watchdogMs and keeps a leading param() block first", () => {
+  it("keeps a leading param() block first and does not inject a timer", () => {
     const wrapped = wrapPowerShellWatchdog("param([string]$Name)\nWrite-Output $Name", 310_000);
     expect(wrapped.startsWith("param([string]$Name)")).toBe(true);
-    expect(wrapped).toContain("$null, 310000, -1");
-    expect(decodePowerShellStdin(powershellCommand("Write-Output scan", { watchdogMs: 610_000 }).stdin ?? "")).toContain(
-      "$null, 610000, -1",
+    expect(wrapped).not.toContain("System.Threading.Timer");
+    expect(decodePowerShellStdin(powershellCommand("Write-Output scan", { watchdogMs: 610_000 }).stdin ?? "")).toBe(
+      "Write-Output scan",
     );
-    expect(decodePowerShellStdin(scanCommand("Write-Output scan").stdin ?? "")).toContain("$null, 610000, -1");
+    expect(decodePowerShellStdin(scanCommand("Write-Output scan").stdin ?? "")).toContain("Write-Output scan");
   });
 });
 
@@ -86,7 +84,7 @@ describe("remote PowerShell transport vs cmd.exe's 8,191-character limit", () =>
     expect(remote.command.length).toBeLessThanOrEqual(MAX_REMOTE_COMMAND_LENGTH);
     expect(remote.command).not.toContain(encodePowerShell(script));
     expect(decodePowerShellStdin(remote.stdin ?? "")).toContain(script);
-    expect(decodePowerShellStdin(remote.stdin ?? "")).toContain("$dhdUniversalWatchdog");
+    expect(decodePowerShellStdin(remote.stdin ?? "")).not.toContain("System.Threading.Timer");
   });
 
   it("keeps the command line constant no matter how large the script is (50k+ chars)", () => {
@@ -104,7 +102,9 @@ describe("remote PowerShell transport vs cmd.exe's 8,191-character limit", () =>
     expect(command).toMatch(/^powershell\.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -OutputFormat Text -EncodedCommand [A-Za-z0-9+/=]+$/);
     expect(command).not.toMatch(/["'%^&|<>$`]/);
     expect(command).not.toMatch(/-File|\.ps1|-WindowStyle/i);
-    expect(POWERSHELL_STDIN_LOADER.indexOf("ReadToEnd")).toBeGreaterThan(POWERSHELL_STDIN_LOADER.indexOf("System.Threading.Timer"));
+    expect(POWERSHELL_STDIN_LOADER).toContain("$ProgressPreference = 'SilentlyContinue'");
+    expect(POWERSHELL_STDIN_LOADER).toContain("[Console]::In.ReadToEnd()");
+    expect(POWERSHELL_STDIN_LOADER).not.toContain("System.Threading.Timer");
   });
 
   it("execCommand pipes the script on stdin then EOF, and refuses an over-long command line before sending it", async () => {
@@ -124,7 +124,7 @@ describe("remote PowerShell transport vs cmd.exe's 8,191-character limit", () =>
     expect(code).toBe(3);
     expect(lines).toEqual(["a", "b"]);
     expect(conn.scripts[0]).toContain(DIAGNOSTIC_SCRIPT);
-    expect(conn.scripts[0]).toContain("$dhdUniversalWatchdog");
+    expect(conn.scripts[0]).not.toContain("System.Threading.Timer");
   });
 });
 

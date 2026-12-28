@@ -417,7 +417,36 @@ export async function execCommand(
       stderr += chunk.toString("utf8");
     });
   });
-  return { stdout, stderr, code };
+  return { stdout, stderr: cleanClixml(stderr), code };
+}
+
+const CLIXML_HEX = /_x([0-9A-Fa-f]{4})_/g;
+
+function decodeXmlEntities(text: string): string {
+  return text
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, "&");
+}
+
+/** Strip PowerShell CLIXML progress/error wrappers so `#< CLIXML` never reaches the UI. */
+export function cleanClixml(text: string): string {
+  if (!text) return "";
+  let value = text.replace(CLIXML_HEX, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
+  const errors: string[] = [];
+  const errorRe = /<S\s+S="Error">([\s\S]*?)<\/S>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = errorRe.exec(value))) {
+    errors.push(decodeXmlEntities(match[1] ?? ""));
+  }
+  if (errors.length > 0) {
+    return errors.join("").replace(/\r\n/g, "\n").trim();
+  }
+  value = value.replace(/#<\s*CLIXML\s*/gi, "");
+  value = value.replace(/<Objs\b[\s\S]*?<\/Objs>/gi, "");
+  return decodeXmlEntities(value).replace(/\r\n/g, "\n").trim();
 }
 
 export function execStream(
@@ -566,12 +595,8 @@ export function encodePowerShell(script: string): string {
 export const POWERSHELL_STDIN_WATCHDOG_MS = 20_000;
 
 export const POWERSHELL_STDIN_LOADER =
-  `$dhdStdinWatchdog = New-Object System.Threading.Timer([System.Threading.TimerCallback]{ [Environment]::Exit(124) }, $null, ${POWERSHELL_STDIN_WATCHDOG_MS}, -1)
-try {
-  $d=[Console]::In.ReadToEnd() -replace '\\s',''
-} finally {
-  if ($dhdStdinWatchdog) { $dhdStdinWatchdog.Dispose() }
-}
+  `$ProgressPreference = 'SilentlyContinue'
+$d=[Console]::In.ReadToEnd() -replace '\\s',''
 & ([ScriptBlock]::Create([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($d))))`;
 
 const POWERSHELL_LOADER_COMMAND = `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -OutputFormat Text -EncodedCommand ${encodePowerShell(POWERSHELL_STDIN_LOADER)}`;
@@ -585,15 +610,11 @@ const POWERSHELL_LOADER_COMMAND = `powershell.exe -NoProfile -NonInteractive -Ex
  */
 export const DEFAULT_POWERSHELL_WATCHDOG_MS = 65_000;
 
-export function wrapPowerShellWatchdog(script: string, watchdogMs = DEFAULT_POWERSHELL_WATCHDOG_MS): string {
-  const ms = Number.isFinite(watchdogMs) && watchdogMs > 0 ? Math.round(watchdogMs) : DEFAULT_POWERSHELL_WATCHDOG_MS;
-  const { paramBlock, body } = splitPowerShellParamBlock(script);
-  return `${paramBlock}$dhdUniversalWatchdog = New-Object System.Threading.Timer([System.Threading.TimerCallback]{ [Environment]::Exit(124) }, $null, ${ms}, -1)
-try {
-${body}
-} finally {
-  if ($dhdUniversalWatchdog) { $dhdUniversalWatchdog.Dispose() }
-}`;
+export function wrapPowerShellWatchdog(script: string, _watchdogMs = DEFAULT_POWERSHELL_WATCHDOG_MS): string {
+  // Node-side execCommand timeout kills the SSH child. Never register a
+  // PowerShell ScriptBlock on a .NET timer thread (Windows PowerShell 5.1
+  // throws PSInvalidOperation in ScriptBlock.GetContextFromTLS).
+  return script;
 }
 
 export function powershellWatchdogMs(timeoutMs: number): number {
@@ -602,29 +623,6 @@ export function powershellWatchdogMs(timeoutMs: number): number {
 
 export function powershellCommand(script: string, options: { watchdogMs?: number } = {}): RemoteCommand {
   return { command: POWERSHELL_LOADER_COMMAND, stdin: `${encodePowerShell(wrapPowerShellWatchdog(script, options.watchdogMs))}\n` };
-}
-
-function splitPowerShellParamBlock(script: string): { paramBlock: string; body: string } {
-  const match = script.match(/^\s*param\s*\(/i);
-  if (!match || match.index === undefined) return { paramBlock: "", body: script };
-  const start = match.index + match[0].length - 1;
-  let depth = 0;
-  for (let i = start; i < script.length; i += 1) {
-    const ch = script[i];
-    if (ch === "(") depth += 1;
-    else if (ch === ")") {
-      depth -= 1;
-      if (depth === 0) {
-        const end = i + 1;
-        const newline = script[end] === "\r" && script[end + 1] === "\n" ? 2 : script[end] === "\n" ? 1 : 0;
-        return {
-          paramBlock: `${script.slice(0, end + newline).replace(/^\s*/, "")}\n`,
-          body: script.slice(end + newline),
-        };
-      }
-    }
-  }
-  return { paramBlock: "", body: script };
 }
 
 export function decodePowerShellStdin(stdin: string): string {

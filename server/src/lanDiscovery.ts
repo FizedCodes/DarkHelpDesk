@@ -240,17 +240,18 @@ async function defaultPing(ip: string, timeoutMs: number): Promise<boolean> {
 }
 
 async function defaultResolveHostname(ip: string, timeoutMs: number): Promise<string | null> {
-  const lookedUp = await withTimeout(
+  // Hostname lookup is optional. Cap reverse DNS so a slow resolver cannot
+  // consume the whole LAN scan deadline. Never run blocking nbtstat here:
+  // `nbtstat -A` can stall ~13s and previously emptied the device list.
+  const cap = Math.max(40, Math.min(400, timeoutMs));
+  return withTimeout(
     dns.promises
       .reverse(ip)
       .then((names) => names[0]?.split(".")[0] ?? null)
       .catch(() => null),
-    timeoutMs,
+    cap,
     null,
   );
-  if (lookedUp) return lookedUp;
-  if (process.platform !== "win32") return null;
-  return parseNbtstat(await execText("nbtstat", ["-A", ip], timeoutMs));
 }
 
 export function withTimeout<T>(work: Promise<T>, ms: number, fallback: T): Promise<T> {
@@ -316,9 +317,50 @@ export async function sweepSubnet(
   return live;
 }
 
-function fleetMatch(ip: string, hosts: FriendHost[]): { alreadyInFleet: boolean; existingHostId: string | null } {
-  const hit = hosts.find((host) => host.zerotierIp === ip || host.routes?.lab?.host === ip);
+export function fleetMatch(
+  ip: string,
+  hosts: FriendHost[],
+  hostname: string | null = null,
+): { alreadyInFleet: boolean; existingHostId: string | null } {
+  const hostKey = hostname?.trim().toLowerCase() ?? "";
+  const hit = hosts.find((host) => {
+    if (host.zerotierIp === ip || host.routes?.lab?.host === ip) return true;
+    if (hostKey && host.hostname.trim().toLowerCase() === hostKey) return true;
+    return false;
+  });
   return { alreadyInFleet: Boolean(hit), existingHostId: hit?.id ?? null };
+}
+
+function ingestArpNeighbors(
+  arpText: string,
+  interfaces: LanInterfaceInfo[],
+  known: Map<string, string | null>,
+): void {
+  for (const entry of parseArpTable(arpText)) {
+    if (isExcludedLanAddress(entry.ip)) continue;
+    if (!interfaces.some((item) => sharesSlash24(entry.ip, item.address))) continue;
+    if (interfaces.some((item) => item.address === entry.ip)) continue;
+    const previous = known.get(entry.ip);
+    known.set(entry.ip, entry.mac ?? previous ?? null);
+  }
+}
+
+function seedDevice(ip: string, mac: string | null, hosts: FriendHost[], hostname: string | null = null): LanDevice {
+  const match = fleetMatch(ip, hosts, hostname);
+  return {
+    ip,
+    mac,
+    hostname,
+    sshOpen: false,
+    alreadyInFleet: match.alreadyInFleet,
+    existingHostId: match.existingHostId,
+  };
+}
+
+function snapshotDevices(devices: Map<string, LanDevice>): LanDevice[] {
+  return [...devices.values()].sort(
+    (a, b) => Number(b.sshOpen) - Number(a.sshOpen) || a.ip.localeCompare(b.ip, undefined, { numeric: true }),
+  );
 }
 
 export async function discoverLan(hosts: FriendHost[], deps: DiscoverDeps = {}): Promise<LanDiscoveryResult> {
@@ -327,64 +369,66 @@ export async function discoverLan(hosts: FriendHost[], deps: DiscoverDeps = {}):
   const remaining = () => deadlineMs - (Date.now() - started);
   const interfaces = selectLanInterfaces((deps.networkInterfaces ?? os.networkInterfaces)());
   const labLanIp = detectLabLanIpFrom(interfaces);
-  const arpText = deps.readArp ? await deps.readArp() : await readSystemArpTable(Math.max(200, Math.min(1500, remaining())));
+  const readArp = async () =>
+    deps.readArp ? deps.readArp() : readSystemArpTable(Math.max(200, Math.min(1500, remaining())));
+
   const known = new Map<string, string | null>();
-  for (const entry of parseArpTable(arpText)) {
-    if (isExcludedLanAddress(entry.ip)) continue;
-    if (!interfaces.some((item) => sharesSlash24(entry.ip, item.address))) continue;
-    if (interfaces.some((item) => item.address === entry.ip)) continue;
-    known.set(entry.ip, entry.mac);
-  }
+  ingestArpNeighbors(await readArp(), interfaces, known);
+
+  // Seed ARP neighbors immediately so a later ping/hostname timeout cannot
+  // discard devices that the kernel already knew about.
+  const devices = new Map<string, LanDevice>();
+  for (const [ip, mac] of known) devices.set(ip, seedDevice(ip, mac, hosts));
 
   let timedOut = false;
   if (deps.enableSweep !== false && interfaces.length > 0 && remaining() > 250) {
     const candidates = interfaces.flatMap((item) => subnetHosts(item.address).filter((ip) => ip !== item.address && !known.has(ip)));
-    const budget = Math.max(0, Math.min(remaining() - 200, 3500));
+    const budget = Math.max(0, Math.min(remaining() - 200, 1500));
     const live = await sweepSubnet(candidates, budget, deps.ping ?? defaultPing);
     for (const ip of live) {
-      if (!known.has(ip) && isPrivateLanIp(ip)) known.set(ip, null);
+      if (!known.has(ip) && isPrivateLanIp(ip)) {
+        known.set(ip, null);
+        devices.set(ip, seedDevice(ip, null, hosts));
+      }
+    }
+    if (remaining() > 80) {
+      ingestArpNeighbors(await readArp(), interfaces, known);
+      for (const [ip, mac] of known) {
+        const existing = devices.get(ip);
+        if (!existing) devices.set(ip, seedDevice(ip, mac, hosts));
+        else if (mac && !existing.mac) devices.set(ip, { ...existing, mac });
+      }
     }
     if (remaining() < 120) timedOut = true;
   }
 
   const probe = deps.probePort ?? probeTcpPort;
   const resolveHostname = deps.resolveHostname ?? defaultResolveHostname;
-  const entries = [...known.entries()];
-  const devices: LanDevice[] = [];
-  let cursor = 0;
-  const worker = async () => {
-    while (cursor < entries.length) {
-      if (remaining() < 50) {
-        timedOut = true;
-        return;
-      }
-      const current = cursor;
-      cursor += 1;
-      const row = entries[current];
-      if (!row) return;
-      const [ip, mac] = row;
-      const timeout = Math.max(40, Math.min(350, remaining()));
-      const [sshOpen, hostname] = await Promise.all([
-        probe(ip, 22, timeout).catch(() => false),
-        resolveHostname(ip, Math.min(300, timeout)).catch(() => null),
-      ]);
-      const match = fleetMatch(ip, hosts);
-      devices.push({
-        ip,
-        mac,
-        hostname,
-        sshOpen,
-        alreadyInFleet: match.alreadyInFleet,
-        existingHostId: match.existingHostId,
-      });
-    }
-  };
-
-  const workerCount = Math.min(32, Math.max(1, entries.length));
-  if (entries.length > 0) {
+  const ips = [...devices.keys()];
+  if (ips.length > 0 && remaining() > 40) {
     let timer: NodeJS.Timeout | undefined;
+    const enrich = Promise.all(
+      ips.map(async (ip) => {
+        const current = devices.get(ip);
+        if (!current) return;
+        const probeTimeout = Math.max(40, Math.min(350, remaining()));
+        const hostTimeout = Math.max(40, Math.min(400, remaining()));
+        const [sshOpen, hostname] = await Promise.all([
+          probe(ip, 22, probeTimeout).catch(() => false),
+          remaining() > 40 ? resolveHostname(ip, hostTimeout).catch(() => null) : Promise.resolve(null),
+        ]);
+        const match = fleetMatch(ip, hosts, hostname ?? current.hostname);
+        devices.set(ip, {
+          ...current,
+          hostname: hostname ?? current.hostname,
+          sshOpen,
+          alreadyInFleet: match.alreadyInFleet,
+          existingHostId: match.existingHostId,
+        });
+      }),
+    );
     await Promise.race([
-      Promise.all(Array.from({ length: workerCount }, () => worker())),
+      enrich,
       new Promise<void>((resolve) => {
         timer = setTimeout(() => {
           timedOut = true;
@@ -394,10 +438,11 @@ export async function discoverLan(hosts: FriendHost[], deps: DiscoverDeps = {}):
       }),
     ]);
     if (timer) clearTimeout(timer);
+  } else if (ips.length > 0) {
+    timedOut = true;
   }
 
-  devices.sort((a, b) => Number(b.sshOpen) - Number(a.sshOpen) || a.ip.localeCompare(b.ip, undefined, { numeric: true }));
-  return { interfaces, labLanIp, devices, timedOut };
+  return { interfaces, labLanIp, devices: snapshotDevices(devices), timedOut };
 }
 
 function detectLabLanIpFrom(interfaces: LanInterfaceInfo[]): string | null {

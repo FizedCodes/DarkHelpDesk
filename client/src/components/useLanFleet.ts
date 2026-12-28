@@ -6,6 +6,7 @@ import type { FriendHost } from "../types";
 export function useLanFleet(hosts: FriendHost[], reloadHosts: () => Promise<void>) {
   const [scanning, setScanning] = useState(false);
   const [devices, setDevices] = useState<LanDevice[] | null>(null);
+  const [timedOut, setTimedOut] = useState(false);
   const [setupOpen, setSetupOpen] = useState(false);
   const [revokeHost, setRevokeHost] = useState<FriendHost | null>(null);
   const [sshUser, setSshUser] = useState("");
@@ -18,12 +19,15 @@ export function useLanFleet(hosts: FriendHost[], reloadHosts: () => Promise<void
     setScanning(true);
     setError(null);
     setDevices(null);
+    setTimedOut(false);
     try {
-      const data = await api<{ devices: LanDevice[] }>("/api/hosts/discover-lan", { method: "POST" });
+      const data = await api<{ devices: LanDevice[]; timedOut?: boolean }>("/api/hosts/discover-lan", { method: "POST" });
       setDevices(data.devices);
+      setTimedOut(data.timedOut === true);
       if (!sshUser) setSshUser(hosts[0]?.sshUsername || "Administrator");
     } catch (err) {
       setDevices(null);
+      setTimedOut(false);
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setScanning(false);
@@ -45,6 +49,7 @@ export function useLanFleet(hosts: FriendHost[], reloadHosts: () => Promise<void
   return {
     scanning,
     devices,
+    timedOut,
     setupOpen,
     setSetupOpen,
     revokeHost,
@@ -55,7 +60,10 @@ export function useLanFleet(hosts: FriendHost[], reloadHosts: () => Promise<void
     setError,
     scanLan,
     addLanHost,
-    closeDevices: () => setDevices(null),
+    closeDevices: () => {
+      setDevices(null);
+      setTimedOut(false);
+    },
     onboardOpen,
     onboardTarget,
     onboardUsername,

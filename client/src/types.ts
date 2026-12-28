@@ -19,6 +19,8 @@ export interface HostStatus {
   activeRoute: SshRouteId | null;
   activeRouteLabel: string | null;
   routeMode: SshRouteMode;
+  locked?: boolean | null;
+  lockStateChangedAt?: string;
 }
 
 export interface FriendHost {

@@ -21,12 +21,8 @@ import { useToolsDock } from "../components/ToolsDockContext";
 import { withHostParam } from "../hostQuery";
 import { screenshotCacheUrl } from "../monitorLayout";
 import { clearRemoteVncCache, clearRemoteWebrtcCache } from "../remoteCache";
+import { formatLastCheck, formatLastSeen, formatLockPill } from "../fleetFormat";
 import { hostToInput, type CachedCapture, type DeviceIdentity, type FriendHost, type HostInput, type JobRecord, type MonitorLayout, type ZeroTierMember } from "../types";
-
-function formatSeen(value: string | null | undefined): string {
-  if (!value) return "Never";
-  return new Date(value).toLocaleString();
-}
 
 export function FleetPage() {
   const { hosts, visibleHosts, selected, setHost, reloadHosts } = useHosts();
@@ -48,6 +44,8 @@ export function FleetPage() {
   const [refreshing, setRefreshing] = useState(false);
   const [discovering, setDiscovering] = useState(false);
   const [members, setMembers] = useState<ZeroTierMember[] | null>(null);
+  const [membersMessage, setMembersMessage] = useState<string | null>(null);
+  const [now, setNow] = useState(() => Date.now());
   const [compareHost, setCompareHost] = useState<FriendHost | null>(null);
   const [compareCache, setCompareCache] = useState<{ latest: CachedCapture | null; previous: CachedCapture | null } | null>(null);
   const [shotMeta, setShotMeta] = useState<MonitorLayout[]>([]);
@@ -60,6 +58,11 @@ export function FleetPage() {
     return () => {
       scanSource.current?.close();
     };
+  }, []);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 15_000);
+    return () => window.clearInterval(timer);
   }, []);
 
   const hiddenHosts = useMemo(() => hosts.filter((host) => host.hidden), [hosts]);
@@ -187,9 +190,13 @@ export function FleetPage() {
   const discover = async () => {
     setDiscovering(true);
     setError(null);
+    setMembersMessage(null);
     try {
-      const data = await api<{ members: ZeroTierMember[] }>("/api/zerotier/members");
+      const data = await api<{ configured?: boolean; members: ZeroTierMember[]; message?: string }>("/api/zerotier/members");
       setMembers(data.members);
+      if (data.configured === false) {
+        setMembersMessage(data.message || "Add your ZeroTier API token and Network ID in Settings to sync members.");
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -225,7 +232,7 @@ export function FleetPage() {
             {onlineCount}/{visibleHosts.length} online
           </p>
         </div>
-        <div className="flex flex-wrap gap-2">
+        <div className="flex min-w-0 max-w-full flex-wrap justify-end gap-2">
           <button className="btn" onClick={() => void refresh()} disabled={refreshing}>
             {refreshing ? "Refreshing..." : "Refresh Status"}
           </button>
@@ -368,16 +375,23 @@ export function FleetPage() {
                     </span>
                     {host.status?.activeRouteLabel ? <span className="badge">via {host.status.activeRouteLabel}</span> : null}
                     <LanExpiryBadge host={host} />
-                    {devices[host.id]?.locked === true ? <span className="badge">Locked</span> : null}
-                    {devices[host.id]?.locked === false ? <span className="badge">Unlocked</span> : null}
+                    {(() => {
+                      const locked = host.status?.locked ?? devices[host.id]?.locked;
+                      const pill = formatLockPill(locked, host.status?.lockStateChangedAt, now);
+                      return pill ? (
+                        <span className="badge" title={pill.title}>
+                          {pill.label}
+                        </span>
+                      ) : null;
+                    })()}
                     {devices[host.id]?.lidClosed === true ? <span className="badge">Lid Closed</span> : null}
                     {devices[host.id]?.displayOff === true && devices[host.id]?.lidClosed !== true ? <span className="badge">Display Off</span> : null}
                   </div>
                 </div>
                 <div className="mt-3 grid gap-1 text-sm text-[var(--muted)]">
                   <div>SSH user: {host.sshUsername}</div>
-                  <div>Last seen: {formatSeen(host.status?.lastSeen)}</div>
-                  <div>Last check: {formatSeen(host.status?.lastChecked)}</div>
+                  <div title={formatLastSeen(host, host.status, now).title}>Last seen: {formatLastSeen(host, host.status, now).text}</div>
+                  <div title={formatLastCheck(host.status?.lastChecked, now).title}>Last check: {formatLastCheck(host.status?.lastChecked, now).text}</div>
                   {host.notes ? <div>Notes: {host.notes}</div> : null}
                 </div>
                 <div className="mt-4 flex flex-wrap gap-2" onClick={(e) => e.stopPropagation()}>
@@ -432,12 +446,19 @@ export function FleetPage() {
         <div className="panel mt-4 p-4">
           <div className="mb-3 flex items-center justify-between">
             <h2 className="font-semibold">ZeroTier members</h2>
-            <button className="btn" onClick={() => setMembers(null)}>
+            <button
+              className="btn"
+              onClick={() => {
+                setMembers(null);
+                setMembersMessage(null);
+              }}
+            >
               Close
             </button>
           </div>
           <div className="space-y-2">
-            {members.filter((member) => member.zerotierIp).length === 0 ? (
+            {membersMessage ? <div className="text-sm text-[var(--muted)]">{membersMessage}</div> : null}
+            {!membersMessage && members.filter((member) => member.zerotierIp).length === 0 ? (
               <div className="text-sm text-[var(--muted)]">No authorized 10.241.x.x members were returned.</div>
             ) : null}
             {members
@@ -466,6 +487,7 @@ export function FleetPage() {
       {lan.devices ? (
         <LanDiscoveryPanel
           devices={lan.devices}
+          timedOut={lan.timedOut}
           sshUser={lan.sshUser}
           onSshUser={lan.setSshUser}
           onAdd={(device) => void lan.addLanHost(device)}

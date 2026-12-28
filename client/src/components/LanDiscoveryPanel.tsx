@@ -2,6 +2,7 @@ import type { LanDevice } from "../lanHost";
 
 export function LanDiscoveryPanel({
   devices,
+  timedOut = false,
   sshUser,
   onSshUser,
   onAdd,
@@ -9,6 +10,7 @@ export function LanDiscoveryPanel({
   onClose,
 }: {
   devices: LanDevice[];
+  timedOut?: boolean;
   sshUser: string;
   onSshUser: (value: string) => void;
   onAdd: (device: LanDevice) => void;
@@ -27,7 +29,15 @@ export function LanDiscoveryPanel({
         SSH user
         <input className="input mt-1" value={sshUser} onChange={(event) => onSshUser(event.target.value)} placeholder="Administrator" />
       </label>
-      {devices.length === 0 ? <p className="text-sm text-[var(--muted)]">No LAN devices responded on this subnet.</p> : null}
+      {timedOut ? (
+        <p className="mb-3 text-sm text-[var(--warn,var(--muted))]">
+          LAN scan timed out. Showing partial results from devices that answered in time.
+        </p>
+      ) : null}
+      {devices.length === 0 && !timedOut ? <p className="text-sm text-[var(--muted)]">No LAN devices responded on this subnet.</p> : null}
+      {devices.length === 0 && timedOut ? (
+        <p className="text-sm text-[var(--muted)]">The scan ended before any LAN devices could be listed. Try Scan LAN again.</p>
+      ) : null}
       <div className="space-y-2">
         {devices.map((device) => (
           <div key={device.ip} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--line)] px-3 py-2">

@@ -68,9 +68,23 @@ export function decorateMonitorLayouts(
   }));
 }
 
+export function stripUtf8Bom(raw: string): string {
+  return raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
+}
+
+export function readPngDimensions(buf: Buffer): { width: number; height: number } | null {
+  if (buf.length < 24) return null;
+  if (buf[0] !== 0x89 || buf.toString("ascii", 1, 4) !== "PNG") return null;
+  if (buf.toString("ascii", 12, 16) !== "IHDR") return null;
+  const width = buf.readUInt32BE(16);
+  const height = buf.readUInt32BE(20);
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return null;
+  return { width, height };
+}
+
 export function parseCaptureMetadata(raw: string): CaptureMetadata | null {
   try {
-    const parsed = JSON.parse(raw) as Partial<CaptureMetadata> & { monitors?: unknown };
+    const parsed = JSON.parse(stripUtf8Bom(raw)) as Partial<CaptureMetadata> & { monitors?: unknown };
     const list = Array.isArray(parsed.monitors) ? parsed.monitors : Array.isArray(parsed) ? parsed : null;
     if (!list) return null;
     const monitors = decorateMonitorLayouts(
@@ -119,6 +133,22 @@ export function inferMetadataFromFiles(files: string[]): CaptureMetadata {
         height: 0,
         primary: index === 0,
       })),
+    ),
+  };
+}
+
+export function applyPngDimensions(
+  metadata: CaptureMetadata,
+  sizes: Record<string, { width: number; height: number } | null | undefined>,
+): CaptureMetadata {
+  return {
+    ...metadata,
+    monitors: decorateMonitorLayouts(
+      metadata.monitors.map((monitor) => {
+        const size = sizes[monitor.file];
+        if (!size || (monitor.width > 0 && monitor.height > 0)) return monitor;
+        return { ...monitor, width: size.width, height: size.height };
+      }),
     ),
   };
 }

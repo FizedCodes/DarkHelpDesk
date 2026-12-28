@@ -146,7 +146,8 @@ describe("phone landscape shell, iOS audio bypass, and StageLoader", () => {
     expect(css).toContain("mobile-landscape-pill");
     expect(css).toContain("padding-inline: 0.25rem");
     expect(css).toContain("clamp(0.72rem, 3.2vw, 0.85rem)");
-    expect(css).toContain("text-overflow: ellipsis");
+    expect(css).toContain("grid-template-columns: repeat(2, minmax(0, 1fr))");
+    expect(css).toContain("text-overflow: clip");
     expect(hub).toContain("mobile-landscape-theater");
     expect(hub).toContain("useIsMobileLandscape");
     expect(desktopTab).toContain("landscapeTheater");

@@ -1011,6 +1011,22 @@ select {
   text-overflow: ellipsis;
 }
 
+@media (max-width: 767px) {
+  .mobile-rd-bar {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.4rem;
+  }
+
+  .mobile-rd-bar .btn {
+    overflow: visible;
+    text-overflow: clip;
+    white-space: nowrap;
+    font-size: 0.82rem;
+    padding: 0.4rem 0.5rem;
+    padding-inline: 0.5rem;
+  }
+}
+
 .mobile-monitor-row {
   display: flex;
   align-items: center;

@@ -1,7 +1,8 @@
 import type { Express } from "express";
 import { z } from "zod";
 import type { AppContext } from "../app.js";
-import { execCommand, powershellCommand } from "../ssh/client.js";
+import { cleanClixml, execCommand, powershellCommand } from "../ssh/client.js";
+import type { SystemLoad } from "./script.js";
 import { pathLabel } from "../ssh/routes.js";
 import { isProtectedProcess } from "./guard.js";
 import { parseKillOutput, parseProcessOutput, ProcessParseError } from "./parse.js";
@@ -27,7 +28,7 @@ export function registerProcessRoutes(app: Express, ctx: AppContext): void {
             const pending = ctx.ssh
               .withSsh(host, async (conn) => {
                 const output = await execCommand(conn, powershellCommand(LOAD_QUERY_SCRIPT), { timeoutMs: 20_000 });
-                return parseLoadOutput(output.stdout);
+                return parseLoadOrPartial(`${output.stdout}\n${output.stderr}`);
               })
               .finally(() => {
                 if (ctx.inflight.get(`load:${host.id}`) === pending) ctx.inflight.delete(`load:${host.id}`);
@@ -109,6 +110,36 @@ export function registerProcessRoutes(app: Express, ctx: AppContext): void {
       next(err);
     }
   });
+}
+
+function emptyLoad(): SystemLoad {
+  return {
+    cpuPercent: null,
+    ramUsedGb: null,
+    ramTotalGb: null,
+    ramPercent: null,
+    gpuPercent: null,
+    gpuTempC: null,
+    vramUsedMb: null,
+    vramTotalMb: null,
+    sampledAt: new Date().toISOString(),
+    batteryPercent: null,
+    batteryCharging: null,
+    batteryPluggedIn: null,
+    deviceKind: "Unknown",
+  };
+}
+
+function parseLoadOrPartial(raw: string): SystemLoad {
+  try {
+    return parseLoadOutput(cleanClixml(raw) || raw);
+  } catch {
+    try {
+      return parseLoadOutput(raw);
+    } catch {
+      return emptyLoad();
+    }
+  }
 }
 
 async function requireHost(ctx: AppContext, id: string) {

@@ -62,7 +62,8 @@ describe("silent one-shot tasks never show a window", () => {
     expect(INSPECT_SCRIPT).toContain("$ProgressPreference = 'SilentlyContinue'");
     expect(INSPECT_SCRIPT).toContain("ConsentStore\\location");
     expect(INSPECT_SCRIPT).toContain("curl.exe");
-    expect(INSPECT_SCRIPT).toContain("[Environment]::Exit(124)");
+    expect(INSPECT_SCRIPT).not.toContain("System.Threading.Timer");
+    expect(INSPECT_SCRIPT).not.toContain("[Environment]::Exit(124)");
   });
 });
 

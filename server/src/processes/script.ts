@@ -4,18 +4,10 @@ export const PROCESS_JSON_MARKER = "DHD_PROCESSES=";
 export const KILL_MARKER = "DHD_KILL=";
 export const LOAD_JSON_MARKER = "DHD_LOAD=";
 
-function powershellWatchdog(timeoutMs: number): string {
-  return `
-$dhdWatchdogCallback = [System.Threading.TimerCallback]{ [Environment]::Exit(124) }
-$dhdWatchdog = New-Object System.Threading.Timer($dhdWatchdogCallback, $null, ${timeoutMs}, -1)
-`.trim();
-}
-
 /** Lightweight CPU / RAM / GPU sample for the sticky Processes load bar. */
 export const LOAD_QUERY_SCRIPT = `
 $ErrorActionPreference = 'SilentlyContinue'
 $ProgressPreference = 'SilentlyContinue'
-${powershellWatchdog(18_000)}
 $cpu = $null
 try {
   $cpu = [math]::Round((Get-CimInstance -ClassName Win32_Processor -OperationTimeoutSec 5 | Measure-Object -Property LoadPercentage -Average).Average, 1)
@@ -155,7 +147,6 @@ function numberOrNull(value: unknown): number | null {
 export const PROCESS_QUERY_SCRIPT = `
 $ErrorActionPreference = 'SilentlyContinue'
 $ProgressPreference = 'SilentlyContinue'
-${powershellWatchdog(40_000)}
 try { (Get-Process -Id $PID).PriorityClass = 'BelowNormal' } catch {}
 $cores = [Environment]::ProcessorCount
 if (-not $cores -or $cores -lt 1) { $cores = 1 }

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../../api";
+import { formatLastCheck, formatLastSeen, formatLockPill } from "../../fleetFormat";
 import { mobileDrillHref } from "../../mobileShell";
 import type { DeviceIdentity, FriendHost, HostInput, ZeroTierMember } from "../../types";
 import { hostToInput } from "../../types";
@@ -31,6 +32,8 @@ export function MobileFleetScreen({
   const [refreshing, setRefreshing] = useState(false);
   const [discovering, setDiscovering] = useState(false);
   const [members, setMembers] = useState<ZeroTierMember[] | null>(null);
+  const [membersMessage, setMembersMessage] = useState<string | null>(null);
+  const [now, setNow] = useState(() => Date.now());
   const [devices, setDevices] = useState<Record<string, DeviceIdentity>>({});
   const [menuHostId, setMenuHostId] = useState<string | null>(null);
   const [naOpen, setNaOpen] = useState(false);
@@ -43,6 +46,11 @@ export function MobileFleetScreen({
     () => visibleHosts.filter((host) => host.status?.online).map((host) => host.id).join(","),
     [visibleHosts],
   );
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 15_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -103,9 +111,13 @@ export function MobileFleetScreen({
   const discover = async () => {
     setDiscovering(true);
     setError(null);
+    setMembersMessage(null);
     try {
-      const data = await api<{ members: ZeroTierMember[] }>("/api/zerotier/members");
+      const data = await api<{ configured?: boolean; members: ZeroTierMember[]; message?: string }>("/api/zerotier/members");
       setMembers(data.members);
+      if (data.configured === false) {
+        setMembersMessage(data.message || "Add your ZeroTier API token and Network ID in Settings to sync members.");
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -181,6 +193,7 @@ export function MobileFleetScreen({
         {lan.devices ? (
           <LanDiscoveryPanel
             devices={lan.devices}
+            timedOut={lan.timedOut}
             sshUser={lan.sshUser}
             onSshUser={lan.setSshUser}
             onAdd={(device) => void lan.addLanHost(device)}
@@ -203,6 +216,12 @@ export function MobileFleetScreen({
                     <div className="mono truncate text-xs text-[var(--muted)]">
                       {host.hostname} · {host.zerotierIp}
                     </div>
+                    <div className="truncate text-[11px] text-[var(--muted)]" title={formatLastSeen(host, host.status, now).title}>
+                      Last seen: {formatLastSeen(host, host.status, now).text}
+                    </div>
+                    <div className="truncate text-[11px] text-[var(--muted)]" title={formatLastCheck(host.status?.lastChecked, now).title}>
+                      Last check: {formatLastCheck(host.status?.lastChecked, now).text}
+                    </div>
                   </div>
                   <div className="flex items-start gap-2">
                     <div className="flex flex-col items-end gap-1">
@@ -211,8 +230,15 @@ export function MobileFleetScreen({
                       </span>
                       {host.status?.activeRouteLabel ? <span className="badge">via {host.status.activeRouteLabel}</span> : <span className="badge">via Direct</span>}
                       <LanExpiryBadge host={host} />
-                      {devices[host.id]?.locked === true ? <span className="badge">Locked</span> : null}
-                      {devices[host.id]?.locked === false ? <span className="badge">Unlocked</span> : null}
+                      {(() => {
+                        const locked = host.status?.locked ?? devices[host.id]?.locked;
+                        const pill = formatLockPill(locked, host.status?.lockStateChangedAt, now);
+                        return pill ? (
+                          <span className="badge" title={pill.title}>
+                            {pill.label}
+                          </span>
+                        ) : null;
+                      })()}
                       {devices[host.id]?.lidClosed === true ? <span className="badge">Lid Closed</span> : null}
                       {devices[host.id]?.displayOff === true && devices[host.id]?.lidClosed !== true ? <span className="badge">Display Off</span> : null}
                     </div>
@@ -286,12 +312,19 @@ export function MobileFleetScreen({
           <div className="mobile-sheet-card max-h-[80vh] overflow-auto" onClick={(event) => event.stopPropagation()}>
             <div className="mb-3 flex items-center justify-between">
               <h2 className="font-semibold">ZeroTier members</h2>
-              <button className="btn text-xs" onClick={() => setMembers(null)}>
+              <button
+                className="btn text-xs"
+                onClick={() => {
+                  setMembers(null);
+                  setMembersMessage(null);
+                }}
+              >
                 Close
               </button>
             </div>
             <div className="space-y-2">
-              {members.filter((member) => member.zerotierIp).length === 0 ? (
+              {membersMessage ? <div className="text-sm text-[var(--muted)]">{membersMessage}</div> : null}
+              {!membersMessage && members.filter((member) => member.zerotierIp).length === 0 ? (
                 <div className="text-sm text-[var(--muted)]">No authorized 10.241.x.x members were returned.</div>
               ) : null}
               {members

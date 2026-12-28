@@ -69,7 +69,8 @@ foreach ($screen in [System.Windows.Forms.Screen]::AllScreens) {
   }
   $n++
 }
-($meta | ConvertTo-Json -Compress -Depth 4) | Set-Content -Path (Join-Path $out 'monitors.json') -Encoding UTF8
+$json = ($meta | ConvertTo-Json -Compress -Depth 4)
+[IO.File]::WriteAllText((Join-Path $out 'monitors.json'), $json, (New-Object System.Text.UTF8Encoding $false))
 Set-Content -Path (Join-Path $out 'done.txt') -Value 'ok' -Encoding ASCII
 `.trim();
 }
