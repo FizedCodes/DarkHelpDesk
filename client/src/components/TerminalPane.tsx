@@ -14,7 +14,15 @@ const SNIPPETS = [
 
 const RUN_ACCEPT = ".bat,.cmd,.ps1,.py,.exe,.msi";
 
-export function TerminalPane({ host, fill = false }: { host: FriendHost; fill?: boolean }) {
+export function TerminalPane({
+  host,
+  fill = false,
+  runThisNonce = 0,
+}: {
+  host: FriendHost;
+  fill?: boolean;
+  runThisNonce?: number;
+}) {
   const { silentMode } = useSilent();
   const mountRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
@@ -33,6 +41,10 @@ export function TerminalPane({ host, fill = false }: { host: FriendHost; fill?: 
   const [runSilentOverride, setRunSilentOverride] = useState<boolean | null>(null);
   const [runBusy, setRunBusy] = useState(false);
   const [runStatus, setRunStatus] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (runThisNonce > 0) setRunOpen(true);
+  }, [runThisNonce]);
 
   const disconnect = () => {
     socketRef.current?.close();

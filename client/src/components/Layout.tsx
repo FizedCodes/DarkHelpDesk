@@ -12,6 +12,8 @@ import { DesktopPage } from "../pages/DesktopPage";
 import { DesktopMiniPlayer } from "./DesktopMiniPlayer";
 import { useDesktopSession } from "./DesktopSessionContext";
 import { ToolsDockProvider } from "./ToolsDockContext";
+import { MobileShell } from "./mobile/MobileShell";
+import { useMobileShell } from "./useMobileShell";
 
 const links = [
   { to: "/", label: "Fleet" },
@@ -25,6 +27,26 @@ const links = [
 ];
 
 export function Layout({
+  onLogout,
+  authEnabled,
+  socks5Enabled,
+}: {
+  onLogout: () => void;
+  authEnabled: boolean;
+  socks5Enabled: boolean;
+}) {
+  const mobile = useMobileShell();
+  if (mobile) {
+    return (
+      <ToolsDockProvider>
+        <MobileShell authEnabled={authEnabled} socks5Enabled={socks5Enabled} onLogout={onLogout} />
+      </ToolsDockProvider>
+    );
+  }
+  return <DesktopLayout onLogout={onLogout} authEnabled={authEnabled} socks5Enabled={socks5Enabled} />;
+}
+
+function DesktopLayout({
   onLogout,
   authEnabled,
   socks5Enabled,
