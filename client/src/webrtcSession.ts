@@ -18,6 +18,7 @@ import {
   type DesktopMonitorRect,
 } from "./desktopUi";
 import { isViewerReplaced, VIEWER_REPLACED_CODE } from "./webrtcReconnect";
+import { AUDIO_WS_RETRY_MS, shouldRetryAudioSocket, webrtcViewerSocketUrl } from "./webrtcAudioChannel";
 import {
   ICE_GRACE_MS,
   createBufferSourcePlayer,
@@ -86,8 +87,12 @@ export async function attachWebrtcViewer(options: {
   muted?: boolean;
 }): Promise<WebrtcViewerHandle> {
   const proto = window.location.protocol === "https:" ? "wss" : "ws";
-  const socket = new WebSocket(`${proto}://${window.location.host}/ws/webrtc?sessionId=${encodeURIComponent(options.sessionId)}`);
+  const socket = new WebSocket(webrtcViewerSocketUrl({ protocol: proto, host: window.location.host, sessionId: options.sessionId }));
   socket.binaryType = "arraybuffer";
+  const audioAssembler = new ChunkAssembler();
+  let audioSocket: WebSocket | null = null;
+  let audioRetries = 0;
+  let audioRetryTimer: number | null = null;
   const pc = new RTCPeerConnection();
   const channel = pc.createDataChannel("desktop");
   channel.binaryType = "arraybuffer";
@@ -157,6 +162,7 @@ export async function attachWebrtcViewer(options: {
     if (kind === "replaced" || isViewerReplaced({ type: payload.type })) {
       if (closed) return;
       closed = true;
+      closeAudioSocket();
       options.onReplaced?.();
       return;
     }
@@ -443,6 +449,72 @@ export async function attachWebrtcViewer(options: {
     }
   };
 
+  const handleAudioMedia = (raw: ArrayBuffer | Uint8Array) => {
+    const packet = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+    const frame = audioAssembler.push(packet);
+    if (!frame) return;
+    const target = mediaDecodeTarget(frame.kind);
+    if (target !== "audio") return;
+    bytes += frame.payload.byteLength;
+    playPcm(frame.payload, frame.kind === MediaKind.audioADPCM);
+  };
+
+  const closeAudioSocket = () => {
+    if (audioRetryTimer != null) {
+      window.clearTimeout(audioRetryTimer);
+      audioRetryTimer = null;
+    }
+    const current = audioSocket;
+    audioSocket = null;
+    if (!current) return;
+    current.onclose = null;
+    current.onerror = null;
+    current.onmessage = null;
+    try {
+      current.close();
+    } catch {
+      // ignore
+    }
+  };
+
+  const openAudioSocket = () => {
+    if (closed) return;
+    closeAudioSocket();
+    const next = new WebSocket(
+      webrtcViewerSocketUrl({ protocol: proto, host: window.location.host, sessionId: options.sessionId, audio: true }),
+    );
+    next.binaryType = "arraybuffer";
+    audioSocket = next;
+    next.onmessage = (event) => {
+      if (event.data instanceof ArrayBuffer) handleAudioMedia(event.data);
+    };
+    next.onclose = (event) => {
+      if (audioSocket === next) audioSocket = null;
+      if (closed) return;
+      if (isViewerReplaced({ code: event.code }) || event.code === VIEWER_REPLACED_CODE) {
+        closed = true;
+        options.onReplaced?.();
+        return;
+      }
+      if (
+        !shouldRetryAudioSocket({
+          sessionClosed: closed,
+          videoOpen: socket.readyState === WebSocket.OPEN,
+          replaced: false,
+          retriesUsed: audioRetries,
+        })
+      ) {
+        return;
+      }
+      audioRetries += 1;
+      audioRetryTimer = window.setTimeout(() => {
+        audioRetryTimer = null;
+        openAudioSocket();
+      }, AUDIO_WS_RETRY_MS);
+    };
+  };
+  openAudioSocket();
+
   channel.onopen = () => markLive("webrtc");
   channel.onclose = () => {
     if (closed) return;
@@ -549,6 +621,7 @@ export async function attachWebrtcViewer(options: {
     if (closed) return;
     if (isViewerReplaced({ code: event.code }) || event.code === VIEWER_REPLACED_CODE) {
       closed = true;
+      closeAudioSocket();
       options.onReplaced?.();
       return;
     }
@@ -784,6 +857,7 @@ export async function attachWebrtcViewer(options: {
         // ignore
       }
       pc.close();
+      closeAudioSocket();
       socket.close();
       try {
         gain?.disconnect();
