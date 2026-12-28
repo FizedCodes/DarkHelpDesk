@@ -219,6 +219,7 @@ export interface PcmPlayer {
 
 const PCM_WORKLET_NAME = "dhd-pcm-ring";
 export const PCM_WORKLET_TARGET_MS = 100;
+export const PCM_WORKLET_PRIME_MS = 50;
 export const PCM_WORKLET_MAX_MS = 300;
 export const PCM_DRIFT_MAX = 0.015;
 
@@ -234,12 +235,59 @@ export function pcmPlaybackRate(fillMs: number, targetMs = PCM_WORKLET_TARGET_MS
   return nudged;
 }
 
-export function pcmShouldPlay(fillMs: number, primed: boolean, targetMs = PCM_WORKLET_TARGET_MS): boolean {
-  if (primed) return fillMs > 8;
-  return fillMs >= targetMs;
+export function pcmShouldPlay(fillMs: number, primed: boolean, primeMs = PCM_WORKLET_PRIME_MS): boolean {
+  if (primed) return true;
+  return fillMs >= primeMs;
 }
 
-const PCM_WORKLET_SOURCE = `
+export interface PcmRingChunk {
+  length: number;
+  [index: number]: number;
+}
+
+export class PcmRingQueue {
+  queue: PcmRingChunk[] = [];
+  offset = 0;
+  queuedSamples = 0;
+  holdL = 0;
+  holdR = 0;
+  maxSamples: number;
+
+  constructor(maxSamples: number) {
+    this.maxSamples = Math.max(2, maxSamples);
+  }
+
+  push(chunk: PcmRingChunk): void {
+    if (!chunk || chunk.length === 0) return;
+    this.queue.push(chunk);
+    this.queuedSamples += chunk.length;
+    while (this.queuedSamples > this.maxSamples && this.queue.length > 1) {
+      const dropped = this.queue.shift();
+      if (!dropped) break;
+      const wasFirstChunk = true;
+      this.queuedSamples -= dropped.length - (wasFirstChunk ? this.offset : 0);
+      this.offset = 0;
+      if (this.queuedSamples < 0) this.queuedSamples = 0;
+    }
+  }
+
+  pullFrame(): boolean {
+    while (this.queue.length && this.offset >= (this.queue[0]?.length ?? 0)) {
+      this.queue.shift();
+      this.offset = 0;
+    }
+    const frame = this.queue[0];
+    if (!frame) return false;
+    this.holdL = frame[this.offset] || 0;
+    this.holdR = frame[this.offset + 1] || this.holdL;
+    this.offset += 2;
+    this.queuedSamples -= 2;
+    if (this.queuedSamples < 0) this.queuedSamples = 0;
+    return true;
+  }
+}
+
+export const PCM_WORKLET_SOURCE = `
 class DhdPcmRingProcessor extends AudioWorkletProcessor {
   constructor() {
     super();
@@ -259,9 +307,10 @@ class DhdPcmRingProcessor extends AudioWorkletProcessor {
       this.queuedSamples += chunk.length;
       while (this.queuedSamples > this.maxSamples && this.queue.length > 1) {
         const dropped = this.queue.shift();
-        this.queuedSamples -= dropped.length;
-        if (this.queue.length === 1) this.offset = 0;
-        else if (this.offset >= (this.queue[0]?.length ?? 0)) this.offset = 0;
+        const wasFirstChunk = true;
+        this.queuedSamples -= dropped.length - (wasFirstChunk ? this.offset : 0);
+        this.offset = 0;
+        if (this.queuedSamples < 0) this.queuedSamples = 0;
       }
     };
   }
@@ -277,26 +326,25 @@ class DhdPcmRingProcessor extends AudioWorkletProcessor {
   }
   pullFrame() {
     while (this.queue.length && this.offset >= this.queue[0].length) {
-      this.queuedSamples -= this.queue[0].length;
       this.queue.shift();
       this.offset = 0;
     }
-    if (!this.queue.length) return null;
+    if (!this.queue.length) return false;
     const frame = this.queue[0];
-    const left = frame[this.offset] || 0;
-    const right = frame[this.offset + 1] || left;
+    this.holdL = frame[this.offset] || 0;
+    this.holdR = frame[this.offset + 1] || this.holdL;
     this.offset += 2;
-    this.queuedSamples = Math.max(0, this.queuedSamples - 2);
-    return [left, right];
+    this.queuedSamples -= 2;
+    if (this.queuedSamples < 0) this.queuedSamples = 0;
+    return true;
   }
   process(_inputs, outputs) {
     const output = outputs[0];
     if (!output || !output[0]) return true;
     const left = output[0];
     const right = output[1] || output[0];
-    const fill = this.fillMs();
     if (!this.primed) {
-      if (fill < 100) {
+      if (this.fillMs() < 50) {
         for (let i = 0; i < left.length; i += 1) {
           left[i] = 0;
           right[i] = 0;
@@ -304,22 +352,17 @@ class DhdPcmRingProcessor extends AudioWorkletProcessor {
         return true;
       }
       this.primed = true;
-    } else if (fill <= 8) {
-      this.primed = false;
     }
     const rate = this.playbackRate();
     for (let i = 0; i < left.length; i += 1) {
       this.frac += rate;
       while (this.frac >= 1) {
-        const next = this.pullFrame();
-        if (!next) {
+        if (!this.pullFrame()) {
           this.holdL = 0;
           this.holdR = 0;
           this.frac = 0;
           break;
         }
-        this.holdL = next[0];
-        this.holdR = next[1];
         this.frac -= 1;
       }
       left[i] = this.holdL;

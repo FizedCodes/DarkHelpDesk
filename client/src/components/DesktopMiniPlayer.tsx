@@ -4,6 +4,7 @@ import { withHostParam } from "../hostQuery";
 import { primaryMonitorId } from "../desktopInput";
 import { AudioMixer } from "./AudioMixer";
 import { useDesktopSession } from "./DesktopSessionContext";
+import { ZoomViewport } from "./ZoomViewport";
 
 const MIN_WIDTH = 280;
 const MIN_HEIGHT = 180;
@@ -116,7 +117,9 @@ export function DesktopMiniPlayer({ visible }: { visible: boolean }) {
           </button>
         </div>
       </div>
-      <canvas ref={canvasRef} className="mini-player-canvas" style={{ pointerEvents: "none" }} />
+      <ZoomViewport enabled className="mini-player-video">
+        <canvas ref={canvasRef} className="mini-player-canvas" />
+      </ZoomViewport>
       <div
         className="mini-player-resize"
         onPointerDown={(event) => {

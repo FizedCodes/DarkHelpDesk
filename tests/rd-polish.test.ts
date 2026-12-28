@@ -57,7 +57,8 @@ describe("Remote Desktop polish helpers", () => {
     expect(PCM_WORKLET_MAX_MS).toBeLessThanOrEqual(320);
     expect(pcmFillMs(9600, 48000)).toBe(100);
     expect(pcmShouldPlay(40, false)).toBe(false);
-    expect(pcmShouldPlay(100, false)).toBe(true);
+    expect(pcmShouldPlay(50, false)).toBe(true);
+    expect(pcmShouldPlay(0, true)).toBe(true);
     expect(pcmPlaybackRate(100)).toBeCloseTo(1, 5);
     expect(pcmPlaybackRate(160)).toBeGreaterThan(1);
     expect(pcmPlaybackRate(160)).toBeLessThanOrEqual(1.015);
@@ -87,7 +88,9 @@ describe("Remote Desktop polish helpers", () => {
     expect(page).not.toContain("friend PC");
     expect(mini).toContain("View-Only");
     expect(mini).toContain("Return to Remote Desktop");
-    expect(mini).toContain('pointerEvents: "none"');
+    expect(mini).toContain("ZoomViewport");
+    expect(page).toContain("side-split-handle");
+    expect(page).toContain("ZoomViewport");
     expect(mini).not.toContain("friend PC");
     expect(fleet).toContain("Clear WebRTC Cache");
     expect(fleet).toContain("Clear VNC Cache");

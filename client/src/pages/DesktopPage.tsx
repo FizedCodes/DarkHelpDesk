@@ -26,6 +26,8 @@ import {
 } from "../hotkey";
 import { screenshotCacheUrl, sortMonitorsByPhysical } from "../monitorLayout";
 import type { CachedCapture, JobRecord, MonitorLayout } from "../types";
+import { ZoomViewport } from "../components/ZoomViewport";
+import { clampSplitRatio, SPLIT_DEFAULT } from "../desktopView";
 
 interface MonitorBounds {
   id: string;
@@ -99,6 +101,9 @@ export function DesktopPage({ popout = false, persist = false }: { popout?: bool
   const [monitors, setMonitors] = useState<MonitorBounds[]>([]);
   const [monitor, setMonitor] = useState("all");
   const [layout, setLayout] = useState<"native" | "side">("side");
+  const [splitRatio, setSplitRatio] = useState(SPLIT_DEFAULT);
+  const splitDragRef = useRef(false);
+  const splitBoxRef = useRef<HTMLDivElement>(null);
   const [clipboard, setClipboard] = useState("");
   const [connecting, setConnecting] = useState(false);
   const [progress, setProgress] = useState<VncProgress | null>(null);
@@ -1013,24 +1018,64 @@ export function DesktopPage({ popout = false, persist = false }: { popout?: bool
           </div>
         ) : null}
         {showSideBySide ? (
-          <div className={`absolute inset-0 z-10 flex gap-2 overflow-auto bg-black p-2 ${frozen ? "opacity-50" : ""}`}>
-            {orderedMonitors.map((item) => (
-              <button
+          <div
+            ref={splitBoxRef}
+            className={`absolute inset-0 z-10 flex overflow-hidden bg-black p-2 ${orderedMonitors.length === 2 ? "" : "gap-2 overflow-auto"} ${frozen ? "opacity-50" : ""}`}
+            onPointerMove={(event) => {
+              if (!splitDragRef.current || !splitBoxRef.current) return;
+              const rect = splitBoxRef.current.getBoundingClientRect();
+              setSplitRatio(clampSplitRatio((event.clientX - rect.left) / Math.max(1, rect.width)));
+            }}
+            onPointerUp={() => {
+              splitDragRef.current = false;
+            }}
+          >
+            {orderedMonitors.map((item, index) => (
+              <div
                 key={item.id}
-                className="relative min-w-[280px] flex-1 overflow-hidden rounded border border-[#2f5a28] bg-black"
-                style={{ aspectRatio: `${item.width} / ${item.height}` }}
-                onClick={() => {
-                  if (!viewOnly) return;
-                  setMonitor(item.id);
-                  setLayout("native");
-                }}
+                className="flex min-w-0"
+                style={
+                  orderedMonitors.length === 2
+                    ? { width: `${(index === 0 ? splitRatio : 1 - splitRatio) * 100}%` }
+                    : { flex: 1, minWidth: 280 }
+                }
               >
-                <div className="absolute left-2 top-2 z-10 rounded bg-black/60 px-2 py-0.5 text-[10px]">
-                  {live ? `Live ${engine === "webrtc" ? "WebRTC" : "VNC"} Connected` : status === "Stalled" ? "Stalled · Reconnecting..." : "Disconnected — last frame"} · {item.width}×{item.height}
-                  {item.primary ? " · Primary" : ""}
-                </div>
-                <MonitorTile source={screenRef} canvas={canvasRef} engine={engine} monitor={item} virtual={virtual} />
-              </button>
+                {index === 1 && orderedMonitors.length === 2 ? (
+                  <button
+                    type="button"
+                    className="side-split-handle"
+                    aria-label="Resize monitor split"
+                    onPointerDown={(event) => {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      splitDragRef.current = true;
+                      event.currentTarget.setPointerCapture(event.pointerId);
+                    }}
+                    onDoubleClick={(event) => {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      setSplitRatio(SPLIT_DEFAULT);
+                    }}
+                  />
+                ) : null}
+                <button
+                  className="relative min-w-0 flex-1 overflow-hidden rounded border border-[#2f5a28] bg-black"
+                  style={{ aspectRatio: `${item.width} / ${item.height}` }}
+                  onClick={() => {
+                    if (!viewOnly) return;
+                    setMonitor(item.id);
+                    setLayout("native");
+                  }}
+                >
+                  <div className="absolute left-2 top-2 z-10 rounded bg-black/60 px-2 py-0.5 text-[10px]">
+                    {live ? `Live ${engine === "webrtc" ? "WebRTC" : "VNC"} Connected` : status === "Stalled" ? "Stalled · Reconnecting..." : "Disconnected — last frame"} · {item.width}×{item.height}
+                    {item.primary ? " · Primary" : ""}
+                  </div>
+                  <ZoomViewport enabled={viewOnly} className="h-full w-full">
+                    <MonitorTile source={screenRef} canvas={canvasRef} engine={engine} monitor={item} virtual={virtual} />
+                  </ZoomViewport>
+                </button>
+              </div>
             ))}
           </div>
         ) : null}
@@ -1038,8 +1083,10 @@ export function DesktopPage({ popout = false, persist = false }: { popout?: bool
           className={`flex h-full w-full items-start justify-center overflow-hidden ${hideNativeCanvas ? "hidden" : ""} ${frozen && !sideBySide ? "opacity-50" : ""}`}
           style={sideBySide || !webrtcViewerUsesCrop(engine) ? undefined : cropStyle}
         >
-          <div ref={screenRef} className={`h-full w-full ${engine === "webrtc" ? "hidden" : ""}`} />
-          <canvas ref={canvasRef} className={`${VIEWER_CANVAS_CLASS} ${engine === "webrtc" ? "" : "hidden"}`} />
+          <ZoomViewport enabled={viewOnly} className="h-full w-full">
+            <div ref={screenRef} className={`h-full w-full ${engine === "webrtc" ? "hidden" : ""}`} />
+            <canvas ref={canvasRef} className={`${VIEWER_CANVAS_CLASS} ${engine === "webrtc" ? "" : "hidden"}`} />
+          </ZoomViewport>
         </div>
         {frozen ? (
           <div className="pointer-events-none absolute inset-0 z-20 flex items-start justify-center bg-black/35 pt-6">
