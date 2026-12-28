@@ -34,6 +34,19 @@ function pathFromPreviewLocation(tunnelId: string, pathname: string, search: str
   return `${rest.startsWith("/") ? rest : `/${rest}`}${search}`;
 }
 
+export function previewPathFromFrameLocation(
+  tunnelId: string,
+  loc: { href?: string; pathname?: string; search?: string } | null | undefined,
+): string | null {
+  if (!loc) return null;
+  const href = loc.href ?? "";
+  const pathname = loc.pathname ?? "";
+  if (!href || href === "about:blank" || href.startsWith("about:")) return null;
+  const prefix = `/api/tunnels/${tunnelId}/preview`;
+  if (pathname !== prefix && !pathname.startsWith(`${prefix}/`) && !href.includes(prefix)) return null;
+  return pathFromPreviewLocation(tunnelId, pathname, loc.search ?? "");
+}
+
 export function TunnelPage() {
   const { selected } = useHostPicker();
   const { confirm } = useConfirm();
@@ -262,7 +275,8 @@ export function TunnelPage() {
                 try {
                   const loc = iframeRef.current?.contentWindow?.location;
                   if (!loc || !preview) return;
-                  setPreviewPath(pathFromPreviewLocation(preview.id, loc.pathname, loc.search));
+                  const next = previewPathFromFrameLocation(preview.id, loc);
+                  if (next) setPreviewPath(next);
                 } catch {
                   // Ignore cross-origin reads if a page navigates away from the preview proxy.
                 }

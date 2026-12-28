@@ -1,5 +1,4 @@
 import http from "node:http";
-import https from "node:https";
 import net from "node:net";
 import tls from "node:tls";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -123,19 +122,19 @@ export async function proxyRootHttp(
 
     await new Promise<void>((resolve, reject) => {
       const headers = filterRequestHeaders(req.headers, live, mode === "preview");
-      const requestFn = useTls ? https.request : http.request;
-      const servername = tlsServerName(live.targetIp);
-      const upstream = requestFn(
+      // Node 22 ignores options.createConnection when agent is false and dials
+      // host:port from this NIC. Pin a one-shot Agent to the SSH forwardOut
+      // socket (already TLS-wrapped for :443/:8443) so HTTP is written there.
+      const agent = new http.Agent({ keepAlive: false });
+      agent.createConnection = () => socket as unknown as net.Socket;
+      const upstream = http.request(
         {
           host: live.targetIp,
           port: live.targetPort,
           path: targetPath,
           method: req.method,
           headers,
-          agent: false,
-          createConnection: () => socket as never,
-          rejectUnauthorized: false,
-          ...(servername ? { servername } : {}),
+          agent,
         },
         (upstreamRes) => {
           const outHeaders = rewriteResponseHeaders(upstreamRes.headers, live, mode);
