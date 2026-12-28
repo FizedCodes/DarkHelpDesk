@@ -1,0 +1,542 @@
+export interface PcmPacket {
+  sampleRate: number;
+  channels: number;
+  samples: Int16Array;
+}
+
+export function parsePcm16Frame(payload: Uint8Array): PcmPacket | null {
+  if (payload.byteLength < 5) return null;
+  const sampleRate = ((payload[0] ?? 0) << 24) | ((payload[1] ?? 0) << 16) | ((payload[2] ?? 0) << 8) | (payload[3] ?? 0);
+  const channels = payload[4] ?? 0;
+  if (sampleRate < 8000 || sampleRate > 96000 || (channels !== 1 && channels !== 2)) return null;
+  const bytes = payload.subarray(5);
+  if (bytes.byteLength < channels * 2 || bytes.byteLength % (channels * 2) !== 0) return null;
+  const samples = new Int16Array(bytes.byteLength / 2);
+  for (let i = 0; i < samples.length; i += 1) {
+    const lo = bytes[i * 2] ?? 0;
+    const hi = bytes[i * 2 + 1] ?? 0;
+    samples[i] = (hi << 8) | lo;
+    if (samples[i]! >= 0x8000) samples[i] = samples[i]! - 0x10000;
+  }
+  return { sampleRate, channels, samples };
+}
+
+const IMA_INDEX_TABLE = [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8];
+const IMA_STEP_TABLE = [
+  7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118,
+  130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166,
+  1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845,
+  8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767,
+];
+
+interface AdpcmState {
+  pred: number;
+  index: number;
+}
+
+function clampIndex(index: number): number {
+  if (index < 0) return 0;
+  if (index > 88) return 88;
+  return index;
+}
+
+function clampPred(pred: number): number {
+  if (pred > 32767) return 32767;
+  if (pred < -32768) return -32768;
+  return pred;
+}
+
+function encodeNibble(sample: number, state: AdpcmState): number {
+  const step = IMA_STEP_TABLE[state.index] ?? 7;
+  let diff = sample - state.pred;
+  let nibble = 0;
+  if (diff < 0) {
+    nibble = 8;
+    diff = -diff;
+  }
+  let vpdiff = step >> 3;
+  if (diff >= step) {
+    nibble |= 4;
+    diff -= step;
+    vpdiff += step;
+  }
+  if (diff >= step >> 1) {
+    nibble |= 2;
+    diff -= step >> 1;
+    vpdiff += step >> 1;
+  }
+  if (diff >= step >> 2) {
+    nibble |= 1;
+    vpdiff += step >> 2;
+  }
+  state.pred = clampPred(nibble & 8 ? state.pred - vpdiff : state.pred + vpdiff);
+  state.index = clampIndex(state.index + (IMA_INDEX_TABLE[nibble] ?? 0));
+  return nibble;
+}
+
+function decodeNibble(nibble: number, state: AdpcmState): number {
+  const step = IMA_STEP_TABLE[state.index] ?? 7;
+  let vpdiff = step >> 3;
+  if (nibble & 4) vpdiff += step;
+  if (nibble & 2) vpdiff += step >> 1;
+  if (nibble & 1) vpdiff += step >> 2;
+  state.pred = clampPred(nibble & 8 ? state.pred - vpdiff : state.pred + vpdiff);
+  state.index = clampIndex(state.index + (IMA_INDEX_TABLE[nibble & 0x0f] ?? 0));
+  return state.pred;
+}
+
+export function encodeAdpcmFrame(sampleRate: number, channels: number, samples: ArrayLike<number>): Uint8Array {
+  const ch = channels === 1 ? 1 : 2;
+  const frames = Math.max(1, Math.floor(samples.length / ch));
+  const header = 5 + ch * 3;
+  const nibbleCount = frames > 1 ? (frames - 1) * ch : 0;
+  const out = new Uint8Array(header + Math.ceil(nibbleCount / 2));
+  out[0] = (sampleRate >>> 24) & 0xff;
+  out[1] = (sampleRate >>> 16) & 0xff;
+  out[2] = (sampleRate >>> 8) & 0xff;
+  out[3] = sampleRate & 0xff;
+  out[4] = ch;
+  const states: AdpcmState[] = [];
+  for (let channel = 0; channel < ch; channel += 1) {
+    const pred = samples[channel] ?? 0;
+    states.push({ pred, index: 0 });
+    const offset = 5 + channel * 3;
+    out[offset] = pred & 0xff;
+    out[offset + 1] = (pred >> 8) & 0xff;
+    out[offset + 2] = 0;
+  }
+  let nibbleAt = 0;
+  for (let frame = 1; frame < frames; frame += 1) {
+    for (let channel = 0; channel < ch; channel += 1) {
+      const nibble = encodeNibble(samples[frame * ch + channel] ?? 0, states[channel]!);
+      const packedAt = header + (nibbleAt >> 1);
+      if ((nibbleAt & 1) === 0) out[packedAt] = nibble;
+      else out[packedAt] = (out[packedAt] ?? 0) | (nibble << 4);
+      nibbleAt += 1;
+    }
+  }
+  return out;
+}
+
+export function decodeAdpcmFrame(payload: Uint8Array): PcmPacket | null {
+  if (payload.byteLength < 8) return null;
+  const sampleRate = ((payload[0] ?? 0) << 24) | ((payload[1] ?? 0) << 16) | ((payload[2] ?? 0) << 8) | (payload[3] ?? 0);
+  const channels = payload[4] ?? 0;
+  if (sampleRate < 8000 || sampleRate > 96000 || (channels !== 1 && channels !== 2)) return null;
+  const header = 5 + channels * 3;
+  if (payload.byteLength < header) return null;
+  const states: AdpcmState[] = [];
+  for (let channel = 0; channel < channels; channel += 1) {
+    const offset = 5 + channel * 3;
+    const lo = payload[offset] ?? 0;
+    const hi = payload[offset + 1] ?? 0;
+    let pred = (hi << 8) | lo;
+    if (pred >= 0x8000) pred -= 0x10000;
+    states.push({ pred, index: clampIndex(payload[offset + 2] ?? 0) });
+  }
+  const packed = payload.subarray(header);
+  const nibbleCount = packed.byteLength * 2;
+  let frames = 1 + Math.floor(nibbleCount / channels);
+  const twenty = Math.floor(sampleRate / 50);
+  if (twenty > 1 && twenty <= frames) frames = twenty;
+  const samples = new Int16Array(frames * channels);
+  for (let channel = 0; channel < channels; channel += 1) {
+    samples[channel] = states[channel]!.pred;
+  }
+  let nibbleAt = 0;
+  for (let frame = 1; frame < frames; frame += 1) {
+    for (let channel = 0; channel < channels; channel += 1) {
+      const packedAt = nibbleAt >> 1;
+      if (packedAt >= packed.byteLength) return { sampleRate, channels, samples: samples.subarray(0, frame * channels) };
+      const value = packed[packedAt] ?? 0;
+      const nibble = (nibbleAt & 1) === 0 ? value & 0x0f : value >> 4;
+      samples[frame * channels + channel] = decodeNibble(nibble, states[channel]!);
+      nibbleAt += 1;
+    }
+  }
+  return { sampleRate, channels, samples };
+}
+
+export function schedulePlayTime(options: {
+  currentTime: number;
+  nextPlayTime: number;
+  startLead?: number;
+  maxDrift?: number;
+  jitterHold?: number;
+}): number {
+  const lead = options.startLead ?? 0.05;
+  const maxDrift = options.maxDrift ?? 0.25;
+  const jitterHold = options.jitterHold ?? 0.04;
+  if (!Number.isFinite(options.nextPlayTime) || options.nextPlayTime <= 0) {
+    return options.currentTime + lead;
+  }
+  if (options.nextPlayTime < options.currentTime) {
+    const late = options.currentTime - options.nextPlayTime;
+    if (late <= jitterHold) return options.currentTime;
+    return options.currentTime + lead;
+  }
+  if (options.nextPlayTime - options.currentTime > maxDrift) {
+    return options.currentTime + lead;
+  }
+  return options.nextPlayTime;
+}
+
+export const STALL_TIMEOUT_MS = 2800;
+
+export function streamStalled(options: { now: number; lastBeat: number; timeoutMs?: number }): boolean {
+  if (options.lastBeat <= 0) return false;
+  return options.now - options.lastBeat >= (options.timeoutMs ?? STALL_TIMEOUT_MS);
+}
+
+export function videoStalled(options: { now: number; lastVideo: number; timeoutMs?: number }): boolean {
+  if (options.lastVideo <= 0) return false;
+  return options.now - options.lastVideo >= (options.timeoutMs ?? STALL_TIMEOUT_MS);
+}
+
+export const ICE_GRACE_MS = 2750;
+
+export function iceStateNeedsGrace(state: string): boolean {
+  return state === "disconnected";
+}
+
+export function iceStateFailed(state: string): boolean {
+  return state === "failed";
+}
+
+export function advancePlayTime(nextPlayTime: number, duration: number): number {
+  return nextPlayTime + Math.max(0, duration);
+}
+
+export function masterGain(volume: number, muted: boolean): number {
+  if (muted) return 0;
+  return Math.max(0, Math.min(1, volume / 100));
+}
+
+export interface PcmPlayer {
+  play: (packet: PcmPacket) => void;
+  close: () => void;
+}
+
+const PCM_WORKLET_NAME = "dhd-pcm-ring";
+export const PCM_WORKLET_TARGET_MS = 100;
+export const PCM_WORKLET_PRIME_MS = 50;
+export const PCM_WORKLET_MAX_MS = 300;
+export const PCM_DRIFT_MAX = 0.015;
+export const PCM_UNDERRUN_FADE = 0.96;
+
+export function fadeUnderrunHold(holdL: number, holdR: number): { holdL: number; holdR: number } {
+  return { holdL: holdL * PCM_UNDERRUN_FADE, holdR: holdR * PCM_UNDERRUN_FADE };
+}
+
+export function pcmFillMs(queuedStereoSamples: number, sampleRate: number): number {
+  if (sampleRate <= 0) return 0;
+  return (queuedStereoSamples / 2 / sampleRate) * 1000;
+}
+
+export function pcmPlaybackRate(fillMs: number, targetMs = PCM_WORKLET_TARGET_MS): number {
+  if (targetMs <= 0) return 1;
+  const error = (fillMs - targetMs) / targetMs;
+  const nudged = 1 + Math.max(-PCM_DRIFT_MAX, Math.min(PCM_DRIFT_MAX, error * 0.02));
+  return nudged;
+}
+
+export function pcmShouldPlay(fillMs: number, primed: boolean, primeMs = PCM_WORKLET_PRIME_MS): boolean {
+  if (primed) return true;
+  return fillMs >= primeMs;
+}
+
+export interface PcmRingChunk {
+  length: number;
+  [index: number]: number;
+}
+
+export class PcmRingQueue {
+  queue: PcmRingChunk[] = [];
+  offset = 0;
+  queuedSamples = 0;
+  holdL = 0;
+  holdR = 0;
+  maxSamples: number;
+
+  constructor(maxSamples: number) {
+    this.maxSamples = Math.max(2, maxSamples);
+  }
+
+  push(chunk: PcmRingChunk): void {
+    if (!chunk || chunk.length === 0) return;
+    this.queue.push(chunk);
+    this.queuedSamples += chunk.length;
+    while (this.queuedSamples > this.maxSamples && this.queue.length > 1) {
+      const dropped = this.queue.shift();
+      if (!dropped) break;
+      const wasFirstChunk = true;
+      this.queuedSamples -= dropped.length - (wasFirstChunk ? this.offset : 0);
+      this.offset = 0;
+      if (this.queuedSamples < 0) this.queuedSamples = 0;
+    }
+  }
+
+  pullFrame(): boolean {
+    while (this.queue.length && this.offset >= (this.queue[0]?.length ?? 0)) {
+      this.queue.shift();
+      this.offset = 0;
+    }
+    const frame = this.queue[0];
+    if (!frame) return false;
+    this.holdL = frame[this.offset] || 0;
+    this.holdR = frame[this.offset + 1] || this.holdL;
+    this.offset += 2;
+    this.queuedSamples -= 2;
+    if (this.queuedSamples < 0) this.queuedSamples = 0;
+    return true;
+  }
+}
+
+export const PCM_WORKLET_SOURCE = `
+class DhdPcmRingProcessor extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.queue = [];
+    this.offset = 0;
+    this.queuedSamples = 0;
+    this.primed = false;
+    this.frac = 0;
+    this.holdL = 0;
+    this.holdR = 0;
+    this.targetSamples = Math.max(2, Math.round(sampleRate * 0.1) * 2);
+    this.maxSamples = Math.max(this.targetSamples + 2, Math.round(sampleRate * 0.3) * 2);
+    this.port.onmessage = (event) => {
+      if (!event.data) return;
+      const chunk = event.data;
+      this.queue.push(chunk);
+      this.queuedSamples += chunk.length;
+      while (this.queuedSamples > this.maxSamples && this.queue.length > 1) {
+        const dropped = this.queue.shift();
+        const wasFirstChunk = true;
+        this.queuedSamples -= dropped.length - (wasFirstChunk ? this.offset : 0);
+        this.offset = 0;
+        if (this.queuedSamples < 0) this.queuedSamples = 0;
+      }
+    };
+  }
+  fillMs() {
+    return (this.queuedSamples / 2 / sampleRate) * 1000;
+  }
+  playbackRate() {
+    const error = (this.fillMs() - 100) / 100;
+    const nudged = error * 0.02;
+    if (nudged > 0.015) return 1.015;
+    if (nudged < -0.015) return 0.985;
+    return 1 + nudged;
+  }
+  pullFrame() {
+    while (this.queue.length && this.offset >= this.queue[0].length) {
+      this.queue.shift();
+      this.offset = 0;
+    }
+    if (!this.queue.length) return false;
+    const frame = this.queue[0];
+    this.holdL = frame[this.offset] || 0;
+    this.holdR = frame[this.offset + 1] || this.holdL;
+    this.offset += 2;
+    this.queuedSamples -= 2;
+    if (this.queuedSamples < 0) this.queuedSamples = 0;
+    return true;
+  }
+  process(_inputs, outputs) {
+    const output = outputs[0];
+    if (!output || !output[0]) return true;
+    const left = output[0];
+    const right = output[1] || output[0];
+    if (!this.primed) {
+      if (this.fillMs() < 50) {
+        for (let i = 0; i < left.length; i += 1) {
+          left[i] = 0;
+          right[i] = 0;
+        }
+        return true;
+      }
+      this.primed = true;
+    }
+    const rate = this.playbackRate();
+    for (let i = 0; i < left.length; i += 1) {
+      this.frac += rate;
+      while (this.frac >= 1) {
+        if (!this.pullFrame()) {
+          this.holdL *= 0.96;
+          this.holdR *= 0.96;
+        }
+        this.frac -= 1;
+      }
+      left[i] = this.holdL;
+      right[i] = this.holdR;
+    }
+    return true;
+  }
+}
+registerProcessor("${PCM_WORKLET_NAME}", DhdPcmRingProcessor);
+`;
+
+export function pcmPacketToStereoFloat(packet: PcmPacket): Float32Array {
+  const channels = packet.channels === 1 ? 1 : 2;
+  const frames = Math.floor(packet.samples.length / channels);
+  const out = new Float32Array(frames * 2);
+  if (channels === 1) {
+    for (let i = 0; i < frames; i += 1) {
+      const sample = (packet.samples[i] ?? 0) / 32768;
+      out[i * 2] = sample;
+      out[i * 2 + 1] = sample;
+    }
+    return out;
+  }
+  for (let i = 0; i < frames * 2; i += 1) {
+    out[i] = (packet.samples[i] ?? 0) / 32768;
+  }
+  return out;
+}
+
+export function pcmPacketToInterleaved(packet: PcmPacket): Float32Array {
+  return pcmPacketToStereoFloat(packet);
+}
+
+export interface PcmResamplerState {
+  pending: Float32Array;
+  phase: number;
+  inputRate: number;
+}
+
+export function createPcmResamplerState(): PcmResamplerState {
+  return { pending: new Float32Array(0), phase: 0, inputRate: 0 };
+}
+
+export function resampleStereoToRate(
+  stereo: Float32Array,
+  inputRate: number,
+  outputRate: number,
+  state: PcmResamplerState = createPcmResamplerState(),
+): Float32Array {
+  if (stereo.length < 2 || inputRate <= 0 || outputRate <= 0) return new Float32Array(0);
+  if (state.inputRate !== 0 && state.inputRate !== inputRate) {
+    state.pending = new Float32Array(0);
+    state.phase = 0;
+  }
+  state.inputRate = inputRate;
+  const merged = new Float32Array(state.pending.length + stereo.length);
+  merged.set(state.pending);
+  merged.set(stereo, state.pending.length);
+  if (inputRate === outputRate) {
+    state.pending = new Float32Array(0);
+    state.phase = 0;
+    return merged;
+  }
+  const inFrames = Math.floor(merged.length / 2);
+  if (inFrames < 2) {
+    state.pending = merged;
+    return new Float32Array(0);
+  }
+  const ratio = inputRate / outputRate;
+  const emitted: number[] = [];
+  while (state.phase + 1 < inFrames) {
+    const i0 = Math.floor(state.phase);
+    const i1 = i0 + 1;
+    const frac = state.phase - i0;
+    for (let ch = 0; ch < 2; ch += 1) {
+      const a = merged[i0 * 2 + ch] ?? 0;
+      const b = merged[i1 * 2 + ch] ?? a;
+      emitted.push(a + (b - a) * frac);
+    }
+    state.phase += ratio;
+  }
+  const consumed = Math.floor(state.phase);
+  state.pending = merged.subarray(consumed * 2);
+  state.phase -= consumed;
+  return Float32Array.from(emitted);
+}
+
+export function resamplePcmPacket(packet: PcmPacket, outputRate: number, state?: PcmResamplerState): Float32Array {
+  return resampleStereoToRate(pcmPacketToStereoFloat(packet), packet.sampleRate, outputRate, state ?? createPcmResamplerState());
+}
+
+export function createBufferSourcePlayer(ctx: AudioContext, destination: AudioNode): PcmPlayer {
+  let nextPlayTime = 0;
+  const sources = new Set<AudioBufferSourceNode>();
+  return {
+    play: (packet) => {
+      const framesCount = packet.samples.length / packet.channels;
+      if (framesCount <= 0) return;
+      const buffer = ctx.createBuffer(packet.channels, framesCount, packet.sampleRate);
+      for (let channelIndex = 0; channelIndex < packet.channels; channelIndex += 1) {
+        const channelData = new Float32Array(framesCount);
+        for (let i = 0; i < framesCount; i += 1) {
+          channelData[i] = (packet.samples[i * packet.channels + channelIndex] ?? 0) / 32768;
+        }
+        buffer.copyToChannel(channelData, channelIndex);
+      }
+      const src = ctx.createBufferSource();
+      src.buffer = buffer;
+      src.connect(destination);
+      sources.add(src);
+      src.onended = () => sources.delete(src);
+      nextPlayTime = schedulePlayTime({ currentTime: ctx.currentTime, nextPlayTime });
+      src.start(nextPlayTime);
+      nextPlayTime = advancePlayTime(nextPlayTime, buffer.duration);
+    },
+    close: () => {
+      for (const src of sources) {
+        try {
+          src.stop();
+        } catch {
+          // already stopped
+        }
+        try {
+          src.disconnect();
+        } catch {
+          // ignore
+        }
+      }
+      sources.clear();
+    },
+  };
+}
+
+export async function createWorkletPlayer(ctx: AudioContext, destination: AudioNode): Promise<PcmPlayer> {
+  if (!ctx.audioWorklet || typeof AudioWorkletNode === "undefined") {
+    throw new Error("AudioWorklet unavailable");
+  }
+  const blob = new Blob([PCM_WORKLET_SOURCE], { type: "application/javascript" });
+  const url = URL.createObjectURL(blob);
+  try {
+    await ctx.audioWorklet.addModule(url);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+  const node = new AudioWorkletNode(ctx, PCM_WORKLET_NAME, { outputChannelCount: [2] });
+  node.connect(destination);
+  const resampler = createPcmResamplerState();
+  return {
+    play: (packet) => {
+      const resampled = resamplePcmPacket(packet, ctx.sampleRate, resampler);
+      if (resampled.length > 0) node.port.postMessage(resampled);
+    },
+    close: () => {
+      try {
+        node.port.postMessage(null);
+      } catch {
+        // ignore
+      }
+      try {
+        node.disconnect();
+      } catch {
+        // ignore
+      }
+    },
+  };
+}
+
+export async function createDesktopAudioPlayer(ctx: AudioContext, destination: AudioNode): Promise<PcmPlayer> {
+  try {
+    return await createWorkletPlayer(ctx, destination);
+  } catch {
+    return createBufferSourcePlayer(ctx, destination);
+  }
+}

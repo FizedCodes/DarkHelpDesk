@@ -1,0 +1,169 @@
+package mixer
+
+import "sync"
+
+type Session struct {
+	PID    int
+	Name   string
+	Volume int
+	Muted  bool
+	Output string
+}
+
+type Mic struct {
+	ID   string
+	Name string
+}
+
+type State struct {
+	mu           sync.Mutex
+	Master       int
+	Muted        bool
+	CaptureMic   bool
+	MicVolume    int
+	MicDevice    string
+	MicBoost     bool
+	DetectedMic  string
+	OutputDevice string
+	Sessions     []Session
+	Mics         []Mic
+	Outputs      []Mic
+	Error        string
+}
+
+// Snapshot is a lock-free copy of mixer state for broadcasts and fingerprints.
+type Snapshot struct {
+	Master       int
+	Muted        bool
+	CaptureMic   bool
+	MicVolume    int
+	MicDevice    string
+	MicBoost     bool
+	DetectedMic  string
+	OutputDevice string
+	Sessions     []Session
+	Mics         []Mic
+	Outputs      []Mic
+	Error        string
+}
+
+func New() *State {
+	return &State{Master: 100, MicVolume: 80, CaptureMic: false, MicDevice: "auto", OutputDevice: "auto"}
+}
+
+func (s *State) Snapshot() Snapshot {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return Snapshot{
+		Master:       s.Master,
+		Muted:        s.Muted,
+		CaptureMic:   s.CaptureMic,
+		MicVolume:    s.MicVolume,
+		MicDevice:    s.MicDevice,
+		MicBoost:     s.MicBoost,
+		DetectedMic:  s.DetectedMic,
+		OutputDevice: s.OutputDevice,
+		Sessions:     append([]Session(nil), s.Sessions...),
+		Mics:         append([]Mic(nil), s.Mics...),
+		Outputs:      append([]Mic(nil), s.Outputs...),
+		Error:        s.Error,
+	}
+}
+
+func (s *State) SetMaster(volume int, muted bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.Master = clamp(volume)
+	s.Muted = muted
+}
+
+func (s *State) SetMic(enabled bool, volume int, device string) {
+	s.mu.Lock()
+	boost := s.MicBoost
+	s.mu.Unlock()
+	s.SetMicBoost(enabled, volume, device, boost)
+}
+
+func (s *State) SetMicBoost(enabled bool, volume int, device string, boost bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.CaptureMic = enabled
+	s.MicBoost = boost
+	if volume > 0 {
+		s.MicVolume = clampMic(volume, boost)
+	} else if !boost && s.MicVolume > 100 {
+		s.MicVolume = 100
+	}
+	if device != "" {
+		s.MicDevice = device
+	}
+}
+
+func (s *State) SetDetectedMic(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.DetectedMic = name
+}
+
+func (s *State) SetOutput(deviceID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if deviceID != "" {
+		s.OutputDevice = deviceID
+	}
+}
+
+func (s *State) SetError(message string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.Error = message
+}
+
+func (s *State) ClearError() {
+	s.SetError("")
+}
+
+func (s *State) SetApp(pid int, volume int, muted bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.Sessions {
+		if s.Sessions[i].PID == pid {
+			s.Sessions[i].Volume = clamp(volume)
+			s.Sessions[i].Muted = muted
+			return
+		}
+	}
+}
+
+func (s *State) ReplaceSessions(sessions []Session, mics []Mic) {
+	s.mu.Lock()
+	outputs := append([]Mic(nil), s.Outputs...)
+	s.mu.Unlock()
+	s.ReplaceDevices(sessions, mics, outputs)
+}
+
+func (s *State) ReplaceDevices(sessions []Session, mics []Mic, outputs []Mic) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.Sessions = append([]Session(nil), sessions...)
+	s.Mics = append([]Mic(nil), mics...)
+	s.Outputs = append([]Mic(nil), outputs...)
+}
+
+func clamp(v int) int {
+	return clampMic(v, false)
+}
+
+func clampMic(v int, boost bool) int {
+	if v < 0 {
+		return 0
+	}
+	limit := 100
+	if boost {
+		limit = 300
+	}
+	if v > limit {
+		return limit
+	}
+	return v
+}

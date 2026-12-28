@@ -1,0 +1,884 @@
+import {
+  ChunkAssembler,
+  MediaKind,
+  VIEWER_TIMEOUT_MS,
+  WS_FALLBACK_MS,
+  shouldFallbackToWebSocket,
+  viewerConnectTimedOut,
+} from "./webrtcTransport";
+import { desktopAudioContext, unlockDesktopAudio } from "./desktopAudio";
+import { createWheelScaler, isMacViewer, mapViewerKeyEvent } from "./desktopInput";
+import {
+  classifyWebrtcJson,
+  createClickToTrack,
+  createViewOnlyGate,
+  isTypingTarget,
+  mapPointerToDesktop,
+  mixerWarningText,
+  type DesktopMonitorRect,
+} from "./desktopUi";
+import { isViewerReplaced, VIEWER_REPLACED_CODE } from "./webrtcReconnect";
+import { AUDIO_WS_RETRY_MS, shouldRetryAudioSocket, webrtcViewerSocketUrl } from "./webrtcAudioChannel";
+import {
+  ICE_GRACE_MS,
+  createBufferSourcePlayer,
+  createDesktopAudioPlayer,
+  iceStateFailed,
+  iceStateNeedsGrace,
+  decodeAdpcmFrame,
+  parsePcm16Frame,
+  streamStalled,
+  videoStalled,
+  type PcmPlayer,
+} from "./webrtcAudio";
+import {
+  annexBHasIdrSpsPps,
+  avcDecoderDescription,
+  avcDescriptionKey,
+  canUseWebCodecs,
+  codecFromSps,
+  h264ChunkData,
+  h264DecodeFailureCount,
+  h264DecodePlan,
+  mediaDecodeTarget,
+  nextH264DecodeFailure,
+  parseH264Frame,
+  selectH264DecoderConfig,
+  shouldReuseH264Decoder,
+  type H264DecoderMode,
+  type H264Frame,
+  type SelectedH264DecoderConfig,
+} from "./webrtcVideo";
+
+export interface WebrtcViewerHandle {
+  close: () => void;
+  send: (payload: unknown) => void;
+  setMaster: (volume: number, muted: boolean) => void;
+  setViewOnly: (viewOnly: boolean) => void;
+  setInputContext: (next: { monitors?: DesktopMonitorRect[]; monitor?: string; layout?: "native" | "side" }) => void;
+  setClickToTrack: (enabled: boolean) => void;
+  setLocalMuted: (muted: boolean) => void;
+}
+
+export async function attachWebrtcViewer(options: {
+  sessionId: string;
+  canvas: HTMLCanvasElement;
+  stage?: HTMLElement | null;
+  viewOnly: boolean;
+  monitors?: DesktopMonitorRect[];
+  layout?: "native" | "side";
+  onLive: () => void;
+  onDisconnect: () => void;
+  onMixer: (payload: unknown) => void;
+  onMixerError?: (message: string) => void;
+  onError: (message: string) => void;
+  onTransport?: (mode: "webrtc" | "ws") => void;
+  onStats?: (stats: { fps: number; mbps: number; codec: string }) => void;
+  onStall?: () => void;
+  onFrame?: () => void;
+  onSessionGone?: () => void;
+  onReplaced?: () => void;
+  clickToTrack?: boolean;
+  onCodec?: (codec: string, reason?: string) => void;
+  quality?: number;
+  fps?: number;
+  monitor?: string;
+  master?: number;
+  muted?: boolean;
+}): Promise<WebrtcViewerHandle> {
+  const proto = window.location.protocol === "https:" ? "wss" : "ws";
+  const socket = new WebSocket(webrtcViewerSocketUrl({ protocol: proto, host: window.location.host, sessionId: options.sessionId }));
+  socket.binaryType = "arraybuffer";
+  const audioAssembler = new ChunkAssembler();
+  let audioSocket: WebSocket | null = null;
+  let audioRetries = 0;
+  let audioRetryTimer: number | null = null;
+  const pc = new RTCPeerConnection();
+  const channel = pc.createDataChannel("desktop");
+  channel.binaryType = "arraybuffer";
+  const assembler = new ChunkAssembler();
+  let audioCtx: AudioContext | null = desktopAudioContext();
+  let gain: GainNode | null = null;
+  let player: PcmPlayer | null = null;
+  let frames = 0;
+  let bytes = 0;
+  let statsAt = Date.now();
+  let live = false;
+  let closed = false;
+  let transport: "webrtc" | "ws" = "webrtc";
+  let codec = "JPEG";
+  let decoder: VideoDecoder | null = null;
+  let decoderReady = false;
+  let decoderFailed = !canUseWebCodecs();
+  let configuredCodec = "";
+  let configuredDescriptionKey = "";
+  let decoderMode: H264DecoderMode = "annexb";
+  let waitingForKeyframe = true;
+  let decodeFailures = 0;
+  let configuring = false;
+  let configureGeneration = 0;
+  let pendingFrame: H264Frame | null = null;
+  const configCache = new Map<string, SelectedH264DecoderConfig | null>();
+  const startedAt = Date.now();
+  let lastBeat = Date.now();
+  let lastVideo = 0;
+  let iceGraceTimer: number | null = null;
+  const noteBeat = () => {
+    lastBeat = Date.now();
+  };
+  const noteVideo = () => {
+    lastVideo = Date.now();
+    noteBeat();
+    options.onFrame?.();
+    if (!live) markLive(transport);
+  };
+  const clearIceGrace = () => {
+    if (iceGraceTimer == null) return;
+    window.clearTimeout(iceGraceTimer);
+    iceGraceTimer = null;
+  };
+  const scheduleIceGrace = () => {
+    if (closed || iceGraceTimer != null) return;
+    iceGraceTimer = window.setTimeout(() => {
+      iceGraceTimer = null;
+      if (closed || !live) return;
+      if (iceStateNeedsGrace(pc.iceConnectionState) || iceStateFailed(pc.iceConnectionState) || pc.connectionState === "disconnected" || pc.connectionState === "failed") {
+        options.onStall?.();
+      }
+    }, ICE_GRACE_MS);
+  };
+
+  const handleJson = (payload: { type?: string; codec?: string; reason?: string; error?: string }) => {
+    const kind = classifyWebrtcJson(payload);
+    if (kind === "mixer" || kind === "mixer-warning") {
+      options.onMixer(payload);
+      const warning = mixerWarningText(payload);
+      if (warning) options.onMixerError?.(warning);
+      return;
+    }
+    if (kind === "heartbeat" || kind === "codec") noteBeat();
+    if (kind === "codec" && payload.codec) options.onCodec?.(payload.codec, payload.reason);
+    if (kind === "fatal-error" && payload.error) options.onError(payload.error);
+    if (kind === "replaced" || isViewerReplaced({ type: payload.type })) {
+      if (closed) return;
+      closed = true;
+      closeAudioSocket();
+      options.onReplaced?.();
+      return;
+    }
+  };
+
+  const markLive = (mode: "webrtc" | "ws") => {
+    if (closed) return;
+    transport = mode;
+    options.onTransport?.(mode);
+    if (!live) {
+      live = true;
+      sendControl({ type: "keyframe" });
+    }
+    options.onLive();
+  };
+
+  const sendSignal = (payload: unknown) => {
+    if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(payload));
+  };
+
+  const sendControl = (payload: unknown) => {
+    const text = JSON.stringify(payload);
+    if (transport === "ws" || channel.readyState !== "open") {
+      if (socket.readyState === WebSocket.OPEN) socket.send(text);
+      return;
+    }
+    channel.send(text);
+  };
+
+  const enableWsFallback = () => {
+    if (closed || channel.readyState === "open") return;
+    transport = "ws";
+    options.onTransport?.("ws");
+    sendSignal({ type: "transport", mode: "ws" });
+    sendControl({ type: "keyframe" });
+  };
+
+  const noteFrame = (payloadBytes: number, nextCodec: string) => {
+    codec = nextCodec;
+    frames += 1;
+    bytes += payloadBytes;
+    noteVideo();
+    const now = Date.now();
+    if (now - statsAt >= 1000) {
+      const elapsed = (now - statsAt) / 1000;
+      options.onStats?.({ fps: frames / elapsed, mbps: (bytes * 8) / elapsed / 1_000_000, codec });
+      frames = 0;
+      bytes = 0;
+      statsAt = now;
+    }
+  };
+
+  const ensureAudio = () => {
+    audioCtx = desktopAudioContext() ?? unlockDesktopAudio();
+    if (audioCtx.state === "suspended") void audioCtx.resume();
+    if (!gain) {
+      gain = audioCtx.createGain();
+      gain.gain.value = 1;
+      gain.connect(audioCtx.destination);
+    }
+    if (!player && gain) {
+      player = createBufferSourcePlayer(audioCtx, gain);
+      void createDesktopAudioPlayer(audioCtx, gain).then((next) => {
+        if (closed) {
+          next.close();
+          return;
+        }
+        player?.close();
+        player = next;
+      });
+    }
+    return audioCtx;
+  };
+
+  const playPcm = (payload: Uint8Array, adpcm = false) => {
+    const packet = adpcm ? decodeAdpcmFrame(payload) : parsePcm16Frame(payload);
+    if (!packet) return;
+    ensureAudio();
+    player?.play(packet);
+  };
+
+  const drawVideoFrame = (frame: VideoFrame) => {
+    decodeFailures = h264DecodeFailureCount(decodeFailures, "decoded");
+    const canvas = options.canvas;
+    canvas.width = frame.displayWidth || frame.codedWidth;
+    canvas.height = frame.displayHeight || frame.codedHeight;
+    canvas.getContext("2d")?.drawImage(frame, 0, 0);
+    frame.close();
+    noteVideo();
+  };
+
+  const resetDecoder = () => {
+    decoderReady = false;
+    configuredCodec = "";
+    configuredDescriptionKey = "";
+    waitingForKeyframe = true;
+    configuring = false;
+    configureGeneration += 1;
+    pendingFrame = null;
+    try {
+      decoder?.close();
+    } catch {
+      // ignore
+    }
+    decoder = null;
+  };
+
+  const fallbackUnsupported = (nextCodec: string) => {
+    decoderFailed = true;
+    sendControl({
+      type: "fallback-jpeg",
+      reason: `Unsupported configuration for ${nextCodec}. Check isConfigSupported() and separately verify the description (if required) prior to calling configure().`,
+    });
+  };
+
+  const configureSelectedDecoder = (selected: SelectedH264DecoderConfig) => {
+    try {
+      decoder?.close();
+    } catch {
+      // ignore
+    }
+    decoder = new VideoDecoder({
+      output: drawVideoFrame,
+      error: (err) => {
+        failDecode(err?.message || String(err) || "VideoDecoder error");
+      },
+    });
+    decoder.configure(selected.config);
+    configuredDescriptionKey = selected.descriptionKey;
+    decoderMode = selected.mode;
+    decoderReady = true;
+  };
+
+  const failDecode = (reason: string) => {
+    const next = nextH264DecodeFailure(decodeFailures, reason);
+    decodeFailures = next.consecutive;
+    resetDecoder();
+    sendControl({ type: "keyframe" });
+    if (next.fallback) {
+      decoderFailed = true;
+      sendControl({ type: "fallback-jpeg", reason: next.reason });
+    }
+  };
+
+  const ensureDecoder = (annexB: Uint8Array) => {
+    if (decoderFailed || !canUseWebCodecs()) return null;
+    const description = avcDecoderDescription(annexB);
+    const nextCodec = codecFromSps(annexB);
+    const nextDescriptionKey = avcDescriptionKey(description);
+    if (
+      decoder &&
+      shouldReuseH264Decoder({
+        decoderReady,
+        configuredCodec,
+        nextCodec,
+        configuredDescriptionKey,
+        nextDescriptionKey,
+      })
+    ) {
+      return decoder;
+    }
+    if (configuring) return null;
+    const cacheKey = `${nextCodec}|${nextDescriptionKey}`;
+    if (configCache.has(cacheKey)) {
+      const cached = configCache.get(cacheKey) ?? null;
+      if (!cached) {
+        fallbackUnsupported(nextCodec);
+        return null;
+      }
+      configureSelectedDecoder(cached);
+      configuredCodec = nextCodec;
+      return decoder;
+    }
+    configuring = true;
+    decoderReady = false;
+    const generation = configureGeneration;
+    void selectH264DecoderConfig(annexB).then((selected) => {
+      if (closed || generation !== configureGeneration) return;
+      configuring = false;
+      configCache.set(cacheKey, selected);
+      if (!selected) {
+        fallbackUnsupported(nextCodec);
+        return;
+      }
+      configureSelectedDecoder(selected);
+      configuredCodec = nextCodec;
+      waitingForKeyframe = true;
+      sendControl({ type: "keyframe" });
+      const pending = pendingFrame;
+      pendingFrame = null;
+      if (pending && annexBHasIdrSpsPps(pending.annexB)) {
+        waitingForKeyframe = false;
+        decodeH264Frame(pending, pending.annexB.byteLength + 9);
+      }
+    });
+    return null;
+  };
+
+  const decodeH264Frame = (frame: H264Frame, payloadBytes: number) => {
+    const active = decoder;
+    if (!active || !decoderReady) return;
+    const data = h264ChunkData(decoderMode, frame.annexB);
+    if (data.byteLength === 0 && !annexBHasIdrSpsPps(frame.annexB)) return;
+    try {
+      active.decode(
+        new EncodedVideoChunk({
+          type: annexBHasIdrSpsPps(frame.annexB) || frame.keyframe ? "key" : "delta",
+          timestamp: frame.timestampMs * 1000,
+          data,
+        }),
+      );
+      decodeFailures = h264DecodeFailureCount(decodeFailures, "queued");
+      codec = "H.264";
+      frames += 1;
+      bytes += payloadBytes;
+      const now = Date.now();
+      if (now - statsAt >= 1000) {
+        const elapsed = (now - statsAt) / 1000;
+        options.onStats?.({ fps: frames / elapsed, mbps: (bytes * 8) / elapsed / 1_000_000, codec });
+        frames = 0;
+        bytes = 0;
+        statsAt = now;
+      }
+    } catch (err) {
+      failDecode(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const drawH264 = (payload: Uint8Array) => {
+    const frame = parseH264Frame(payload);
+    if (!frame) return;
+    if (decoderFailed) {
+      sendControl({ type: "keyframe" });
+      return;
+    }
+    if (configuring) {
+      if (annexBHasIdrSpsPps(frame.annexB)) pendingFrame = frame;
+      else {
+        waitingForKeyframe = true;
+        sendControl({ type: "keyframe" });
+      }
+      return;
+    }
+    const plan = h264DecodePlan({ decoderReady, waitingForKeyframe, annexB: frame.annexB });
+    if (plan.action === "wait-keyframe") {
+      sendControl({ type: "keyframe" });
+      return;
+    }
+    waitingForKeyframe = false;
+    if (!decoderReady || annexBHasIdrSpsPps(frame.annexB)) {
+      pendingFrame = frame;
+      const active = ensureDecoder(frame.annexB);
+      if (!active || !decoderReady) return;
+      pendingFrame = null;
+    }
+    decodeH264Frame(frame, payload.byteLength);
+  };
+
+  const handleMedia = (raw: ArrayBuffer | Uint8Array) => {
+    const packet = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+    const frame = assembler.push(packet);
+    if (!frame) return;
+    if (frame.kind === MediaKind.json) {
+      try {
+        handleJson(JSON.parse(new TextDecoder().decode(frame.payload)) as { type?: string; codec?: string; reason?: string; error?: string });
+      } catch {
+        // Ignore malformed mixer payloads.
+      }
+      return;
+    }
+    const target = mediaDecodeTarget(frame.kind);
+    if (target === "audio") {
+      bytes += frame.payload.byteLength;
+      playPcm(frame.payload, frame.kind === MediaKind.audioADPCM);
+      return;
+    }
+    if (target === "h264") {
+      drawH264(frame.payload);
+      return;
+    }
+    if (target === "jpeg") {
+      drawJpeg(options.canvas, frame.payload);
+      noteFrame(frame.payload.byteLength, "JPEG");
+    }
+  };
+
+  const handleAudioMedia = (raw: ArrayBuffer | Uint8Array) => {
+    const packet = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+    const frame = audioAssembler.push(packet);
+    if (!frame) return;
+    const target = mediaDecodeTarget(frame.kind);
+    if (target !== "audio") return;
+    bytes += frame.payload.byteLength;
+    playPcm(frame.payload, frame.kind === MediaKind.audioADPCM);
+  };
+
+  const closeAudioSocket = () => {
+    if (audioRetryTimer != null) {
+      window.clearTimeout(audioRetryTimer);
+      audioRetryTimer = null;
+    }
+    const current = audioSocket;
+    audioSocket = null;
+    if (!current) return;
+    current.onclose = null;
+    current.onerror = null;
+    current.onmessage = null;
+    try {
+      current.close();
+    } catch {
+      // ignore
+    }
+  };
+
+  const openAudioSocket = () => {
+    if (closed) return;
+    closeAudioSocket();
+    const next = new WebSocket(
+      webrtcViewerSocketUrl({ protocol: proto, host: window.location.host, sessionId: options.sessionId, audio: true }),
+    );
+    next.binaryType = "arraybuffer";
+    audioSocket = next;
+    next.onmessage = (event) => {
+      if (event.data instanceof ArrayBuffer) handleAudioMedia(event.data);
+    };
+    next.onclose = (event) => {
+      if (audioSocket === next) audioSocket = null;
+      if (closed) return;
+      if (isViewerReplaced({ code: event.code }) || event.code === VIEWER_REPLACED_CODE) {
+        closed = true;
+        options.onReplaced?.();
+        return;
+      }
+      if (
+        !shouldRetryAudioSocket({
+          sessionClosed: closed,
+          videoOpen: socket.readyState === WebSocket.OPEN,
+          replaced: false,
+          retriesUsed: audioRetries,
+        })
+      ) {
+        return;
+      }
+      audioRetries += 1;
+      audioRetryTimer = window.setTimeout(() => {
+        audioRetryTimer = null;
+        openAudioSocket();
+      }, AUDIO_WS_RETRY_MS);
+    };
+  };
+  openAudioSocket();
+
+  channel.onopen = () => markLive("webrtc");
+  channel.onclose = () => {
+    if (closed) return;
+    if (live) {
+      if (options.onStall) options.onStall();
+      else options.onDisconnect();
+    }
+  };
+  channel.onmessage = (msg) => {
+    if (typeof msg.data === "string") {
+      try {
+        handleJson(JSON.parse(msg.data) as { type?: string; codec?: string; reason?: string; error?: string });
+      } catch {
+        // ignore
+      }
+      return;
+    }
+    handleMedia(msg.data as ArrayBuffer);
+  };
+
+  pc.onicecandidate = (event) => {
+    if (event.candidate) sendSignal({ type: "ice", candidate: event.candidate });
+  };
+  pc.oniceconnectionstatechange = () => {
+    if (shouldFallbackToWebSocket({ dataChannelOpen: channel.readyState === "open", elapsedMs: Date.now() - startedAt, iceState: pc.iceConnectionState })) {
+      enableWsFallback();
+    }
+    if (!live) return;
+    if (pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed") {
+      clearIceGrace();
+      return;
+    }
+    if (iceStateNeedsGrace(pc.iceConnectionState)) {
+      scheduleIceGrace();
+      return;
+    }
+    if (closed) return;
+    if (iceStateFailed(pc.iceConnectionState)) options.onStall?.();
+  };
+  pc.onconnectionstatechange = () => {
+    if (pc.connectionState === "connected" && channel.readyState === "open") markLive("webrtc");
+    if ((pc.connectionState === "failed" || pc.connectionState === "disconnected") && !live) {
+      enableWsFallback();
+      return;
+    }
+    if (!live || transport !== "webrtc") return;
+    if (pc.connectionState === "connected") {
+      clearIceGrace();
+      return;
+    }
+    if (pc.connectionState === "disconnected") {
+      scheduleIceGrace();
+      enableWsFallback();
+      return;
+    }
+    if (pc.connectionState === "failed") {
+      if (!closed) options.onStall?.();
+      enableWsFallback();
+    }
+  };
+
+  socket.onmessage = async (event) => {
+    if (event.data instanceof ArrayBuffer) {
+      handleMedia(event.data);
+      return;
+    }
+    const msg = JSON.parse(String(event.data)) as {
+      type?: string;
+      sdp?: string;
+      candidate?: RTCIceCandidateInit;
+      error?: string;
+      mode?: string;
+      codec?: string;
+      reason?: string;
+    };
+    if (msg.type === "hello") {
+      sendControl({ type: "config", monitor: options.monitor ?? "all", quality: options.quality ?? 6, fps: options.fps === 60 ? 60 : 30 });
+      sendControl({ type: "keyframe" });
+      if (!canUseWebCodecs()) sendControl({ type: "fallback-jpeg", reason: "WebCodecs VideoDecoder unavailable" });
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      sendSignal({ type: "offer", sdp: offer.sdp });
+      return;
+    }
+    if (msg.type === "answer" && msg.sdp) {
+      await pc.setRemoteDescription({ type: "answer", sdp: msg.sdp });
+      return;
+    }
+    if (msg.type === "ice" && msg.candidate) {
+      await pc.addIceCandidate(msg.candidate);
+      return;
+    }
+    if (msg.type === "transport" && msg.mode === "ws") {
+      transport = "ws";
+      options.onTransport?.("ws");
+      return;
+    }
+    handleJson(msg);
+  };
+  socket.onerror = () => {
+    if (!live) options.onError("WebRTC signaling failed");
+  };
+  socket.onclose = (event) => {
+    if (closed) return;
+    if (isViewerReplaced({ code: event.code }) || event.code === VIEWER_REPLACED_CODE) {
+      closed = true;
+      closeAudioSocket();
+      options.onReplaced?.();
+      return;
+    }
+    if (event.code === 4404) {
+      options.onSessionGone?.();
+      if (!live) options.onError("WebRTC session not found");
+      else options.onStall?.();
+      return;
+    }
+    if (!live) options.onError("WebRTC signaling closed before the viewer connected");
+    else if (options.onStall) options.onStall();
+    else options.onDisconnect();
+  };
+
+  const pingTimer = window.setInterval(() => {
+    if (closed) return;
+    sendControl({ type: "ping" });
+    if (!live) return;
+    const now = Date.now();
+    if (videoStalled({ now, lastVideo }) || streamStalled({ now, lastBeat })) {
+      options.onStats?.({ fps: 0, mbps: 0, codec });
+      options.onStall?.();
+    }
+  }, 1000);
+  const fallbackTimer = window.setTimeout(() => {
+    if (shouldFallbackToWebSocket({ dataChannelOpen: channel.readyState === "open", elapsedMs: Date.now() - startedAt, iceState: pc.iceConnectionState })) {
+      enableWsFallback();
+    }
+  }, WS_FALLBACK_MS);
+  const viewerTimer = window.setTimeout(() => {
+    if (viewerConnectTimedOut({ live, elapsedMs: Date.now() - startedAt })) {
+      options.onError("WebRTC viewer timed out before video started. Retry or fall back to VNC.");
+    }
+  }, VIEWER_TIMEOUT_MS);
+
+  const canvas = options.canvas;
+  const viewGate = createViewOnlyGate(options.viewOnly);
+  const clickTrack = createClickToTrack(options.clickToTrack ?? true);
+  clickTrack.setViewOnly(options.viewOnly);
+  let monitors = options.monitors ?? [];
+  let activeMonitor = options.monitor ?? "all";
+  let layout = options.layout ?? "native";
+  let lastMoveAt = 0;
+  let macCtrlHeld = false;
+  const macViewer = isMacViewer();
+  const wheelScaler = createWheelScaler();
+  const controlRoot: HTMLElement | Window = options.stage ?? canvas;
+  const sendInput = (payload: unknown) => {
+    if (!viewGate.allowsInput()) return;
+    sendControl(payload);
+  };
+  const tileMonitorFor = (target: EventTarget | null): DesktopMonitorRect | null => {
+    if (!(target instanceof HTMLCanvasElement)) return null;
+    const id = target.dataset.monitorId;
+    if (!id) return null;
+    return monitors.find((item) => item.id === id) ?? null;
+  };
+  const pointFromEvent = (event: MouseEvent, target: EventTarget | null) => {
+    if (!(target instanceof HTMLCanvasElement)) return null;
+    const tile = tileMonitorFor(target);
+    return mapPointerToDesktop({
+      clientX: event.clientX,
+      clientY: event.clientY,
+      rect: target.getBoundingClientRect(),
+      sourceWidth: target.width || canvas.width,
+      sourceHeight: target.height || canvas.height,
+      fit: tile || layout === "side" ? "cover" : "contain-top",
+      monitors,
+      activeMonitor,
+      tileMonitor: tile,
+    });
+  };
+  const applyCursor = () => {
+    const cursor = !viewGate.allowsInput() ? "default" : clickTrack.shouldSendMove() ? "crosshair" : "pointer";
+    canvas.style.cursor = cursor;
+    canvas.title = clickTrack.cue();
+    options.stage?.querySelectorAll("canvas").forEach((node) => {
+      (node as HTMLCanvasElement).style.cursor = cursor;
+      (node as HTMLCanvasElement).title = clickTrack.cue();
+    });
+  };
+  const onMove = (event: Event) => {
+    if (!clickTrack.shouldSendMove()) return;
+    const mouse = event as MouseEvent;
+    const point = pointFromEvent(mouse, event.target);
+    if (!point) return;
+    const now = Date.now();
+    if (now - lastMoveAt < 16) return;
+    lastMoveAt = now;
+    sendInput({ type: "mouse", x: point.x, y: point.y });
+  };
+  const onDown = (event: Event) => {
+    const mouse = event as MouseEvent;
+    const point = pointFromEvent(mouse, event.target);
+    if (!point) return;
+    clickTrack.onCanvasDown();
+    applyCursor();
+    sendInput({ type: "mouse", x: point.x, y: point.y });
+    sendInput({ type: "button", button: mouse.button, down: true });
+  };
+  const onWindowDown = (event: Event) => {
+    const target = event.target;
+    if (target instanceof HTMLCanvasElement && (target === canvas || Boolean(target.dataset.monitorId))) return;
+    clickTrack.onOutside();
+    applyCursor();
+  };
+  const onBlur = () => {
+    clickTrack.onBlur();
+    applyCursor();
+  };
+  const onUp = (event: Event) => {
+    const mouse = event as MouseEvent;
+    sendInput({ type: "button", button: mouse.button, down: false });
+  };
+  const onWheel = (event: Event) => {
+    if (!viewGate.allowsInput()) return;
+    const wheel = event as WheelEvent;
+    if (!(event.target instanceof HTMLCanvasElement)) return;
+    event.preventDefault();
+    const point = pointFromEvent(wheel, event.target);
+    if (point) sendInput({ type: "mouse", x: point.x, y: point.y });
+    const delta = wheelScaler.consume(wheel.deltaY, wheel.deltaMode);
+    if (delta !== 0) sendInput({ type: "wheel", delta });
+  };
+  const onContextMenu = (event: Event) => {
+    if (!viewGate.allowsInput()) return;
+    if (!(event.target instanceof HTMLCanvasElement)) return;
+    event.preventDefault();
+  };
+  const injectKey = (name: string, down: boolean) => {
+    sendInput({ type: "key", key: name, down });
+  };
+  const sendPasteClipboard = () => {
+    const clipboard = navigator.clipboard;
+    if (!clipboard?.readText) return;
+    void clipboard.readText().then((text) => {
+      if (text) sendControl({ type: "clipboard", text });
+    }).catch(() => undefined);
+  };
+  const onKey = (event: Event) => {
+    const key = event as KeyboardEvent;
+    if (!viewGate.allowsInput() || key.defaultPrevented || isTypingTarget(key.target)) return;
+    const down = key.type === "keydown";
+    if (macViewer && (key.key === "Meta" || key.key === "OS")) {
+      if (!down && macCtrlHeld) {
+        injectKey("Control", false);
+        macCtrlHeld = false;
+      }
+      key.preventDefault();
+      return;
+    }
+    const mapped = mapViewerKeyEvent(key, macViewer);
+    if (mapped.remapMetaToCtrl) {
+      if (down && !macCtrlHeld) {
+        injectKey("Control", true);
+        macCtrlHeld = true;
+      }
+      if (mapped.pasteShortcut && down) sendPasteClipboard();
+      injectKey(mapped.key, down);
+      key.preventDefault();
+      return;
+    }
+    if (mapped.pasteShortcut && down) sendPasteClipboard();
+    injectKey(key.key, down);
+    if (key.key === "Tab" || key.key.startsWith("Arrow") || key.key === " " || mapped.pasteShortcut) key.preventDefault();
+  };
+  applyCursor();
+  controlRoot.addEventListener("mousemove", onMove);
+  controlRoot.addEventListener("mousedown", onDown);
+  controlRoot.addEventListener("mouseup", onUp);
+  controlRoot.addEventListener("wheel", onWheel, { passive: false });
+  controlRoot.addEventListener("contextmenu", onContextMenu);
+  window.addEventListener("keydown", onKey);
+  window.addEventListener("keyup", onKey);
+  window.addEventListener("mousedown", onWindowDown);
+  window.addEventListener("blur", onBlur);
+
+  return {
+    send: (payload: unknown) => {
+      const msg = payload as { type?: string };
+      if (msg?.type === "config") resetDecoder();
+      sendControl(payload);
+    },
+    setMaster: (volume: number, muted: boolean) => {
+      ensureAudio();
+      if (gain) gain.gain.setTargetAtTime(muted ? 0 : Math.max(0, Math.min(1, volume / 100)), audioCtx?.currentTime ?? 0, 0.015);
+    },
+    setLocalMuted: (muted: boolean) => {
+      ensureAudio();
+      if (gain) gain.gain.setTargetAtTime(muted ? 0 : 1, audioCtx?.currentTime ?? 0, 0.015);
+    },
+    setViewOnly: (next: boolean) => {
+      viewGate.setViewOnly(next);
+      clickTrack.setViewOnly(next);
+      applyCursor();
+    },
+    setClickToTrack: (enabled: boolean) => {
+      clickTrack.setEnabled(enabled);
+      applyCursor();
+    },
+    setInputContext: (next) => {
+      if (next.monitors) monitors = next.monitors;
+      if (next.monitor) activeMonitor = next.monitor;
+      if (next.layout) layout = next.layout;
+      applyCursor();
+    },
+    close: () => {
+      closed = true;
+      window.clearInterval(pingTimer);
+      window.clearTimeout(fallbackTimer);
+      window.clearTimeout(viewerTimer);
+      clearIceGrace();
+      player?.close();
+      player = null;
+      controlRoot.removeEventListener("mousemove", onMove);
+      controlRoot.removeEventListener("mousedown", onDown);
+      controlRoot.removeEventListener("mouseup", onUp);
+      controlRoot.removeEventListener("wheel", onWheel);
+      controlRoot.removeEventListener("contextmenu", onContextMenu);
+      clickTrack.onDisconnect();
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("keyup", onKey);
+      window.removeEventListener("mousedown", onWindowDown);
+      window.removeEventListener("blur", onBlur);
+      try {
+        decoder?.close();
+      } catch {
+        // ignore
+      }
+      try {
+        channel.close();
+      } catch {
+        // ignore
+      }
+      pc.close();
+      closeAudioSocket();
+      socket.close();
+      try {
+        gain?.disconnect();
+      } catch {
+        // ignore
+      }
+    },
+  };
+}
+
+function drawJpeg(canvas: HTMLCanvasElement, bytes: Uint8Array): void {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const blob = new Blob([copy], { type: "image/jpeg" });
+  const url = URL.createObjectURL(blob);
+  const image = new Image();
+  image.onload = () => {
+    canvas.width = image.width;
+    canvas.height = image.height;
+    canvas.getContext("2d")?.drawImage(image, 0, 0);
+    URL.revokeObjectURL(url);
+  };
+  image.src = url;
+}

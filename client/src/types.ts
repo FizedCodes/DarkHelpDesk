@@ -1,0 +1,233 @@
+export type SshRouteId = "grokbot" | "lab";
+export type SshRouteMode = "auto" | SshRouteId;
+export type HostRouteOverride = "inherit" | SshRouteMode;
+export type RelayModePref = "on" | "off";
+
+export interface RouteEndpoint {
+  host: string;
+  port: number;
+}
+
+export interface HostStatus {
+  hostId: string;
+  online: boolean;
+  lastSeen: string | null;
+  lastChecked: string | null;
+  latencyMs: number | null;
+  error: string | null;
+  activeRoute: SshRouteId | null;
+  activeRouteLabel: string | null;
+  routeMode: SshRouteMode;
+}
+
+export interface FriendHost {
+  id: string;
+  name: string;
+  hostname: string;
+  zerotierIp: string;
+  sshUsername: string;
+  sshPort: number;
+  sshKeyPath: string;
+  notes: string;
+  routes: {
+    lab: RouteEndpoint;
+    grokbot: RouteEndpoint | null;
+  };
+  routeOverride: HostRouteOverride;
+  primaryRoute: SshRouteId;
+  autoFailover: boolean;
+  hidden?: boolean;
+  status?: HostStatus;
+}
+
+export interface HostInput {
+  name: string;
+  hostname: string;
+  zerotierIp: string;
+  sshUsername: string;
+  sshPort: number;
+  sshKeyPath: string;
+  notes: string;
+  routes: {
+    lab: RouteEndpoint;
+    grokbot: RouteEndpoint | null;
+  };
+  routeOverride: HostRouteOverride;
+  primaryRoute: SshRouteId;
+  autoFailover: boolean;
+  hidden?: boolean;
+}
+
+export interface JobRecord {
+  id: string;
+  kind: "scan" | "screenshot" | "action" | "run-file";
+  hostId: string;
+  hostName: string;
+  hostname: string;
+  state: "running" | "succeeded" | "failed";
+  startedAt: string;
+  finishedAt: string | null;
+  lines: string[];
+  error: string | null;
+  archiveRelPath: string | null;
+  screenshots: string[];
+  result: Record<string, unknown> | null;
+}
+
+export interface ArchiveFriend {
+  folder: string;
+  sizeBytes?: number;
+  sessions: Array<{
+    id: string;
+    files: string[];
+    empty?: boolean;
+    failed?: boolean;
+    screenshots?: string[];
+    sizeBytes?: number;
+    date?: string;
+  }>;
+}
+
+export interface MonitorLayout {
+  id: string;
+  name: string;
+  file: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  primary: boolean;
+  position: string;
+}
+
+export interface CaptureMetadata {
+  capturedAt: string;
+  monitors: MonitorLayout[];
+}
+
+export interface CachedCapture {
+  capturedAt: string;
+  files: string[];
+  metadata: CaptureMetadata | null;
+}
+
+export interface DeviceIdentity {
+  kind: "Laptop" | "Desktop" | "Unknown";
+  chassisTypes: number[];
+  battery: {
+    present: boolean;
+    percent: number | null;
+    charging: boolean | null;
+    pluggedIn: boolean | null;
+    status: string | null;
+  };
+  locked: boolean | null;
+  lidClosed: boolean | null;
+  displayOff: boolean | null;
+  sampledAt: string;
+}
+
+export interface ActionPreset {
+  id: string;
+  name: string;
+  description: string;
+}
+
+export interface AppSettings {
+  bindHost: string;
+  port: number;
+  logRoot: string;
+  configPath: string;
+  authEnabled: boolean;
+  probeIntervalMs: number;
+  probeTimeoutMs: number;
+  sshRoute: SshRouteMode;
+  vncToolsDir: string;
+  vncToolsReady: boolean;
+  webrtcToolsDir: string;
+  webrtcToolsReady: boolean;
+  tunnelPortStart: number;
+  tunnelPortEnd: number;
+  socks5Enabled: boolean;
+  socks5Host: string;
+  socks5Port: number;
+  zerotierNetworkId: string;
+  zerotierConfigured: boolean;
+  relayMode: RelayModePref;
+  relayEnabled: boolean;
+  silentMode: boolean;
+}
+
+export interface SystemLoad {
+  cpuPercent: number | null;
+  ramUsedGb: number | null;
+  ramTotalGb: number | null;
+  ramPercent: number | null;
+  gpuPercent: number | null;
+  gpuTempC: number | null;
+  vramUsedMb: number | null;
+  vramTotalMb: number | null;
+  sampledAt: string;
+  batteryPercent?: number | null;
+  batteryCharging?: boolean | null;
+  batteryPluggedIn?: boolean | null;
+  deviceKind?: "Laptop" | "Desktop" | "Unknown";
+}
+
+export function hostToInput(host: FriendHost): HostInput {
+  return {
+    name: host.name,
+    hostname: host.hostname,
+    zerotierIp: host.zerotierIp,
+    sshUsername: host.sshUsername,
+    sshPort: host.sshPort,
+    sshKeyPath: host.sshKeyPath,
+    notes: host.notes,
+    routes: host.routes ?? {
+      lab: { host: host.zerotierIp, port: host.sshPort },
+      grokbot: null,
+    },
+    routeOverride: host.routeOverride ?? "inherit",
+    primaryRoute: host.primaryRoute ?? "lab",
+    autoFailover: host.autoFailover ?? true,
+    hidden: host.hidden ?? false,
+  };
+}
+
+export type ProcessImpact = "high" | "medium" | "low";
+
+export interface ProcessInfo {
+  pid: number;
+  ppid: number;
+  name: string;
+  path: string | null;
+  folder: string | null;
+  pathLabel: string;
+  sessionId: number;
+  cpuPercent: number | null;
+  ramMb: number;
+  gpuPercent: number | null;
+  ioBytesPerSec: number | null;
+  impact: ProcessImpact;
+  isSystem: boolean;
+  isProtected: boolean;
+}
+
+export interface ProcessSnapshot {
+  processes: ProcessInfo[];
+  gpuAvailable: boolean;
+  cores: number;
+  sampledAt: string;
+  route: SshRouteId;
+  routeLabel: string;
+}
+
+export interface ZeroTierMember {
+  nodeId: string;
+  name: string;
+  authorized: boolean;
+  ipAssignments: string[];
+  zerotierIp: string | null;
+  online: boolean;
+  alreadyAdded: boolean;
+}

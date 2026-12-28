@@ -1,0 +1,132 @@
+package protocol
+
+import (
+	"encoding/binary"
+	"encoding/json"
+	"fmt"
+	"io"
+)
+
+const (
+	Magic          = "DHD1"
+	DefaultPort    = 5910
+	MaxPacketBytes = 8 << 20
+)
+
+const (
+	TypeJSON       byte = 1
+	TypeVideo      byte = 2
+	TypeAudio      byte = 3
+	TypeJPEG       byte = 4
+	TypeAudioADPCM byte = 6
+)
+
+type Message struct {
+	Type         string          `json:"type"`
+	SDP          string          `json:"sdp,omitempty"`
+	Candidate    json.RawMessage `json:"candidate,omitempty"`
+	Monitor      string          `json:"monitor,omitempty"`
+	FPS          int             `json:"fps,omitempty"`
+	Quality      int             `json:"quality,omitempty"`
+	Bitrate      int             `json:"bitrate,omitempty"`
+	LowData      *bool           `json:"lowData,omitempty"`
+	ViewOnly     bool            `json:"viewOnly,omitempty"`
+	CaptureMic   bool            `json:"captureMic,omitempty"`
+	MicDevice    string          `json:"micDevice,omitempty"`
+	MicVolume    int             `json:"micVolume,omitempty"`
+	MicBoost     bool            `json:"micBoost,omitempty"`
+	DetectedMic  string          `json:"detectedMic,omitempty"`
+	OutputDevice string          `json:"outputDevice,omitempty"`
+	Master       *int            `json:"master,omitempty"`
+	Muted        *bool           `json:"muted,omitempty"`
+	PID          int             `json:"pid,omitempty"`
+	Volume       int             `json:"volume,omitempty"`
+	X            int             `json:"x,omitempty"`
+	Y            int             `json:"y,omitempty"`
+	Button       int             `json:"button,omitempty"`
+	Delta        int             `json:"delta,omitempty"`
+	Key          string          `json:"key,omitempty"`
+	Down         bool            `json:"down,omitempty"`
+	Text         string          `json:"text,omitempty"`
+	Error        string          `json:"error,omitempty"`
+	Codec        string          `json:"codec,omitempty"`
+	Reason       string          `json:"reason,omitempty"`
+	Width        int             `json:"width,omitempty"`
+	Height       int             `json:"height,omitempty"`
+	Sessions     []AudioSession  `json:"sessions,omitempty"`
+	Mics         []MicDevice     `json:"mics,omitempty"`
+	Outputs      []MicDevice     `json:"outputs,omitempty"`
+	Monitors     []Monitor       `json:"monitors,omitempty"`
+}
+
+type AudioSession struct {
+	PID     int    `json:"pid"`
+	Name    string `json:"name"`
+	Volume  int    `json:"volume"`
+	Muted   bool   `json:"muted"`
+	Output  string `json:"output,omitempty"`
+	HidePID bool   `json:"hidePid,omitempty"`
+}
+
+type MicDevice struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+type Monitor struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	X       int    `json:"x"`
+	Y       int    `json:"y"`
+	Width   int    `json:"width"`
+	Height  int    `json:"height"`
+	Primary bool   `json:"primary"`
+}
+
+func WritePacket(w io.Writer, kind byte, payload []byte) error {
+	if len(payload) > MaxPacketBytes {
+		return fmt.Errorf("packet too large: %d", len(payload))
+	}
+	buf := make([]byte, 9+len(payload))
+	copy(buf[0:4], Magic)
+	buf[4] = kind
+	binary.BigEndian.PutUint32(buf[5:9], uint32(len(payload)))
+	copy(buf[9:], payload)
+	_, err := w.Write(buf)
+	return err
+}
+
+func ReadPacket(r io.Reader) (byte, []byte, error) {
+	header := make([]byte, 9)
+	if _, err := io.ReadFull(r, header); err != nil {
+		return 0, nil, err
+	}
+	if string(header[0:4]) != Magic {
+		return 0, nil, fmt.Errorf("bad packet magic")
+	}
+	n := binary.BigEndian.Uint32(header[5:9])
+	if n > MaxPacketBytes {
+		return 0, nil, fmt.Errorf("packet too large: %d", n)
+	}
+	payload := make([]byte, n)
+	if _, err := io.ReadFull(r, payload); err != nil {
+		return 0, nil, err
+	}
+	return header[4], payload, nil
+}
+
+func WriteJSON(w io.Writer, msg Message) error {
+	payload, err := json.Marshal(msg)
+	if err != nil {
+		return err
+	}
+	return WritePacket(w, TypeJSON, payload)
+}
+
+func DecodeJSON(payload []byte) (Message, error) {
+	var msg Message
+	err := json.Unmarshal(payload, &msg)
+	return msg, err
+}
+
+func DefaultMicEnabled() bool { return false }

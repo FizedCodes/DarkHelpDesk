@@ -1,0 +1,94 @@
+import http from "node:http";
+import { createApp, createContext } from "./app.js";
+import { attachConsoleServer, createConsoleWss, upgradeConsole } from "./console.js";
+import { loadEnv } from "./env.js";
+import { attachVncBridge, createVncWss, upgradeVnc } from "./remote/bridge.js";
+import { attachWebrtcBridge, createWebrtcWss, upgradeWebrtc } from "./remote/webrtc-bridge.js";
+import { proxyPreviewUpgrade, proxyTunnelUpgrade } from "./remote/proxy.js";
+
+async function main(): Promise<void> {
+  const env = loadEnv();
+  const ctx = await createContext(env);
+  const app = createApp(ctx);
+  const server = http.createServer(app);
+  const consoleWss = createConsoleWss();
+  const vncWss = createVncWss();
+  const webrtcWss = createWebrtcWss();
+  attachConsoleServer(consoleWss, ctx.hosts, ctx.auth, ctx.liveLog, ctx.ssh);
+  attachVncBridge(vncWss, ctx.auth, ctx.remote.vnc);
+  attachWebrtcBridge(webrtcWss, ctx.auth, ctx.remote.webrtc);
+
+  server.on("upgrade", (req, socket, head) => {
+    const url = req.url ?? "";
+    if (url.startsWith("/ws/console")) {
+      upgradeConsole(consoleWss, req, socket, head);
+      return;
+    }
+    if (url.startsWith("/ws/vnc")) {
+      upgradeVnc(vncWss, req, socket, head);
+      return;
+    }
+    if (url.startsWith("/ws/webrtc")) {
+      upgradeWebrtc(webrtcWss, req, socket, head);
+      return;
+    }
+    const proxyMatch = url.match(/^\/api\/tunnels\/([^/]+)\/(proxy|preview)/);
+    if (proxyMatch) {
+      const token = readUpgradeToken(req);
+      if (!ctx.auth.isValid(token)) {
+        socket.destroy();
+        return;
+      }
+      const tunnelId = decodeURIComponent(proxyMatch[1]);
+      const upgrade = proxyMatch[2] === "preview" ? proxyPreviewUpgrade : proxyTunnelUpgrade;
+      void upgrade(ctx.remote.tunnels, tunnelId, req, socket, head).catch(() => {
+        socket.destroy();
+      });
+      return;
+    }
+    socket.destroy();
+  });
+
+  ctx.probes.start();
+
+  const shutdown = async () => {
+    ctx.probes.stop();
+    ctx.ssh.closePool();
+    await ctx.remote.vnc.stopAll();
+    await ctx.remote.webrtc.stopAll();
+    await ctx.remote.tunnels.closeAll();
+    server.close();
+  };
+  // A single failed remote session must never take the whole helpdesk down.
+  process.on("unhandledRejection", (reason) => {
+    console.error("[server] unhandled rejection:", reason instanceof Error ? reason.message : reason);
+  });
+  process.on("SIGINT", () => void shutdown());
+  process.on("SIGTERM", () => void shutdown());
+
+  server.listen(env.port, env.bindHost, () => {
+    console.log(`DarkHelpDesk listening on http://${env.bindHost}:${env.port}`);
+    console.log(`LOG_ROOT=${env.logRoot}`);
+    console.log(`CONFIG_PATH=${env.configPath}`);
+    if (ctx.auth.enabled) {
+      console.log("Dashboard PIN auth is enabled");
+    }
+  });
+}
+
+function readUpgradeToken(req: { headers: { cookie?: string }; url?: string }): string | undefined {
+  const url = new URL(req.url ?? "/", "http://localhost");
+  const queryToken = url.searchParams.get("token");
+  if (queryToken) return queryToken;
+  const cookie = req.headers.cookie ?? "";
+  const match = cookie
+    .split(";")
+    .map((part) => part.trim())
+    .find((part) => part.startsWith("dhd_session="));
+  return match ? decodeURIComponent(match.slice("dhd_session=".length)) : undefined;
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

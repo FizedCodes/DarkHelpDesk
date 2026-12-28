@@ -1,0 +1,48 @@
+package audio
+
+import "darkhelpdesk/streamer/internal/mixer"
+
+type Capturer interface {
+	Refresh() ([]mixer.Session, []mixer.Mic, error)
+	Outputs() []mixer.Mic
+	SetOutput(deviceID string) error
+	SetMicDevice(deviceID string) error
+	CloseMic()
+	SetApp(pid int, volume int, muted bool) error
+	SetMicBoost(boost bool)
+	DetectedMic() string
+	ReadPCM(captureMic bool, micDevice string, micVolume int, master int, muted bool) ([]int16, error)
+	Close()
+}
+
+func Open() (Capturer, error) { return openPlatform() }
+
+// PCMU (G.711 mu-law) keeps the Windows binary CGO-free and is accepted by browsers.
+func EncodePCMU(samples []int16) []byte {
+	out := make([]byte, len(samples))
+	for i, sample := range samples {
+		out[i] = linearToUlaw(sample)
+	}
+	return out
+}
+
+func linearToUlaw(sample int16) byte {
+	const bias = 0x84
+	const clip = 32635
+	sign := byte(0)
+	pcm := int(sample)
+	if pcm < 0 {
+		pcm = -pcm
+		sign = 0x80
+	}
+	if pcm > clip {
+		pcm = clip
+	}
+	pcm += bias
+	exponent := 7
+	for expMask := 0x4000; exponent > 0 && pcm&expMask == 0; exponent-- {
+		expMask >>= 1
+	}
+	mantissa := (pcm >> (exponent + 3)) & 0x0F
+	return ^(sign | byte(exponent<<4) | byte(mantissa))
+}

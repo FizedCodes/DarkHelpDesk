@@ -1,0 +1,39 @@
+//go:build !windows
+
+package audio
+
+import "darkhelpdesk/streamer/internal/mixer"
+
+type stubCapturer struct {
+	tick int
+}
+
+func openPlatform() (Capturer, error) { return &stubCapturer{}, nil }
+
+func (s *stubCapturer) Refresh() ([]mixer.Session, []mixer.Mic, error) {
+	return []mixer.Session{{PID: 100, Name: "stub-app", Volume: 80}}, []mixer.Mic{{ID: "default", Name: "Default Microphone"}}, nil
+}
+
+func (s *stubCapturer) Outputs() []mixer.Mic {
+	return []mixer.Mic{{ID: "default", Name: "Default Output"}}
+}
+func (s *stubCapturer) SetOutput(string) error      { return nil }
+func (s *stubCapturer) SetMicDevice(string) error   { return nil }
+func (s *stubCapturer) CloseMic()                   {}
+func (s *stubCapturer) SetApp(int, int, bool) error { return nil }
+func (s *stubCapturer) SetMicBoost(bool)            {}
+func (s *stubCapturer) DetectedMic() string         { return "Default Microphone" }
+
+func (s *stubCapturer) ReadPCM(captureMic bool, _ string, micVolume int, master int, muted bool) ([]int16, error) {
+	s.tick++
+	desktop := make([]int16, 48000/50*2)
+	desktop[0] = 800
+	mic := make([]int16, len(desktop))
+	if captureMic {
+		mic[0] = 1200
+		return MixDesktopAndMic(desktop, mic, master, muted, micVolume), nil
+	}
+	return ApplyDesktopGain(desktop, master, muted), nil
+}
+
+func (s *stubCapturer) Close() {}
