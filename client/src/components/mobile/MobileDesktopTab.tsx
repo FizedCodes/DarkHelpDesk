@@ -6,6 +6,7 @@ import type { CachedCapture, FriendHost, JobRecord, MonitorLayout } from "../../
 import { Lightbox } from "../Lightbox";
 import { ProgressBanner } from "../ProgressBanner";
 import { useRelay } from "../RelayContext";
+import { MobileTrackpadDeck } from "./MobileTrackpadDeck";
 
 export function MobileDesktopTab({ host, active }: { host: FriendHost; active: boolean }) {
   const { relayEnabled } = useRelay();
@@ -73,6 +74,7 @@ export function MobileDesktopTab({ host, active }: { host: FriendHost; active: b
       <div className="mobile-desktop-embed">
         <DesktopPage persist />
       </div>
+      <MobileTrackpadDeck active={active} />
 
       {shotOpen ? (
         <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-3 sm:items-center">

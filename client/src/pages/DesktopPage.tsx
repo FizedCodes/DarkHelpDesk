@@ -729,6 +729,10 @@ export function DesktopPage({ popout = false, persist = false }: { popout?: bool
         monitor,
         mixer,
         localMuted,
+        viewOnly,
+        engine,
+        status,
+        layout,
       },
       {
         setMonitor,
@@ -738,9 +742,14 @@ export function DesktopPage({ popout = false, persist = false }: { popout?: bool
           void disconnect();
         },
         setLocalMuted,
+        setViewOnly,
+        sendRemote: (payload: unknown) => {
+          if (viewOnlyRef.current) return;
+          webrtcRef.current?.send(payload);
+        },
       },
     );
-  }, [persist, status, selected?.id, selected?.name, monitors, monitor, mixer, localMuted]);
+  }, [persist, status, selected?.id, selected?.name, monitors, monitor, mixer, localMuted, viewOnly, engine, layout]);
 
   const loadPreview = async () => {
     if (!selected) return;

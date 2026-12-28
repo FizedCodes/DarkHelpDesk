@@ -120,6 +120,7 @@ describe("Concept C mobile fleet drill-down shell", () => {
     expect(desktop).toContain("Grab Screenshot");
     expect(desktop).toContain("Last Capture / Compare");
     expect(desktop).toContain("<DesktopPage persist />");
+    expect(desktop).toContain("<MobileTrackpadDeck");
     expect(tools).toContain("PC Tools");
     expect(tools).toContain("Low-Data ON");
     expect(tools).toContain("Files (SFTP)");

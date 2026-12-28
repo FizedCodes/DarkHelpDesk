@@ -924,6 +924,131 @@ select {
   font-size: 1.15rem;
 }
 
+.mobile-desktop-tab {
+  position: relative;
+}
+
+.mobile-desktop-embed {
+  flex: 0 0 auto;
+  max-height: 46vh;
+  overflow: auto;
+}
+
+.mobile-desktop-embed > div {
+  min-height: 0 !important;
+}
+
+.mobile-desktop-embed .min-h-\[62vh\] {
+  min-height: 28vh !important;
+}
+
+.mobile-trackpad-deck {
+  position: relative;
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding-top: 0.5rem;
+}
+
+.mobile-rd-controls {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.4rem;
+}
+
+.mobile-rd-controls .btn {
+  min-height: 2.4rem;
+  padding: 0.35rem 0.25rem;
+  font-size: 0.75rem;
+}
+
+.mobile-hidden-keyboard {
+  position: absolute;
+  left: -9999px;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  font-size: 16px;
+}
+
+.mobile-trackpad {
+  position: relative;
+  display: flex;
+  min-height: 8.5rem;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background:
+    radial-gradient(circle at 20% 20%, rgba(61, 214, 198, 0.08), transparent 40%),
+    #10151d;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.mobile-trackpad.is-disabled {
+  opacity: 0.55;
+}
+
+.mobile-trackpad-label {
+  color: var(--muted);
+  font-size: 0.78rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.mobile-trackpad-hint {
+  position: absolute;
+  right: 0.75rem;
+  bottom: 0.65rem;
+  left: 0.75rem;
+  color: var(--muted);
+  font-size: 0.75rem;
+  text-align: center;
+}
+
+.mobile-enable-control {
+  position: absolute;
+  top: 0.65rem;
+  right: 0.65rem;
+  border: 1px solid #2f5a28;
+  border-radius: 999px;
+  background: #1a2d18;
+  color: #c8f5b4;
+  padding: 0.28rem 0.7rem;
+  font-size: 0.75rem;
+  font-weight: 650;
+}
+
+.mobile-cursor-dot {
+  position: absolute;
+  z-index: 25;
+  width: 14px;
+  height: 14px;
+  border: 2px solid #b8fff6;
+  border-radius: 999px;
+  background: rgba(61, 214, 198, 0.35);
+  pointer-events: none;
+  transform: translate(-50%, -50%);
+}
+
+.mobile-loupe {
+  position: absolute;
+  z-index: 26;
+  width: 136px;
+  height: 136px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  border-radius: 1rem;
+  background: #000;
+  pointer-events: none;
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.4);
+}
+
 @media (max-width: 767px) {
   .log-fab,
   .log-drawer,
