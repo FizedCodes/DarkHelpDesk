@@ -87,7 +87,7 @@ describe("Remote Desktop polish helpers", () => {
     expect(page).not.toContain("Clear VNC Cache");
     expect(page).not.toContain("friend PC");
     expect(mini).toContain("View-Only");
-    expect(mini).toContain("Return to Remote Desktop");
+    expect(mini).toContain("Return to Desktop");
     expect(mini).toContain("ZoomViewport");
     expect(page).toContain("side-split-handle");
     expect(page).toContain("ZoomViewport");
