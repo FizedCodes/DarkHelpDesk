@@ -251,6 +251,9 @@ export function FleetPage() {
             <button className="btn btn-accent" onClick={() => void startScan(active)}>
               Silent Scan
             </button>
+            <button className="btn btn-fix" onClick={() => setActionHost(active)}>
+              {silentMode ? "Silent Fix" : "Visible Fix"}
+            </button>
             <button className="btn" onClick={() => void startShots(active)}>
               Grab Screenshot
             </button>
@@ -264,9 +267,6 @@ export function FleetPage() {
               }}
             >
               Last Capture / Compare
-            </button>
-            <button className="btn btn-fix" onClick={() => setActionHost(active)}>
-              {silentMode ? "Silent Fix" : "Visible Fix"}
             </button>
             <button
               className="btn"
