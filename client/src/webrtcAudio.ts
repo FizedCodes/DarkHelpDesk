@@ -222,6 +222,11 @@ export const PCM_WORKLET_TARGET_MS = 100;
 export const PCM_WORKLET_PRIME_MS = 50;
 export const PCM_WORKLET_MAX_MS = 300;
 export const PCM_DRIFT_MAX = 0.015;
+export const PCM_UNDERRUN_FADE = 0.96;
+
+export function fadeUnderrunHold(holdL: number, holdR: number): { holdL: number; holdR: number } {
+  return { holdL: holdL * PCM_UNDERRUN_FADE, holdR: holdR * PCM_UNDERRUN_FADE };
+}
 
 export function pcmFillMs(queuedStereoSamples: number, sampleRate: number): number {
   if (sampleRate <= 0) return 0;
@@ -358,10 +363,8 @@ class DhdPcmRingProcessor extends AudioWorkletProcessor {
       this.frac += rate;
       while (this.frac >= 1) {
         if (!this.pullFrame()) {
-          this.holdL = 0;
-          this.holdR = 0;
-          this.frac = 0;
-          break;
+          this.holdL *= 0.96;
+          this.holdR *= 0.96;
         }
         this.frac -= 1;
       }

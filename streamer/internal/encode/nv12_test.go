@@ -62,17 +62,20 @@ func TestBitrateRampMultiMonitorAndLowData(t *testing.T) {
 }
 
 func TestQualityVsSpeedAndViewportRamp(t *testing.T) {
-	if QualityVsSpeed(1) != 20 || QualityVsSpeed(3) != 20 {
-		t.Fatal("Q1-3 should prefer speed")
+	if QualityVsSpeed(1) != 20 || QualityVsSpeed(5) != 20 {
+		t.Fatal("Q1-5 should prefer speed")
 	}
-	if QualityVsSpeed(4) != 40 || QualityVsSpeed(6) != 40 {
-		t.Fatal("Q4-6 QualityVsSpeed")
+	if QualityVsSpeed(6) != 30 || QualityVsSpeed(7) != 30 {
+		t.Fatal("Q6-7 QualityVsSpeed")
 	}
-	if QualityVsSpeed(7) != 65 || QualityVsSpeed(8) != 65 {
-		t.Fatal("Q7-8 QualityVsSpeed")
+	if QualityVsSpeed(8) != 35 || QualityVsSpeed(9) != 35 {
+		t.Fatal("Q8-9 QualityVsSpeed")
 	}
-	if QualityVsSpeed(9) != 80 {
-		t.Fatal("Q9 QualityVsSpeed")
+	for slider := 1; slider <= 9; slider++ {
+		got := QualityVsSpeed(slider)
+		if got > 35 {
+			t.Fatalf("Q%d QualityVsSpeed=%d exceeds 35", slider, got)
+		}
 	}
 	if ViewportMaxWidth(2, false) != 1920 || ViewportMaxWidth(6, false) != 2560 || ViewportMaxWidth(9, false) != 3840 {
 		t.Fatal("viewport max width should rise with quality")
@@ -148,6 +151,24 @@ func TestAnnexBFourByteStartCodesKeepExactNALBytes(t *testing.T) {
 	}
 	if !AnnexBHasIDRWithParameterSets(annex) {
 		t.Fatal("expected SPS+PPS+IDR")
+	}
+}
+
+func TestClampFPSBounds(t *testing.T) {
+	if ClampFPS(0) != 30 || ClampFPS(-4) != 30 {
+		t.Fatal("missing fps should default to 30")
+	}
+	if ClampFPS(1) != 5 || ClampFPS(4) != 5 {
+		t.Fatal("fps below 5 must clamp to 5")
+	}
+	if ClampFPS(5) != 5 || ClampFPS(30) != 30 || ClampFPS(60) != 60 {
+		t.Fatal("fps inside 5..60 must pass through")
+	}
+	if ClampFPS(61) != 60 || ClampFPS(120) != 60 {
+		t.Fatal("fps above 60 must clamp to 60")
+	}
+	if FrameDurationHNS(30) != 333333 || FrameDurationHNS(60) != 166666 {
+		t.Fatalf("frame duration 30=%d 60=%d", FrameDurationHNS(30), FrameDurationHNS(60))
 	}
 }
 

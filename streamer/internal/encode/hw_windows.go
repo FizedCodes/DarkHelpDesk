@@ -50,12 +50,46 @@ type mfEncoder struct {
 	loggedSPS         bool
 	qualityVsSpeed    int
 	lowData           bool
+	fps               int
+	configuredFPS     int
+	hwName            string
+	d3dDevice         uintptr
+	d3dContext        uintptr
+	dxgiManager       uintptr
+	d3dResetToken     uint32
+	d3dAttached       bool
 }
 
 func (e *mfEncoder) SetLowData(lowData bool) {
 	e.mu.Lock()
 	e.lowData = lowData
 	e.mu.Unlock()
+}
+
+func (e *mfEncoder) SetFPS(fps int) {
+	e.mu.Lock()
+	fps = ClampFPS(fps)
+	e.fps = fps
+	e.mu.Unlock()
+}
+
+func (e *mfEncoder) frameRate() int {
+	if e.fps <= 0 {
+		return 30
+	}
+	return ClampFPS(e.fps)
+}
+
+func (e *mfEncoder) logEncoderPath() {
+	if e.hardware {
+		name := e.hwName
+		if name == "" {
+			name = "hardware H.264 MFT"
+		}
+		diag.Printf("encoder=hw-h264 name=%q async=%v d3d11=%v", name, e.async, e.d3dAttached)
+		return
+	}
+	diag.Printf("encoder=sw-h264 name=%q async=%v", "CMSH264EncoderMFT", e.async)
 }
 
 type mftOutputStreamInfo struct {
@@ -88,7 +122,7 @@ func openSoftwareH264Encoder() (Encoder, error) {
 		}
 		enc.transform = transform
 		enc.async = transformIsAsync(transform)
-		diag.Printf("H.264 encoder selected: software CMSH264EncoderMFT async=%v", enc.async)
+		enc.logEncoderPath()
 		return enc, nil
 	})
 }
@@ -112,7 +146,7 @@ func (e *mfEncoder) openTransform() error {
 	if UseSoftwareH264(e.hwFailed) {
 		transform, err = activateSoftwareH264()
 	} else {
-		transform, err = activateHardwareH264()
+		transform, err = e.activateHardwareH264()
 		hardware = err == nil
 		if err != nil {
 			diag.Printf("hardware H.264 MFT unavailable: %v", err)
@@ -144,10 +178,26 @@ func (e *mfEncoder) openTransform() error {
 	}
 	e.hardware = hardware
 	if hardware {
-		diag.Printf("H.264 encoder selected: hardware async=%v", e.async)
-	} else {
-		diag.Printf("H.264 encoder selected: software CMSH264EncoderMFT async=%v", e.async)
+		if err := e.attachD3DManager(e.transform); err != nil {
+			diag.Errorf("hardware H.264 D3D11 manager attach failed: %v", err)
+			if e.events != 0 {
+				release(e.events)
+				e.events = 0
+			}
+			release(e.transform)
+			e.transform = 0
+			e.d3dAttached = false
+			transform, err = activateSoftwareH264()
+			if err != nil {
+				return err
+			}
+			e.transform = transform
+			e.async = transformIsAsync(transform)
+			e.hardware = false
+			e.hwName = ""
+		}
 	}
+	e.logEncoderPath()
 	return nil
 }
 
@@ -165,7 +215,7 @@ func (e *mfEncoder) Encode(width, height int, bgra []byte, quality int) (Encoded
 	}
 	bitrate := BitrateForQuality(slider, e.lowData, width)
 	qualityVsSpeed := QualityVsSpeed(slider)
-	if e.transform == 0 || e.width != width || e.height != height || e.bitrate != bitrate || e.qualityVsSpeed != qualityVsSpeed {
+	if e.transform == 0 || e.width != width || e.height != height || e.bitrate != bitrate || e.qualityVsSpeed != qualityVsSpeed || e.configuredFPS != e.frameRate() {
 		if err := e.configure(width, height, bitrate, qualityVsSpeed); err != nil {
 			return Encoded{}, err
 		}
@@ -175,7 +225,11 @@ func (e *mfEncoder) Encode(width, height int, bgra []byte, quality int) (Encoded
 	if len(nv12) == 0 {
 		return Encoded{}, fmt.Errorf("nv12 conversion failed")
 	}
-	key := e.forceKey || e.frames%60 == 0
+	keyEvery := e.frameRate() * 2
+	if keyEvery < 30 {
+		keyEvery = 30
+	}
+	key := e.forceKey || e.frames%keyEvery == 0
 	e.forceKey = false
 	if key {
 		_ = codecSetBool(e.transform, guidAVEncVideoForceKeyFrame, true)
@@ -220,7 +274,8 @@ func (e *mfEncoder) Encode(width, height int, bgra []byte, quality int) (Encoded
 		}
 	}
 	e.frames++
-	ts := uint64(e.frames) * 33
+	fps := e.frameRate()
+	ts := uint64(e.frames) * uint64(1000/fps)
 	return Encoded{
 		Codec:  "h264",
 		Bytes:  FrameH264(AnnexBHasIDRWithParameterSets(annex) || (key && AnnexBIsKeyframe(annex)), ts, annex),
@@ -249,6 +304,7 @@ func (e *mfEncoder) Close() {
 		release(e.transform)
 		e.transform = 0
 	}
+	e.releaseD3D()
 	mfShutdown()
 }
 
@@ -283,8 +339,9 @@ func (e *mfEncoder) configure(width, height, bitrate, qualityVsSpeed int) error 
 	setUINT32(outType, guidMFMTInterlaceMode, 2)
 	setUINT32(outType, guidMFMTMpeg2Profile, 77) // eAVEncH264VProfile_Main
 	setUINT32(outType, guidMFMTMpeg2Level, H264LevelForFrame(width, height))
+	fps := uint32(e.frameRate())
 	setSize(outType, guidMFMTFrameSize, uint32(width), uint32(height))
-	setRatio(outType, guidMFMTFrameRate, 30, 1)
+	setRatio(outType, guidMFMTFrameRate, fps, 1)
 	setRatio(outType, guidMFMTPixelAspect, 1, 1)
 	if hr := comCall(e.transform, 16, 0, outType, 0); hr != 0 {
 		diag.Errorf("%s", diag.HRESULT("SetOutputType", hr))
@@ -300,7 +357,7 @@ func (e *mfEncoder) configure(width, height, bitrate, qualityVsSpeed int) error 
 	setGUID(inType, guidMFMTSubtype, guidMFVideoFormatNV12)
 	setUINT32(inType, guidMFMTInterlaceMode, 2)
 	setSize(inType, guidMFMTFrameSize, uint32(width), uint32(height))
-	setRatio(inType, guidMFMTFrameRate, 30, 1)
+	setRatio(inType, guidMFMTFrameRate, fps, 1)
 	setRatio(inType, guidMFMTPixelAspect, 1, 1)
 	if hr := comCall(e.transform, 15, 0, inType, 0); hr != 0 {
 		diag.Errorf("%s", diag.HRESULT("SetInputType", hr))
@@ -317,10 +374,12 @@ func (e *mfEncoder) configure(width, height, bitrate, qualityVsSpeed int) error 
 	}
 	if e.async {
 		_ = e.eventGenerator()
-		if err := e.waitAsyncEvent(meTransformNeedInput, 500); err != nil {
+		if err := e.waitAsyncEvent(meTransformNeedInput, 500*time.Millisecond); err != nil {
 			diag.Errorf("async MFT did not emit METransformNeedInput after START_OF_STREAM: %v", err)
 		}
 	}
+	e.fps = int(fps)
+	e.configuredFPS = int(fps)
 	e.width, e.height, e.bitrate, e.qualityVsSpeed, e.frames, e.sampleTime = width, height, bitrate, qualityVsSpeed, 0, 0
 	e.needInputTimeouts = 0
 	e.forceKey = true
@@ -334,7 +393,7 @@ func isNeedInputTimeout(err error) bool {
 }
 
 func (e *mfEncoder) switchToSoftware(width, height, bitrate, qualityVsSpeed int) error {
-	diag.Errorf("falling back from hardware H.264 to software H.264")
+	diag.Errorf("encoder=sw-h264 falling back from hardware H.264 to software H.264")
 	e.hwFailed = true
 	if e.events != 0 {
 		release(e.events)
@@ -358,14 +417,15 @@ func (e *mfEncoder) switchToSoftware(width, height, bitrate, qualityVsSpeed int)
 
 func (e *mfEncoder) encodeNV12(nv12 []byte, key bool) ([]byte, error) {
 	_ = key
-	sample, err := sampleFromBytes(nv12, e.sampleTime)
-	e.sampleTime += 333333
+	duration := FrameDurationHNS(e.frameRate())
+	sample, err := sampleFromBytes(nv12, e.sampleTime, duration)
+	e.sampleTime += duration
 	if err != nil {
 		return nil, err
 	}
 	defer release(sample)
 	if e.async {
-		if err := e.waitAsyncEvent(meTransformNeedInput, 40); err != nil {
+		if err := e.waitAsyncEvent(meTransformNeedInput, 40*time.Millisecond); err != nil {
 			return nil, err
 		}
 	}
@@ -374,7 +434,7 @@ func (e *mfEncoder) encodeNV12(nv12 []byte, key bool) ([]byte, error) {
 		return nil, fmt.Errorf("ProcessInput 0x%x", hr)
 	}
 	if e.async {
-		if err := e.waitAsyncEvent(meTransformHaveOutput, 40); err != nil {
+		if err := e.waitAsyncEvent(meTransformHaveOutput, 40*time.Millisecond); err != nil {
 			if err == errNeedMoreInput {
 				return nil, errNeedMoreInput
 			}
@@ -434,7 +494,7 @@ func (e *mfEncoder) encodeNV12(nv12 []byte, key bool) ([]byte, error) {
 
 func payloadOrNil(b []byte) []byte { return b }
 
-func activateHardwareH264() (uintptr, error) {
+func (e *mfEncoder) activateHardwareH264() (uintptr, error) {
 	mfplat := windows.NewLazySystemDLL("mfplat.dll")
 	enum := mfplat.NewProc("MFTEnumEx")
 	if err := enum.Find(); err != nil {
@@ -462,6 +522,7 @@ func activateHardwareH264() (uintptr, error) {
 		if act == 0 {
 			continue
 		}
+		name := activateFriendlyName(act)
 		var transform uintptr
 		hr := comCall(act, 33, uintptr(unsafe.Pointer(&iidIMFTransform)), uintptr(unsafe.Pointer(&transform)))
 		release(act)
@@ -472,6 +533,14 @@ func activateHardwareH264() (uintptr, error) {
 					continue
 				}
 			}
+			if transformD3D11Aware(transform) {
+				if err := e.attachD3DManager(transform); err != nil {
+					diag.Errorf("hardware H.264 MFT %q rejected D3D11 manager: %v", name, err)
+					release(transform)
+					continue
+				}
+			}
+			e.hwName = name
 			for j := i + 1; j < count; j++ {
 				release(ptrs[j])
 			}
@@ -520,12 +589,16 @@ func (e *mfEncoder) eventGenerator() uintptr {
 	return gen
 }
 
-func (e *mfEncoder) waitAsyncEvent(want uint32, tries int) error {
+func (e *mfEncoder) waitAsyncEvent(want uint32, timeout time.Duration) error {
 	gen := e.eventGenerator()
 	if gen == 0 {
 		return fmt.Errorf("async MFT has no event generator")
 	}
-	for i := 0; i < tries; i++ {
+	if timeout <= 0 {
+		timeout = 40 * time.Millisecond
+	}
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
 		var event uintptr
 		hr := comCall(gen, 3, mfEventFlagNoWait, uintptr(unsafe.Pointer(&event)))
 		if hr == 0 && event != 0 {
@@ -568,7 +641,7 @@ func activateSoftwareH264() (uintptr, error) {
 	return transform, nil
 }
 
-func sampleFromBytes(data []byte, sampleTime int64) (uintptr, error) {
+func sampleFromBytes(data []byte, sampleTime, duration int64) (uintptr, error) {
 	buf, err := mfCreateMemoryBuffer(uint32(len(data)))
 	if err != nil {
 		return 0, err
@@ -589,7 +662,10 @@ func sampleFromBytes(data []byte, sampleTime int64) (uintptr, error) {
 	comCall(sample, 42, buf)
 	release(buf)
 	comCall(sample, 36, uintptr(sampleTime)) // SetSampleTime, 100ns units
-	comCall(sample, 38, 333333)              // SetSampleDuration, 33.3ms
+	if duration <= 0 {
+		duration = FrameDurationHNS(30)
+	}
+	comCall(sample, 38, uintptr(duration))
 	return sample, nil
 }
 
@@ -846,4 +922,6 @@ var (
 	guidAVEncCommonQualityVsSpeed    = guid(0x98332df8, 0x03cd, 0x476b, 0x89, 0xfa, 0x3f, 0x9e, 0x44, 0x2d, 0xec, 0x9f)
 	guidAVEncCommonRateControlMode   = guid(0x1c0608e9, 0x370c, 0x4710, 0x8a, 0x58, 0xcb, 0x61, 0x81, 0xc4, 0xd4, 0x23)
 	guidAVEncCommonMaxBitRate        = guid(0x9651eae4, 0x39b9, 0x4ebf, 0x85, 0xef, 0xd7, 0xf4, 0x44, 0xec, 0x74, 0x65)
+	guidMFSaD3D11Aware               = guid(0x206b4fc8, 0xfcf9, 0x4c51, 0xaf, 0xe3, 0x97, 0x64, 0x36, 0x9e, 0x33, 0xa0)
+	guidMFTFriendlyName              = guid(0x314ffbae, 0x5b41, 0x4c95, 0x9c, 0x19, 0x4e, 0x7d, 0x58, 0x6f, 0xac, 0xe3)
 )

@@ -98,6 +98,7 @@ export function DesktopPage({ popout = false, persist = false }: { popout?: bool
   const [clickToTrack, setClickToTrack] = useState(() => readClickToTrack());
   const [replacedByViewer, setReplacedByViewer] = useState(false);
   const [quality, setQuality] = useState(relayEnabled ? 4 : 6);
+  const [fps, setFps] = useState(30);
   const [monitors, setMonitors] = useState<MonitorBounds[]>([]);
   const [monitor, setMonitor] = useState("all");
   const [layout, setLayout] = useState<"native" | "side">("side");
@@ -124,11 +125,13 @@ export function DesktopPage({ popout = false, persist = false }: { popout?: bool
   const clickToTrackRef = useRef(clickToTrack);
   const replacedRef = useRef(false);
   const qualityRef = useRef(quality);
+  const fpsRef = useRef(fps);
   const monitorRef = useRef(monitor);
   const mixerRef = useRef(mixer);
   viewOnlyRef.current = viewOnly;
   clickToTrackRef.current = clickToTrack;
   qualityRef.current = quality;
+  fpsRef.current = fps;
   monitorRef.current = monitor;
   mixerRef.current = mixer;
   sessionIdRef.current = sessionId;
@@ -144,9 +147,9 @@ export function DesktopPage({ popout = false, persist = false }: { popout?: bool
 
   useEffect(() => {
     if (!liveRef.current) return;
-    webrtcRef.current?.send({ type: "config", monitor, quality, fps: 30, lowData: relayEnabled });
+    webrtcRef.current?.send({ type: "config", monitor, quality, fps, lowData: relayEnabled });
     webrtcRef.current?.send({ type: "keyframe" });
-  }, [monitor, quality, relayEnabled]);
+  }, [monitor, quality, fps, relayEnabled]);
 
   const detectMonitors = async () => {
     if (!selected) return;
@@ -323,6 +326,7 @@ export function DesktopPage({ popout = false, persist = false }: { popout?: bool
         setLiveStats(stats);
       },
       quality: qualityRef.current,
+      fps: fpsRef.current,
       monitor: monitorRef.current,
       master: mixerRef.current.master,
       muted: mixerRef.current.muted,
@@ -879,6 +883,17 @@ export function DesktopPage({ popout = false, persist = false }: { popout?: bool
             ))}
           </select>
         </label>
+        <label className="text-sm text-[var(--muted)]">
+          FPS
+          <select
+            className="input ml-2 inline-block w-24"
+            value={fps}
+            onChange={(e) => setFps(Number(e.target.value) === 60 ? 60 : 30)}
+          >
+            <option value={30}>30 FPS</option>
+            <option value={60}>60 FPS</option>
+          </select>
+        </label>
         <span className={`status-pill ${live ? "status-pill-live" : showPreview ? "status-pill-preview" : `status-pill-${status.toLowerCase()}`}`}>
           {live
             ? `Live ${engine === "webrtc" ? (transport === "ws" ? "WebRTC (WS relay)" : "WebRTC") : "VNC"} Connected`
@@ -1058,14 +1073,9 @@ export function DesktopPage({ popout = false, persist = false }: { popout?: bool
                     }}
                   />
                 ) : null}
-                <button
+                <div
                   className="relative min-w-0 flex-1 overflow-hidden rounded border border-[#2f5a28] bg-black"
                   style={{ aspectRatio: `${item.width} / ${item.height}` }}
-                  onClick={() => {
-                    if (!viewOnly) return;
-                    setMonitor(item.id);
-                    setLayout("native");
-                  }}
                 >
                   <div className="absolute left-2 top-2 z-10 rounded bg-black/60 px-2 py-0.5 text-[10px]">
                     {live ? `Live ${engine === "webrtc" ? "WebRTC" : "VNC"} Connected` : status === "Stalled" ? "Stalled · Reconnecting..." : "Disconnected — last frame"} · {item.width}×{item.height}
@@ -1074,7 +1084,7 @@ export function DesktopPage({ popout = false, persist = false }: { popout?: bool
                   <ZoomViewport enabled={viewOnly} className="h-full w-full">
                     <MonitorTile source={screenRef} canvas={canvasRef} engine={engine} monitor={item} virtual={virtual} />
                   </ZoomViewport>
-                </button>
+                </div>
               </div>
             ))}
           </div>

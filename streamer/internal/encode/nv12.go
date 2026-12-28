@@ -291,18 +291,39 @@ func BitrateForQuality(slider int, lowData bool, width int) int {
 }
 
 // QualityVsSpeed maps the 1-9 slider onto AVEncCommonQualityVsSpeed.
+// Values stay at or below 35 so raising Quality increases bitrate and
+// sharpness without stalling the encoder on a slow quality-first pass.
 func QualityVsSpeed(slider int) int {
 	slider = clampSlider(slider)
 	switch {
-	case slider <= 3:
+	case slider <= 5:
 		return 20
-	case slider <= 6:
-		return 40
-	case slider <= 8:
-		return 65
+	case slider <= 7:
+		return 30
 	default:
-		return 80
+		return 35
 	}
+}
+
+// ClampFPS keeps the Remote Desktop capture/encode rate inside 5..60.
+// A missing or zero value defaults to 30 FPS.
+func ClampFPS(fps int) int {
+	if fps <= 0 {
+		return 30
+	}
+	if fps < 5 {
+		return 5
+	}
+	if fps > 60 {
+		return 60
+	}
+	return fps
+}
+
+// FrameDurationHNS is the Media Foundation sample duration for fps, in 100 ns units.
+func FrameDurationHNS(fps int) int64 {
+	fps = ClampFPS(fps)
+	return 10_000_000 / int64(fps)
 }
 
 // MaxBitRateForTarget returns the PeakConstrainedVBR peak bitrate.

@@ -31,9 +31,19 @@ type lowDataSetter interface {
 	SetLowData(bool)
 }
 
+type fpsSetter interface {
+	SetFPS(int)
+}
+
 func setEncoderLowData(enc Encoder, lowData bool) {
 	if setter, ok := enc.(lowDataSetter); ok {
 		setter.SetLowData(lowData)
+	}
+}
+
+func setEncoderFPS(enc Encoder, fps int) {
+	if setter, ok := enc.(fpsSetter); ok {
+		setter.SetFPS(fps)
 	}
 }
 
@@ -52,8 +62,9 @@ func Open() Encoder {
 		}
 		return &fallbackEncoder{hardware: enc, softwareH264: sw, software: jpegEncoder{}}
 	} else if err != nil {
-		diag.Printf("H.264 encoder unavailable, using JPEG: %v", err)
+		diag.Printf("encoder=jpeg H.264 encoder unavailable: %v", err)
 	}
+	diag.Printf("encoder=jpeg")
 	return jpegEncoder{}
 }
 
@@ -72,6 +83,7 @@ type fallbackEncoder struct {
 	usingSoftware bool
 	usingJPEG     bool
 	lowData       bool
+	fps           int
 }
 
 func (e *fallbackEncoder) SetLowData(lowData bool) {
@@ -80,6 +92,15 @@ func (e *fallbackEncoder) SetLowData(lowData bool) {
 	e.mu.Unlock()
 	setEncoderLowData(e.hardware, lowData)
 	setEncoderLowData(e.softwareH264, lowData)
+}
+
+func (e *fallbackEncoder) SetFPS(fps int) {
+	fps = ClampFPS(fps)
+	e.mu.Lock()
+	e.fps = fps
+	e.mu.Unlock()
+	setEncoderFPS(e.hardware, fps)
+	setEncoderFPS(e.softwareH264, fps)
 }
 
 func (e *fallbackEncoder) activeH264() Encoder {
@@ -95,6 +116,9 @@ func (e *fallbackEncoder) Encode(width, height int, bgra []byte, quality int) (E
 	encoder := e.activeH264()
 	if encoder != nil && !e.usingJPEG {
 		setEncoderLowData(encoder, e.lowData)
+		if e.fps > 0 {
+			setEncoderFPS(encoder, e.fps)
+		}
 		out, err := encoder.Encode(width, height, bgra, quality)
 		if err == nil && out.Buffering {
 			e.fails = 0
@@ -117,18 +141,21 @@ func (e *fallbackEncoder) Encode(width, height int, bgra []byte, quality int) (E
 		}
 		diag.Errorf("h264 encode failed consecutive=%d: %s", e.fails, e.reason)
 		if !e.usingSoftware && e.softwareH264 != nil && ConsecutiveHardwareFallback(e.fails, hardwareFallbackAfter) {
-			diag.Errorf("falling back from hardware H.264 to software H.264: %s", e.reason)
+			diag.Errorf("encoder=sw-h264 falling back from hardware H.264 to software H.264: %s", e.reason)
 			e.usingSoftware = true
 			e.fails = 0
 			e.softwareH264.RequestKeyframe()
 			setEncoderLowData(e.softwareH264, e.lowData)
+			if e.fps > 0 {
+				setEncoderFPS(e.softwareH264, e.fps)
+			}
 			return e.softwareH264.Encode(width, height, bgra, quality)
 		}
 		if !ConsecutiveJPEGFallback(e.fails, jpegFallbackAfter) {
 			return Encoded{Codec: encoder.Codec(), Buffering: true, Width: width, Height: height}, nil
 		}
 		e.usingJPEG = true
-		diag.Errorf("falling back to JPEG after %d consecutive H.264 failures: %s", e.fails, e.reason)
+		diag.Errorf("encoder=jpeg falling back after %d consecutive H.264 failures: %s", e.fails, e.reason)
 	}
 	return e.software.Encode(width, height, bgra, quality)
 }
@@ -210,6 +237,8 @@ func (jpegEncoder) Codec() string { return "jpeg" }
 func (jpegEncoder) Close() {}
 
 func (jpegEncoder) SetLowData(bool) {}
+
+func (jpegEncoder) SetFPS(int) {}
 
 func clampQuality(quality int) int {
 	if quality < 30 {

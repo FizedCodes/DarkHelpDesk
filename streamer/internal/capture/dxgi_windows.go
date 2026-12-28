@@ -20,8 +20,6 @@ const (
 	dxgiErrorNotFound    = 0x887A0002
 	dxgiErrorAccessLost  = 0x887A0026
 	dxgiErrorWaitTimeout = 0x887A0027
-	acquireTimeoutMS     = 4
-	acquireFirstFrameMS  = 16
 )
 
 // DXGI Desktop Duplication is attempted first. If COM/DXGI is unavailable
@@ -37,6 +35,13 @@ type dxgiCapturer struct {
 	outputs  []dxgiOutput
 	canvas   []byte
 	locked   bool
+	fps      int
+}
+
+func (c *dxgiCapturer) SetFPS(fps int) {
+	c.mu.Lock()
+	c.fps = fps
+	c.mu.Unlock()
 }
 
 type dxgiOutput struct {
@@ -159,13 +164,14 @@ func (c *dxgiCapturer) captureDXGI(monitorID string) (Frame, error) {
 		}
 	}
 
-	timeout := uintptr(acquireTimeoutMS)
+	firstFrame := false
 	for i := range c.outputs {
 		if !c.outputs[i].filled {
-			timeout = acquireFirstFrameMS
+			firstFrame = true
 			break
 		}
 	}
+	timeout := uintptr(AcquireTimeoutMS(c.fps, firstFrame))
 
 	frames := make([]OutputFrame, 0, len(c.outputs))
 	matched := false

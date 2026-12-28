@@ -46,9 +46,7 @@ func New(opt Options) (*Server, error) {
 	if opt.Listen == "" {
 		opt.Listen = "127.0.0.1:5910"
 	}
-	if opt.FPS <= 0 {
-		opt.FPS = 30
-	}
+	opt.FPS = encode.ClampFPS(opt.FPS)
 	if opt.Quality <= 0 {
 		opt.Quality = 6
 	}
@@ -194,7 +192,7 @@ func (s *Server) handleMessage(writer *packetWriter, msg protocol.Message) {
 			s.opt.Monitor = msg.Monitor
 		}
 		if msg.FPS > 0 {
-			s.opt.FPS = msg.FPS
+			s.opt.FPS = encode.ClampFPS(msg.FPS)
 		}
 		if msg.Quality > 0 {
 			s.opt.Quality = msg.Quality
@@ -289,6 +287,7 @@ type capturedFrame struct {
 	monitor string
 	quality int
 	lowData bool
+	fps     int
 }
 
 type encodedFrame struct {
@@ -317,15 +316,16 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 			low := s.opt.LowData
 			slider := s.opt.Quality
 			s.mu.Unlock()
-			if fps <= 0 {
-				fps = 30
-			}
+			fps = encode.ClampFPS(fps)
 			if low && fps > 12 {
 				fps = 12
 			}
+			if setter, ok := s.cap.(interface{ SetFPS(int) }); ok {
+				setter.SetFPS(fps)
+			}
 			frame, err := s.cap.Capture(monitor)
 			if err == nil {
-				item := capturedFrame{frame: frame, monitor: monitor, quality: slider, lowData: low}
+				item := capturedFrame{frame: frame, monitor: monitor, quality: slider, lowData: low, fps: fps}
 				select {
 				case <-latestCap:
 				default:
@@ -372,6 +372,9 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 				}
 				if setter, ok := encoder.(interface{ SetLowData(bool) }); ok {
 					setter.SetLowData(item.lowData)
+				}
+				if setter, ok := encoder.(interface{ SetFPS(int) }); ok {
+					setter.SetFPS(item.fps)
 				}
 				encoded, err := encoder.Encode(width, height, bgra, quality)
 				if err != nil || encoded.Buffering || len(encoded.Bytes) == 0 {

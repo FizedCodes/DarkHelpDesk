@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { PCM_WORKLET_SOURCE, PcmRingQueue, pcmFillMs, pcmShouldPlay } from "../client/src/webrtcAudio.js";
+import { PCM_UNDERRUN_FADE, PCM_WORKLET_SOURCE, PcmRingQueue, fadeUnderrunHold, pcmFillMs, pcmShouldPlay } from "../client/src/webrtcAudio.js";
 
 function stereoChunk(frames: number, start = 0): Float32Array {
   const chunk = new Float32Array(frames * 2);
@@ -54,5 +54,32 @@ describe("PCM worklet ring accounting", () => {
     expect(PCM_WORKLET_SOURCE).toContain("this.fillMs() < 50");
     expect(PCM_WORKLET_SOURCE).not.toContain("fill <= 8");
     expect(PCM_WORKLET_SOURCE).toContain("this.primed = true");
+  });
+
+  it("fades underrun samples toward zero instead of jumping discontinuously", () => {
+    expect(PCM_UNDERRUN_FADE).toBe(0.96);
+    expect(PCM_WORKLET_SOURCE).toContain("this.holdL *= 0.96");
+    expect(PCM_WORKLET_SOURCE).toContain("this.holdR *= 0.96");
+    expect(PCM_WORKLET_SOURCE).not.toContain("this.holdL = 0;\n          this.holdR = 0;");
+
+    let holdL = 0.8;
+    let holdR = -0.5;
+    const left: number[] = [];
+    const right: number[] = [];
+    for (let i = 0; i < 96; i += 1) {
+      ({ holdL, holdR } = fadeUnderrunHold(holdL, holdR));
+      left.push(holdL);
+      right.push(holdR);
+    }
+    expect(left[0]).toBeCloseTo(0.8 * 0.96, 8);
+    expect(Math.abs(left[0]!)).toBeLessThan(0.8);
+    expect(left[0]).not.toBe(0);
+    for (let i = 1; i < left.length; i += 1) {
+      expect(Math.abs(left[i]!)).toBeLessThan(Math.abs(left[i - 1]!));
+      expect(Math.abs(right[i]!)).toBeLessThan(Math.abs(right[i - 1]!));
+      expect(Math.abs(left[i]! - left[i - 1]!)).toBeLessThan(0.04);
+    }
+    expect(Math.abs(left[left.length - 1]!)).toBeLessThan(0.02);
+    expect(Math.abs(right[right.length - 1]!)).toBeLessThan(0.02);
   });
 });

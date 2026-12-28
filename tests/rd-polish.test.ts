@@ -91,6 +91,12 @@ describe("Remote Desktop polish helpers", () => {
     expect(mini).toContain("ZoomViewport");
     expect(page).toContain("side-split-handle");
     expect(page).toContain("ZoomViewport");
+    expect(page).toContain("30 FPS");
+    expect(page).toContain("60 FPS");
+    expect(page).toContain("quality, fps, lowData: relayEnabled");
+    expect(page).not.toContain("setMonitor(item.id);\n                    setLayout(\"native\")");
+    expect(page).toContain('className="relative min-w-0 flex-1 overflow-hidden rounded border border-[#2f5a28] bg-black"');
+    expect(session).toContain("fps: options.fps === 60 ? 60 : 30");
     expect(mini).not.toContain("friend PC");
     expect(fleet).toContain("Clear WebRTC Cache");
     expect(fleet).toContain("Clear VNC Cache");
