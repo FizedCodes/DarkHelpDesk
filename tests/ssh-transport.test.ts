@@ -82,7 +82,7 @@ describe("remote PowerShell transport vs cmd.exe's 8,191-character limit", () =>
 
   it.each(Object.entries(REMOTE_SCRIPTS))("%s: command line stays short and the script travels intact over stdin", (_name, script) => {
     const remote = powershellCommand(script);
-    expect(remote.command.length).toBeLessThan(600);
+    expect(remote.command.length).toBeLessThan(1500);
     expect(remote.command.length).toBeLessThanOrEqual(MAX_REMOTE_COMMAND_LENGTH);
     expect(remote.command).not.toContain(encodePowerShell(script));
     expect(decodePowerShellStdin(remote.stdin ?? "")).toContain(script);
@@ -104,13 +104,14 @@ describe("remote PowerShell transport vs cmd.exe's 8,191-character limit", () =>
     expect(command).toMatch(/^powershell\.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -OutputFormat Text -EncodedCommand [A-Za-z0-9+/=]+$/);
     expect(command).not.toMatch(/["'%^&|<>$`]/);
     expect(command).not.toMatch(/-File|\.ps1|-WindowStyle/i);
+    expect(POWERSHELL_STDIN_LOADER.indexOf("ReadToEnd")).toBeGreaterThan(POWERSHELL_STDIN_LOADER.indexOf("System.Threading.Timer"));
   });
 
   it("execCommand pipes the script on stdin then EOF, and refuses an over-long command line before sending it", async () => {
     const conn = createFakeConn((script) => ({ stdout: script.includes("hello") ? "ok" : "?" }));
     const result = await execCommand(conn, powershellCommand(`Write-Output 'hello'\n${"# pad\n".repeat(5000)}`));
     expect(result).toMatchObject({ stdout: "ok", code: 0 });
-    expect(conn.commands[0].length).toBeLessThan(600);
+    expect(conn.commands[0].length).toBeLessThan(1500);
 
     await expect(execCommand(conn, `echo ${"x".repeat(MAX_REMOTE_COMMAND_LENGTH)}`)).rejects.toThrow(/cmd\.exe allows 8191/);
     expect(conn.commands).toHaveLength(1);

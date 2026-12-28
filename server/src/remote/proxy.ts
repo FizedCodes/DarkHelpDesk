@@ -159,6 +159,9 @@ export async function proxyRootHttp(
           upstreamRes.on("error", reject);
         },
       );
+      upstream.setTimeout(30_000, () => {
+        upstream.destroy(new Error("Tunnel upstream timed out"));
+      });
       upstream.on("error", (err) => {
         if (!res.headersSent) {
           res.statusCode = 502;
@@ -235,6 +238,7 @@ export async function proxyRootUpgrade(
     socket.on("error", close);
     upstream.on("error", close);
     socket.on("close", close);
+    upstream.on("close", close);
   } catch (err) {
     close();
     throw err;

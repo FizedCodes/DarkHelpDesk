@@ -34,6 +34,8 @@ type dxgiCapturer struct {
 	context  uintptr
 	outputs  []dxgiOutput
 	canvas   []byte
+	snaps    [2][]byte
+	snapI    int
 	locked   bool
 	fps      int
 }
@@ -190,9 +192,7 @@ func (c *dxgiCapturer) captureDXGI(monitorID string) (Frame, error) {
 		}
 		if selected != nil && out.x == selected.X && out.y == selected.Y && out.width == selected.Width && out.height == selected.Height {
 			matched = true
-			snap := make([]byte, len(out.cache))
-			copy(snap, out.cache)
-			return Frame{Width: out.width, Height: out.height, BGRA: snap, X: out.x, Y: out.y}, nil
+			return Frame{Width: out.width, Height: out.height, BGRA: c.takeSnap(out.cache), X: out.x, Y: out.y}, nil
 		}
 	}
 	if !wantAll && !matched {
@@ -209,9 +209,18 @@ func (c *dxgiCapturer) captureDXGI(monitorID string) (Frame, error) {
 	}
 	c.canvas = c.canvas[:need]
 	CompositeBGRA(c.canvas, width, height, minX, minY, frames)
-	snap := make([]byte, need)
-	copy(snap, c.canvas)
-	return Frame{Width: width, Height: height, BGRA: snap, X: minX, Y: minY}, nil
+	return Frame{Width: width, Height: height, BGRA: c.takeSnap(c.canvas), X: minX, Y: minY}, nil
+}
+
+func (c *dxgiCapturer) takeSnap(src []byte) []byte {
+	i := c.snapI
+	c.snapI ^= 1
+	if cap(c.snaps[i]) < len(src) {
+		c.snaps[i] = make([]byte, len(src))
+	}
+	dst := c.snaps[i][:len(src)]
+	copy(dst, src)
+	return dst
 }
 
 func (c *dxgiCapturer) refreshOutput(out *dxgiOutput, timeout uintptr) error {

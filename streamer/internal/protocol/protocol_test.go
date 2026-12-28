@@ -88,6 +88,25 @@ func TestWritePacketUsesSingleWrite(t *testing.T) {
 	}
 }
 
+func TestLowDataFalseRoundTrip(t *testing.T) {
+	off := false
+	var buf bytes.Buffer
+	if err := WriteJSON(&buf, Message{Type: "config", LowData: &off}); err != nil {
+		t.Fatal(err)
+	}
+	_, payload, err := ReadPacket(&buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg, err := DecodeJSON(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msg.LowData == nil || *msg.LowData {
+		t.Fatalf("expected lowData=false pointer, got %#v", msg.LowData)
+	}
+}
+
 func TestClipboardMessageRoundTrip(t *testing.T) {
 	var buf bytes.Buffer
 	if err := WriteJSON(&buf, Message{Type: "clipboard", Text: "paste-from-mac"}); err != nil {

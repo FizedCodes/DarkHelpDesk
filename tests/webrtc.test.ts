@@ -36,9 +36,12 @@ describe("WebRTC protocol and mixer defaults", () => {
     expect(cleanup).toContain("WEBRTC_CLEANUP_OK");
     expect(cleanup).not.toContain("Remove-Item -Recurse -Force $remoteDir");
     const orphans = webrtcOrphanCleanupScript();
-    expect(orphans).toContain("State -eq 'Running'");
-    expect(orphans).toContain("$live.Count -eq 0");
-    expect(orphans).not.toContain("Get-ScheduledTask -TaskName 'DHDWebRTC*' -ErrorAction SilentlyContinue | ForEach-Object {\n  Stop-ScheduledTask");
+    expect(orphans).toContain("Get-ScheduledTask -TaskName 'DHDWebRTC*'");
+    expect(orphans).toContain("Stop-ScheduledTask");
+    expect(orphans).toContain("Unregister-ScheduledTask");
+    expect(orphans).toContain("dhd-webrtc.exe");
+    expect(orphans).toContain("DarkHelpDesk-WebRTC-*");
+    expect(orphans).not.toContain("State -eq 'Running'");
   });
 });
 

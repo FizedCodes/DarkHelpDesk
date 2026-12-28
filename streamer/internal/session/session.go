@@ -4,6 +4,7 @@ import (
 	"net"
 	"os"
 	"runtime"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -136,6 +137,7 @@ func (s *Server) handle(conn net.Conn) {
 		_ = conn.Close()
 		if lastViewer {
 			s.armIdleWatch()
+			debug.FreeOSMemory()
 		}
 	}()
 	_ = protocol.WriteJSON(conn, protocol.Message{
@@ -178,7 +180,9 @@ func (s *Server) handle(conn net.Conn) {
 	}()
 	defer close(done)
 
+	const viewerReadIdle = 40 * time.Second
 	for {
+		_ = conn.SetReadDeadline(time.Now().Add(viewerReadIdle))
 		kind, payload, err := protocol.ReadPacket(conn)
 		if err != nil {
 			return
@@ -209,8 +213,8 @@ func (s *Server) handleMessage(writer *packetWriter, msg protocol.Message) {
 		if msg.Quality > 0 {
 			s.opt.Quality = msg.Quality
 		}
-		if msg.LowData {
-			s.opt.LowData = true
+		if msg.LowData != nil {
+			s.opt.LowData = *msg.LowData
 		}
 		s.mu.Unlock()
 		s.enc.RequestKeyframe()

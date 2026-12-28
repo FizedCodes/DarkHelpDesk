@@ -127,7 +127,18 @@ func d3d11CreateDevice(flags uint32) (uintptr, uintptr, error) {
 		}
 		return 0, 0, fmt.Errorf("D3D11CreateDevice 0x%x", hr)
 	}
+	enableD3D11Multithread(device)
 	return device, context, nil
+}
+
+func enableD3D11Multithread(device uintptr) {
+	iid := guid(0x9b7e4e00, 0x342c, 0x4106, 0xa1, 0x9f, 0x4f, 0x27, 0x04, 0xf6, 0x89, 0xf0)
+	mt, err := queryInterface(device, &iid)
+	if err != nil || mt == 0 {
+		return
+	}
+	defer release(mt)
+	comCall(mt, 5, 1) // ID3D10Multithread::SetMultithreadProtected(TRUE)
 }
 
 func transformD3D11Aware(transform uintptr) bool {

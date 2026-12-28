@@ -44,6 +44,8 @@ type mfEncoder struct {
 	async             bool
 	events            uintptr
 	needInputTimeouts int
+	needInputCount    int
+	haveOutputCount   int
 	hardware          bool
 	hwFailed          bool
 	nv12Buf           []byte
@@ -177,26 +179,6 @@ func (e *mfEncoder) openTransform() error {
 		}
 	}
 	e.hardware = hardware
-	if hardware {
-		if err := e.attachD3DManager(e.transform); err != nil {
-			diag.Errorf("hardware H.264 D3D11 manager attach failed: %v", err)
-			if e.events != 0 {
-				release(e.events)
-				e.events = 0
-			}
-			release(e.transform)
-			e.transform = 0
-			e.d3dAttached = false
-			transform, err = activateSoftwareH264()
-			if err != nil {
-				return err
-			}
-			e.transform = transform
-			e.async = transformIsAsync(transform)
-			e.hardware = false
-			e.hwName = ""
-		}
-	}
 	e.logEncoderPath()
 	return nil
 }
@@ -373,8 +355,10 @@ func (e *mfEncoder) configure(width, height, bitrate, qualityVsSpeed int) error 
 		diag.Errorf("%s", diag.HRESULT("NOTIFY_START_OF_STREAM", hr))
 	}
 	if e.async {
+		e.needInputCount = 0
+		e.haveOutputCount = 0
 		_ = e.eventGenerator()
-		if err := e.waitAsyncEvent(meTransformNeedInput, 500*time.Millisecond); err != nil {
+		if err := e.collectAsyncEvents(500*time.Millisecond, func() bool { return e.needInputCount > 0 }); err != nil {
 			diag.Errorf("async MFT did not emit METransformNeedInput after START_OF_STREAM: %v", err)
 		}
 	}
@@ -411,6 +395,9 @@ func (e *mfEncoder) switchToSoftware(width, height, bitrate, qualityVsSpeed int)
 	e.async = transformIsAsync(transform)
 	e.hardware = false
 	e.needInputTimeouts = 0
+	e.needInputCount = 0
+	e.haveOutputCount = 0
+	e.releaseD3D()
 	e.width, e.height, e.bitrate = 0, 0, 0
 	return e.configure(width, height, bitrate, qualityVsSpeed)
 }
@@ -444,7 +431,11 @@ func (e *mfEncoder) encodeNV12(nv12 []byte, key bool) ([]byte, error) {
 	var info mftOutputStreamInfo
 	comCall(e.transform, 7, 0, uintptr(unsafe.Pointer(&info)))
 	var collected []byte
-	for i := 0; i < 4; i++ {
+	maxDrain := 4
+	if e.async {
+		maxDrain = 2
+	}
+	for i := 0; i < maxDrain; i++ {
 		var outSample uintptr
 		provides := info.Flags&mftOutputStreamProvidesSamples != 0
 		if !provides {
@@ -461,6 +452,10 @@ func (e *mfEncoder) encodeNV12(nv12 []byte, key bool) ([]byte, error) {
 		buf := mftOutputDataBuffer{Sample: outSample}
 		var status uint32
 		hr := comCall(e.transform, 25, 0, 1, uintptr(unsafe.Pointer(&buf)), uintptr(unsafe.Pointer(&status)))
+		if buf.Events != 0 {
+			release(buf.Events)
+			buf.Events = 0
+		}
 		if buf.Sample != 0 {
 			payload := sampleBytes(buf.Sample)
 			collected = append(collected, payload...)
@@ -589,9 +584,46 @@ func (e *mfEncoder) eventGenerator() uintptr {
 	return gen
 }
 
-func (e *mfEncoder) waitAsyncEvent(want uint32, timeout time.Duration) error {
+func (e *mfEncoder) noteAsyncEvent(kind uint32) {
+	switch kind {
+	case meTransformNeedInput:
+		e.needInputCount++
+	case meTransformHaveOutput:
+		e.haveOutputCount++
+	}
+}
+
+func (e *mfEncoder) takeAsyncEvent(want uint32) bool {
+	if want == meTransformNeedInput && e.needInputCount > 0 {
+		e.needInputCount--
+		return true
+	}
+	if want == meTransformHaveOutput && e.haveOutputCount > 0 {
+		e.haveOutputCount--
+		return true
+	}
+	return false
+}
+
+func (e *mfEncoder) pumpAsyncEvent() bool {
 	gen := e.eventGenerator()
 	if gen == 0 {
+		return false
+	}
+	var event uintptr
+	hr := comCall(gen, 3, mfEventFlagNoWait, uintptr(unsafe.Pointer(&event)))
+	if hr != 0 || event == 0 {
+		return false
+	}
+	var kind uint32
+	comCall(event, 3, uintptr(unsafe.Pointer(&kind)))
+	release(event)
+	e.noteAsyncEvent(kind)
+	return true
+}
+
+func (e *mfEncoder) collectAsyncEvents(timeout time.Duration, ready func() bool) error {
+	if e.eventGenerator() == 0 {
 		return fmt.Errorf("async MFT has no event generator")
 	}
 	if timeout <= 0 {
@@ -599,18 +631,43 @@ func (e *mfEncoder) waitAsyncEvent(want uint32, timeout time.Duration) error {
 	}
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		var event uintptr
-		hr := comCall(gen, 3, mfEventFlagNoWait, uintptr(unsafe.Pointer(&event)))
-		if hr == 0 && event != 0 {
-			var kind uint32
-			comCall(event, 3, uintptr(unsafe.Pointer(&kind)))
-			release(event)
-			if kind == want {
+		if e.pumpAsyncEvent() {
+			if ready() {
 				return nil
 			}
 			continue
 		}
+		if ready() {
+			return nil
+		}
 		time.Sleep(time.Millisecond)
+	}
+	if ready() {
+		return nil
+	}
+	return fmt.Errorf("timed out waiting for MFT events")
+}
+
+func (e *mfEncoder) waitAsyncEvent(want uint32, timeout time.Duration) error {
+	if e.takeAsyncEvent(want) {
+		return nil
+	}
+	if err := e.collectAsyncEvents(timeout, func() bool {
+		if want == meTransformNeedInput {
+			return e.needInputCount > 0
+		}
+		if want == meTransformHaveOutput {
+			return e.haveOutputCount > 0
+		}
+		return false
+	}); err != nil {
+		if want == meTransformHaveOutput {
+			return errNeedMoreInput
+		}
+		return fmt.Errorf("timed out waiting for MFT event %d", want)
+	}
+	if e.takeAsyncEvent(want) {
+		return nil
 	}
 	if want == meTransformHaveOutput {
 		return errNeedMoreInput

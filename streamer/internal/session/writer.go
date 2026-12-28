@@ -4,10 +4,13 @@ import (
 	"encoding/json"
 	"net"
 	"sync"
+	"time"
 
 	"darkhelpdesk/streamer/internal/diag"
 	"darkhelpdesk/streamer/internal/protocol"
 )
+
+const viewerWriteTimeout = 8 * time.Second
 
 type outboundPacket struct {
 	kind    byte
@@ -133,6 +136,7 @@ func (w *packetWriter) writeJSONNow(msg protocol.Message) {
 func (w *packetWriter) write(pkt outboundPacket) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	_ = w.conn.SetWriteDeadline(time.Now().Add(viewerWriteTimeout))
 	if err := protocol.WritePacket(w.conn, pkt.kind, pkt.payload); err != nil {
 		diag.Errorf("write error conn=%d kind=%d: %v", w.connID, pkt.kind, err)
 		_ = w.conn.Close()

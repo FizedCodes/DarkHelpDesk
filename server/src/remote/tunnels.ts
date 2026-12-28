@@ -162,7 +162,11 @@ export class TunnelManager {
       throw err;
     }
     server.on("error", (err) => console.warn(`[tunnel] listener error: ${err.message}`));
-    resolved.conn.on("close", () => void this.close(id));
+    let connClosed = false;
+    resolved.conn.on("close", () => {
+      connClosed = true;
+      void this.close(id);
+    });
 
     const now = new Date().toISOString();
     const displayHost = httpPreview ? "0.0.0.0" : this.bindHost === "0.0.0.0" ? "127.0.0.1" : this.bindHost;
@@ -188,6 +192,16 @@ export class TunnelManager {
       activeForwards: 0,
     };
     live.idleTimer.unref?.();
+    if (connClosed) {
+      clearTimeout(live.idleTimer);
+      resolved.conn.end();
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        const closer = server as net.Server & { closeAllConnections?: () => void };
+        closer.closeAllConnections?.();
+      });
+      throw new SshError("SSH connection closed before the tunnel was ready");
+    }
     this.tunnels.set(id, live);
     return publicTunnel(live);
   }

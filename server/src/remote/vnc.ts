@@ -4,7 +4,7 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import type { Client } from "ssh2";
 import type { FriendHost } from "../types.js";
-import { execCommand, isTransientSshError, powershellCommand, SshGateway } from "../ssh/client.js";
+import { execCommand, isTransientSshError, powershellCommand, powershellWatchdogMs, SshGateway } from "../ssh/client.js";
 import {
   interactiveMonitorScript,
   MONITOR_QUERY_SCRIPT,
@@ -98,8 +98,24 @@ export async function listVncToolFiles(dir: string): Promise<string[]> {
   }
 }
 
-export async function queryRemoteMonitors(conn: Client): Promise<MonitorBounds[]> {
+export function monitorOrphanSweepScript(): string {
+  return `
+$ErrorActionPreference = 'Continue'
+Get-ScheduledTask -TaskName 'DarkHelpDesk-Mon-*' -ErrorAction SilentlyContinue | ForEach-Object {
+  Stop-ScheduledTask -TaskName $_.TaskName -ErrorAction SilentlyContinue
+  Unregister-ScheduledTask -TaskName $_.TaskName -Confirm:$false -ErrorAction SilentlyContinue
+}
+`.trim();
+}
+
+export async function queryRemoteMonitors(
+  conn: Client,
+  retry?: { host: FriendHost; ssh: SshGateway },
+): Promise<MonitorBounds[]> {
   const taskName = `DarkHelpDesk-Mon-${crypto.randomUUID().slice(0, 8)}`;
+  const cleanup = powershellCommand(`${monitorCleanupScript(taskName)}\n${monitorOrphanSweepScript()}`);
+  await execCommand(conn, powershellCommand(monitorOrphanSweepScript()), { timeoutMs: MONITOR_TIMEOUT_MS }).catch(() => undefined);
+  let cleaned = false;
   try {
     const interactive = await execCommand(conn, powershellCommand(interactiveMonitorScript(taskName)), { timeoutMs: MONITOR_TIMEOUT_MS });
     if (!interactive.code) {
@@ -109,7 +125,17 @@ export async function queryRemoteMonitors(conn: Client): Promise<MonitorBounds[]
   } catch {
     // Fall back to the SSH session query.
   } finally {
-    await execCommand(conn, powershellCommand(monitorCleanupScript(taskName)), { timeoutMs: MONITOR_TIMEOUT_MS }).catch(() => undefined);
+    try {
+      await execCommand(conn, cleanup, { timeoutMs: MONITOR_TIMEOUT_MS });
+      cleaned = true;
+    } catch {
+      cleaned = false;
+    }
+    if (!cleaned && retry) {
+      await retry.ssh
+        .withSsh(retry.host, (fresh) => execCommand(fresh, cleanup, { timeoutMs: MONITOR_TIMEOUT_MS }))
+        .catch(() => undefined);
+    }
   }
   const fallback = await execCommand(conn, powershellCommand(MONITOR_QUERY_SCRIPT), { timeoutMs: MONITOR_TIMEOUT_MS });
   return parseMonitorBounds(fallback.stdout);
@@ -188,9 +214,13 @@ export class VncSessionManager {
         }
         onStage?.("service");
         const remoteExe = `${remoteDir}\\${path.basename(tools.binary)}`;
-        const start = await execCommand(resolved.conn, powershellCommand(startVncScript(tools.kind, remoteExe, serviceName, password)), {
-          timeoutMs: START_TIMEOUT_MS,
-        });
+        const start = await execCommand(
+          resolved.conn,
+          powershellCommand(startVncScript(tools.kind, remoteExe, serviceName, password), {
+            watchdogMs: powershellWatchdogMs(START_TIMEOUT_MS),
+          }),
+          { timeoutMs: START_TIMEOUT_MS },
+        );
         if ((start.code && start.code !== 0) || !start.stdout.includes("VNC_READY")) {
           throw new Error(start.stderr.trim() || start.stdout.trim() || "Failed to start temporary VNC service");
         }
@@ -201,7 +231,7 @@ export class VncSessionManager {
           host,
           password,
           serviceName,
-          monitors: await queryRemoteMonitors(resolved.conn).catch(() => []),
+          monitors: await queryRemoteMonitors(resolved.conn, { host, ssh: this.ssh }).catch(() => []),
           conn: resolved.conn,
           startedAt: new Date().toISOString(),
           attached: false,

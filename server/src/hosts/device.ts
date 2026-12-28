@@ -12,6 +12,9 @@ export interface DeviceIdentity {
   kind: DeviceKind;
   chassisTypes: number[];
   battery: BatteryStatus;
+  locked: boolean | null;
+  lidClosed: boolean | null;
+  displayOff: boolean | null;
   sampledAt: string;
 }
 
@@ -55,6 +58,24 @@ if ($battery) {
     }
   } catch {}
 }
+$locked = $null
+try { $locked = [bool](@(Get-Process -Name LogonUI,LockApp -ErrorAction SilentlyContinue).Count) } catch { $locked = $null }
+$lidClosed = $null
+$displayOff = $null
+try {
+  $mons = @(Get-CimInstance -ClassName Win32_DesktopMonitor -ErrorAction SilentlyContinue)
+  if ($mons.Count -gt 0) {
+    $off = @($mons | Where-Object { [int]$_.Availability -in 8,13,14,15 })
+    if ($off.Count -eq $mons.Count) { $displayOff = $true }
+    elseif (@($mons | Where-Object { -not $_.Availability -or [int]$_.Availability -eq 3 }).Count -gt 0) { $displayOff = $false }
+  }
+} catch {}
+if ($kind -eq 'Laptop') {
+  try {
+    $lid = @(Get-CimInstance -Namespace root\\wmi -ClassName LidSwitchState -ErrorAction SilentlyContinue)
+    if ($lid.Count -gt 0 -and $null -ne $lid[0].LidClosed) { $lidClosed = [bool]$lid[0].LidClosed }
+  } catch {}
+}
 $payload = [pscustomobject]@{
   kind = $kind
   chassisTypes = $chassis
@@ -65,6 +86,9 @@ $payload = [pscustomobject]@{
     pluggedIn = $plugged
     status = $status
   }
+  locked = $locked
+  lidClosed = $lidClosed
+  displayOff = $displayOff
   sampledAt = (Get-Date).ToString('o')
 }
 Write-Output ('${DEVICE_JSON_MARKER}' + ($payload | ConvertTo-Json -Compress -Depth 4))
@@ -90,6 +114,9 @@ export function parseDeviceOutput(stdout: string): DeviceIdentity {
       pluggedIn: boolOrNull(parsed.battery?.pluggedIn),
       status: typeof parsed.battery?.status === "string" ? parsed.battery.status : null,
     },
+    locked: boolOrNull(parsed.locked),
+    lidClosed: boolOrNull(parsed.lidClosed),
+    displayOff: boolOrNull(parsed.displayOff),
     sampledAt: typeof parsed.sampledAt === "string" ? parsed.sampledAt : new Date().toISOString(),
   };
 }

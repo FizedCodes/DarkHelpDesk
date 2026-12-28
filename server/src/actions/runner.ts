@@ -1,7 +1,7 @@
 import { JobStore } from "../jobs.js";
 import { formatBanner, formatLiveLine } from "../logs/format.js";
 import { LiveLog } from "../logs/live.js";
-import { execCommand, powershellCommand, type SshGateway } from "../ssh/client.js";
+import { execCommand, powershellCommand, powershellWatchdogMs, type SshGateway } from "../ssh/client.js";
 import type { FriendHost, JobRecord } from "../types.js";
 import { oneShotTaskCleanupPs, oneShotTaskSettingsPs } from "../remote/hidden-task.js";
 
@@ -130,7 +130,7 @@ async function runVisibleAction(
         throw new Error(started.stderr.trim() || started.stdout.trim() || "Failed to start visible action");
       }
       await emit("Visible window launched on the remote desktop");
-      const cleanup = await execCommand(conn, powershellCommand(visibleCleanup(taskName)), { timeoutMs: CLEANUP_TIMEOUT_MS });
+      const cleanup = await execCommand(conn, powershellCommand(visibleCleanup(taskName), { watchdogMs: powershellWatchdogMs(CLEANUP_TIMEOUT_MS) }), { timeoutMs: CLEANUP_TIMEOUT_MS });
       if (cleanup.stdout.trim()) {
         await emit(cleanup.stdout.trim());
       }
@@ -142,7 +142,7 @@ async function runVisibleAction(
     const message = err instanceof Error ? err.message : String(err);
     try {
       await ssh.withSsh(host, async (conn) => {
-        await execCommand(conn, powershellCommand(visibleCleanup(taskName)), { timeoutMs: CLEANUP_TIMEOUT_MS });
+        await execCommand(conn, powershellCommand(visibleCleanup(taskName), { watchdogMs: powershellWatchdogMs(CLEANUP_TIMEOUT_MS) }), { timeoutMs: CLEANUP_TIMEOUT_MS });
       });
     } catch {
       // Best-effort cleanup if the first session already failed.

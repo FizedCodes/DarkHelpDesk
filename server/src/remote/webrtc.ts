@@ -4,7 +4,7 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import type { Client } from "ssh2";
 import type { FriendHost } from "../types.js";
-import { execCommand, isTransientSshError, powershellCommand, SshGateway } from "../ssh/client.js";
+import { execCommand, isTransientSshError, powershellCommand, powershellWatchdogMs, SshGateway } from "../ssh/client.js";
 import { queryRemoteMonitors } from "./vnc.js";
 import { withSftp, sftpWriteFile } from "./sftp.js";
 import { WEBRTC_PORT } from "./webrtc-protocol.js";
@@ -18,6 +18,7 @@ const START_TIMEOUT_MS = 90_000;
 const CLEANUP_TIMEOUT_MS = 60_000;
 const SETUP_TIMEOUT_MS = 45_000;
 const DEFAULT_ATTACH_TIMEOUT_MS = 90_000;
+const DEFAULT_IDLE_TIMEOUT_MS = 180_000;
 
 export interface WebrtcToolsStatus {
   ready: boolean;
@@ -39,6 +40,8 @@ interface LiveWebrtcSession extends WebrtcSession {
   host: FriendHost;
   attached: boolean;
   attachTimer?: NodeJS.Timeout;
+  idleTimer?: NodeJS.Timeout;
+  viewers: number;
 }
 
 export async function inspectWebrtcTools(dir: string): Promise<WebrtcToolsStatus> {
@@ -68,15 +71,17 @@ function webrtcLog(message: string): void {
 export class WebrtcSessionManager {
   private readonly sessions = new Map<string, LiveWebrtcSession>();
   private readonly attachTimeoutMs: number;
+  private readonly idleTimeoutMs: number;
   private readonly recoveries = new Map<string, Promise<WebrtcSession | undefined>>();
   private readonly watchers = new Map<string, { conn: Client; onClose: () => void; onError: (err: Error) => void }>();
 
   constructor(
     private readonly ssh: SshGateway,
     private readonly toolsDir: string,
-    options: { attachTimeoutMs?: number } = {},
+    options: { attachTimeoutMs?: number; idleTimeoutMs?: number } = {},
   ) {
     this.attachTimeoutMs = options.attachTimeoutMs ?? DEFAULT_ATTACH_TIMEOUT_MS;
+    this.idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
   }
 
   get(id: string): WebrtcSession | undefined {
@@ -91,8 +96,26 @@ export class WebrtcSessionManager {
     const session = this.sessions.get(id);
     if (!session) return;
     session.attached = true;
+    session.viewers += 1;
     if (session.attachTimer) clearTimeout(session.attachTimer);
     session.attachTimer = undefined;
+    if (session.idleTimer) clearTimeout(session.idleTimer);
+    session.idleTimer = undefined;
+  }
+
+  markDetached(id: string): void {
+    const session = this.sessions.get(id);
+    if (!session) return;
+    session.viewers = Math.max(0, session.viewers - 1);
+    if (session.viewers > 0 || this.idleTimeoutMs <= 0) return;
+    if (session.idleTimer) clearTimeout(session.idleTimer);
+    session.idleTimer = setTimeout(() => {
+      if (!this.sessions.has(id)) return;
+      const live = this.sessions.get(id);
+      if (!live || live.viewers > 0) return;
+      void this.stop(id);
+    }, this.idleTimeoutMs);
+    session.idleTimer.unref?.();
   }
 
   async start(host: FriendHost, onStage?: WebrtcStageReporter, lowData = false): Promise<WebrtcSession> {
@@ -126,7 +149,9 @@ export class WebrtcSessionManager {
         onStage?.("service");
         const start = await execCommand(
           resolved.conn,
-          powershellCommand(startWebrtcScript(`${remoteDir}\\dhd-webrtc.exe`, taskName, lowData)),
+          powershellCommand(startWebrtcScript(`${remoteDir}\\dhd-webrtc.exe`, taskName, lowData), {
+            watchdogMs: powershellWatchdogMs(START_TIMEOUT_MS),
+          }),
           { timeoutMs: START_TIMEOUT_MS },
         );
         if ((start.code && start.code !== 0) || !start.stdout.includes("WEBRTC_READY")) {
@@ -138,10 +163,11 @@ export class WebrtcSessionManager {
           hostId: host.id,
           host,
           taskName,
-          monitors: await queryRemoteMonitors(resolved.conn).catch(() => []),
+          monitors: await queryRemoteMonitors(resolved.conn, { host, ssh: this.ssh }).catch(() => []),
           conn: resolved.conn,
           startedAt: new Date().toISOString(),
           attached: false,
+          viewers: 0,
         };
         this.sessions.set(session.id, session);
         this.watchConnection(session);
@@ -228,6 +254,7 @@ export class WebrtcSessionManager {
     this.unwatchConnection(sessionId);
     this.recoveries.delete(sessionId);
     if (session.attachTimer) clearTimeout(session.attachTimer);
+    if (session.idleTimer) clearTimeout(session.idleTimer);
     await this.cleanup(session.host, session.conn, session.taskName);
     session.conn.end();
   }
@@ -327,20 +354,24 @@ export function webrtcOrphanCleanupScript(): string {
 $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 $remoteDir = ${REMOTE_DIR_PS}
-$live = @()
 Get-ScheduledTask -TaskName '${TASK_PREFIX}*' -ErrorAction SilentlyContinue | ForEach-Object {
-  if ($_.State -eq 'Running') {
-    $live += $_.TaskName
-    return
-  }
   Stop-ScheduledTask -TaskName $_.TaskName -ErrorAction SilentlyContinue
   Unregister-ScheduledTask -TaskName $_.TaskName -Confirm:$false -ErrorAction SilentlyContinue
 }
-if ($live.Count -eq 0) {
-  Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
-    Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($remoteDir, [StringComparison]::OrdinalIgnoreCase) } |
-    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-}
+Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+  Where-Object {
+    ($_.ExecutablePath -and $_.ExecutablePath.StartsWith($remoteDir, [StringComparison]::OrdinalIgnoreCase)) -or
+    ($_.Name -and $_.Name.Equals('dhd-webrtc.exe', [StringComparison]::OrdinalIgnoreCase))
+  } |
+  ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+Get-Process -Name 'dhd-webrtc' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Get-NetFirewallRule -ErrorAction SilentlyContinue |
+  Where-Object { $_.DisplayName -like '${FIREWALL_PREFIX}-*' } |
+  ForEach-Object {
+    $ruleName = $_.DisplayName
+    Remove-NetFirewallRule -Name $_.Name -ErrorAction SilentlyContinue
+    netsh.exe advfirewall firewall delete rule name="$ruleName" 2>$null | Out-Null
+  }
 Write-Output 'WEBRTC_CLEANUP_OK'
 `.trim();
 }

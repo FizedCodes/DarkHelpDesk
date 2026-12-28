@@ -13,7 +13,7 @@ import { useToolsDock } from "../components/ToolsDockContext";
 import { withHostParam } from "../hostQuery";
 import { screenshotCacheUrl } from "../monitorLayout";
 import { clearRemoteVncCache, clearRemoteWebrtcCache } from "../remoteCache";
-import { hostToInput, type CachedCapture, type FriendHost, type HostInput, type JobRecord, type MonitorLayout, type ZeroTierMember } from "../types";
+import { hostToInput, type CachedCapture, type DeviceIdentity, type FriendHost, type HostInput, type JobRecord, type MonitorLayout, type ZeroTierMember } from "../types";
 
 function formatSeen(value: string | null | undefined): string {
   if (!value) return "Never";
@@ -45,6 +45,7 @@ export function FleetPage() {
   const [compareCache, setCompareCache] = useState<{ latest: CachedCapture | null; previous: CachedCapture | null } | null>(null);
   const [shotMeta, setShotMeta] = useState<MonitorLayout[]>([]);
   const [naOpen, setNaOpen] = useState(false);
+  const [devices, setDevices] = useState<Record<string, DeviceIdentity>>({});
   const scanSource = useRef<EventSource | null>(null);
 
   useEffect(() => {
@@ -55,7 +56,30 @@ export function FleetPage() {
 
   const hiddenHosts = useMemo(() => hosts.filter((host) => host.hidden), [hosts]);
   const onlineCount = useMemo(() => visibleHosts.filter((host) => host.status?.online).length, [visibleHosts]);
+  const onlineHostIds = useMemo(
+    () => visibleHosts.filter((host) => host.status?.online).map((host) => host.id).join(","),
+    [visibleHosts],
+  );
   const active = selected ?? visibleHosts[0];
+
+  useEffect(() => {
+    let cancelled = false;
+    const load = () => {
+      for (const id of onlineHostIds.split(",").filter(Boolean)) {
+        void api<{ device: DeviceIdentity }>(`/api/hosts/${id}/device`)
+          .then((data) => {
+            if (!cancelled) setDevices((prev) => ({ ...prev, [id]: data.device }));
+          })
+          .catch(() => undefined);
+      }
+    };
+    load();
+    const timer = window.setInterval(load, 120_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [onlineHostIds]);
 
   const saveHost = async (input: HostInput) => {
     if (editing && editing !== "new" && editing.id) {
@@ -326,6 +350,10 @@ export function FleetPage() {
                       {host.status?.online ? `Online${host.status.latencyMs != null ? ` · ${Math.round(host.status.latencyMs)} ms` : ""}` : "Offline"}
                     </span>
                     {host.status?.activeRouteLabel ? <span className="badge">via {host.status.activeRouteLabel}</span> : null}
+                    {devices[host.id]?.locked === true ? <span className="badge">Locked</span> : null}
+                    {devices[host.id]?.locked === false ? <span className="badge">Unlocked</span> : null}
+                    {devices[host.id]?.lidClosed === true ? <span className="badge">Lid Closed</span> : null}
+                    {devices[host.id]?.displayOff === true && devices[host.id]?.lidClosed !== true ? <span className="badge">Display Off</span> : null}
                   </div>
                 </div>
                 <div className="mt-3 grid gap-1 text-sm text-[var(--muted)]">

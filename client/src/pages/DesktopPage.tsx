@@ -25,7 +25,7 @@ import {
   type HotkeyBinding,
 } from "../hotkey";
 import { screenshotCacheUrl, sortMonitorsByPhysical } from "../monitorLayout";
-import type { CachedCapture, JobRecord, MonitorLayout } from "../types";
+import type { CachedCapture, DeviceIdentity, JobRecord, MonitorLayout } from "../types";
 import { ZoomViewport } from "../components/ZoomViewport";
 import { clampSplitRatio, SPLIT_DEFAULT } from "../desktopView";
 
@@ -114,6 +114,9 @@ export function DesktopPage({ popout = false, persist = false }: { popout?: bool
   const [shotStarted, setShotStarted] = useState<string | null>(null);
   const [shotOpen, setShotOpen] = useState(false);
   const [lightbox, setLightbox] = useState<string | null>(null);
+  const [device, setDevice] = useState<DeviceIdentity | null>(null);
+  const shotPollRef = useRef<number | null>(null);
+  const shotAliveRef = useRef(true);
   const [hotkey, setHotkey] = useState<HotkeyBinding>(() => loadViewOnlyHotkey());
   const [recordingHotkey, setRecordingHotkey] = useState(false);
   const [detecting, setDetecting] = useState(false);
@@ -140,6 +143,31 @@ export function DesktopPage({ popout = false, persist = false }: { popout?: bool
     void api<ToolsStatus>("/api/vnc/tools").then(setTools);
     void api<ToolsStatus>("/api/webrtc/tools").then(setWebrtcTools);
   }, []);
+
+  useEffect(() => {
+    shotAliveRef.current = true;
+    return () => {
+      shotAliveRef.current = false;
+      if (shotPollRef.current != null) window.clearTimeout(shotPollRef.current);
+      shotPollRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!selected?.status?.online) {
+      setDevice(null);
+      return;
+    }
+    let cancelled = false;
+    void api<{ device: DeviceIdentity }>(`/api/hosts/${selected.id}/device`)
+      .then((data) => {
+        if (!cancelled) setDevice(data.device);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [selected?.id, selected?.status?.online]);
 
   useEffect(() => {
     if (!qualityTouched.current) setQuality(relayEnabled ? 4 : 6);
@@ -514,23 +542,31 @@ export function DesktopPage({ popout = false, persist = false }: { popout?: bool
         body: JSON.stringify({ relay: relayEnabled, jpeg: relayEnabled }),
       });
       const poll = async () => {
-        const current = await api<{ job: JobRecord }>(`/api/jobs/${data.job.id}`);
-        const last = current.job.lines.at(-1);
-        if (last) setShotStatus(last.replace(/^\[[^\]]+\]\s*/, ""));
-        if (current.job.state === "running") {
-          setTimeout(() => void poll(), 800);
-          return;
-        }
-        setShotRunning(false);
-        if (current.job.state === "failed") {
-          setShotStatus(current.job.error || "Screenshot failed");
-          return;
-        }
-        setShots(current.job.screenshots);
-        setShotStatus(`Captured ${current.job.screenshots.length} monitor(s)`);
-        if (selected) {
-          const cache = await api<{ latest: CachedCapture | null }>(`/api/hosts/${selected.id}/screenshots/cache`);
-          setPreviewCache(cache.latest);
+        if (!shotAliveRef.current) return;
+        try {
+          const current = await api<{ job: JobRecord }>(`/api/jobs/${data.job.id}`);
+          if (!shotAliveRef.current) return;
+          const last = current.job.lines.at(-1);
+          if (last) setShotStatus(last.replace(/^\[[^\]]+\]\s*/, ""));
+          if (current.job.state === "running") {
+            shotPollRef.current = window.setTimeout(() => void poll(), 800);
+            return;
+          }
+          setShotRunning(false);
+          if (current.job.state === "failed") {
+            setShotStatus(current.job.error || "Screenshot failed");
+            return;
+          }
+          setShots(current.job.screenshots);
+          setShotStatus(`Captured ${current.job.screenshots.length} monitor(s)`);
+          if (selected) {
+            const cache = await api<{ latest: CachedCapture | null }>(`/api/hosts/${selected.id}/screenshots/cache`);
+            if (shotAliveRef.current) setPreviewCache(cache.latest);
+          }
+        } catch (err) {
+          if (!shotAliveRef.current) return;
+          setShotRunning(false);
+          setShotStatus(err instanceof Error ? err.message : String(err));
         }
       };
       void poll();
@@ -910,6 +946,14 @@ export function DesktopPage({ popout = false, persist = false }: { popout?: bool
                     : "Idle"}
         </span>
         {(live || status === "Stalled") && liveStats ? <span className="status-pill status-pill-live">{formatLiveStats(liveStats.fps, liveStats.mbps, liveStats.codec ?? "JPEG")}</span> : null}
+        {device?.locked || device?.lidClosed || device?.displayOff ? (
+          <span className="text-xs text-[var(--muted)]">
+            {device.locked ? "This PC is locked. " : ""}
+            {device.lidClosed ? "The laptop lid is closed. " : ""}
+            {device.displayOff && !device.lidClosed ? "The display is off. " : ""}
+            Capture may stay black until the session is unlocked and the display is on.
+          </span>
+        ) : null}
         {audioSuspended ? (
           <button
             className="btn text-xs"

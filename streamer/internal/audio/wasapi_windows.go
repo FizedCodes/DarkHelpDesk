@@ -868,7 +868,18 @@ func deviceFriendlyName(device *wca.IMMDevice) string {
 	if err := store.GetValue(&key, &value); err != nil {
 		return ""
 	}
+	defer propVariantClear(&value)
 	return propVariantString(value)
+}
+
+func propVariantClear(value *wca.PROPVARIANT) {
+	if value == nil {
+		return
+	}
+	proc := windows.NewLazySystemDLL("ole32.dll").NewProc("PropVariantClear")
+	if proc.Find() == nil {
+		_, _, _ = proc.Call(uintptr(unsafe.Pointer(value)))
+	}
 }
 
 func propVariantString(value wca.PROPVARIANT) string {

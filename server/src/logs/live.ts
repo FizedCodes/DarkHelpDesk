@@ -32,7 +32,7 @@ export class LiveLog {
 
   async append(line: string): Promise<void> {
     const text = line.endsWith("\n") ? line : `${line}\n`;
-    this.chain = this.chain.then(async () => {
+    this.chain = this.chain.catch(() => undefined).then(async () => {
       await this.ensure();
       await this.rotateIfNeeded();
       await fs.appendFile(this.filePath(), text, "utf8");

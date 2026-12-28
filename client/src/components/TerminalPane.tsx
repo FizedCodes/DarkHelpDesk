@@ -45,11 +45,13 @@ export function TerminalPane({ host, fill = false }: { host: FriendHost; fill?: 
     setConnecting(true);
     setProgress({ stage: 1, total: 4, label: "Opening SOCKS5 tunnel", percent: 8 });
     socket.onopen = () => {
+      if (socketRef.current !== socket) return;
       setConnected(true);
       fitRef.current?.fit();
       socket.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
     };
     socket.onmessage = (event) => {
+      if (socketRef.current !== socket) return;
       const msg = JSON.parse(String(event.data)) as {
         type: string;
         data?: string;
@@ -74,6 +76,7 @@ export function TerminalPane({ host, fill = false }: { host: FriendHost; fill?: 
       }
     };
     socket.onclose = () => {
+      if (socketRef.current !== socket) return;
       setConnected(false);
       setConnecting(false);
       setProgress(null);
@@ -120,7 +123,7 @@ export function TerminalPane({ host, fill = false }: { host: FriendHost; fill?: 
   }, [host.id]);
 
   return (
-    <div className={`flex flex-col ${fill ? "min-h-full gap-2" : "h-[calc(100vh-8rem)] gap-3"}`}>
+    <div className={`flex flex-col ${fill ? "h-full min-h-0 gap-2" : "h-[calc(100vh-8rem)] gap-3"}`}>
       <div className="flex flex-wrap items-center gap-2">
         <div className="text-sm text-[var(--muted)]">{status}</div>
         {routeLabel ? <span className="badge">via {routeLabel}</span> : null}
@@ -137,7 +140,9 @@ export function TerminalPane({ host, fill = false }: { host: FriendHost; fill?: 
             onChange={(e) => {
               const enabled = e.target.checked;
               setMirror(enabled);
-              socketRef.current?.send(JSON.stringify({ type: "mirror", enabled }));
+              if (socketRef.current?.readyState === WebSocket.OPEN) {
+                socketRef.current.send(JSON.stringify({ type: "mirror", enabled }));
+              }
             }}
           />
           Mirror to live-session.log

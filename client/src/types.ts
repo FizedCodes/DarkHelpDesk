@@ -121,6 +121,9 @@ export interface DeviceIdentity {
     pluggedIn: boolean | null;
     status: string | null;
   };
+  locked: boolean | null;
+  lidClosed: boolean | null;
+  displayOff: boolean | null;
   sampledAt: string;
 }
 

@@ -542,8 +542,17 @@ export function encodePowerShell(script: string): string {
  * stdin line by line like an interactive prompt) keeps multi-line statements,
  * `else` on its own line, here-strings, `throw` (exit 1) and `exit N` intact.
  */
+/** Kill Session 0 powershell.exe if stdin never reaches EOF after a dropped SSH call. */
+export const POWERSHELL_STDIN_WATCHDOG_MS = 20_000;
+
 export const POWERSHELL_STDIN_LOADER =
-  "$d=[Console]::In.ReadToEnd() -replace '\\s','';& ([ScriptBlock]::Create([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($d))))";
+  `$dhdStdinWatchdog = New-Object System.Threading.Timer([System.Threading.TimerCallback]{ [Environment]::Exit(124) }, $null, ${POWERSHELL_STDIN_WATCHDOG_MS}, -1)
+try {
+  $d=[Console]::In.ReadToEnd() -replace '\\s',''
+} finally {
+  if ($dhdStdinWatchdog) { $dhdStdinWatchdog.Dispose() }
+}
+& ([ScriptBlock]::Create([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($d))))`;
 
 const POWERSHELL_LOADER_COMMAND = `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -OutputFormat Text -EncodedCommand ${encodePowerShell(POWERSHELL_STDIN_LOADER)}`;
 
@@ -565,6 +574,10 @@ ${body}
 } finally {
   if ($dhdUniversalWatchdog) { $dhdUniversalWatchdog.Dispose() }
 }`;
+}
+
+export function powershellWatchdogMs(timeoutMs: number): number {
+  return timeoutMs > DEFAULT_POWERSHELL_WATCHDOG_MS ? timeoutMs + 10_000 : DEFAULT_POWERSHELL_WATCHDOG_MS;
 }
 
 export function powershellCommand(script: string, options: { watchdogMs?: number } = {}): RemoteCommand {

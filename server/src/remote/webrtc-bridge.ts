@@ -195,6 +195,15 @@ async function handleWebrtc(
     }
   };
 
+  const armChannelBackpressure = (next: RTCDataChannel) => {
+    const channelWithThreshold = next as RTCDataChannel & {
+      bufferedAmountLowThreshold?: number;
+      onbufferedamountlow?: (() => void) | null;
+    };
+    channelWithThreshold.bufferedAmountLowThreshold = lowWater;
+    channelWithThreshold.onbufferedamountlow = () => maybeResumeStream();
+  };
+
   const sendBrowser = (payload: unknown) => {
     if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(payload));
   };
@@ -255,7 +264,7 @@ async function handleWebrtc(
       if (dataChannelOpen && channel?.readyState === "open") {
         channel.send(chunk);
       } else if (wsRelay && socket.readyState === socket.OPEN) {
-        socket.send(chunk);
+        socket.send(chunk, () => maybeResumeStream());
       }
     }
     maybePauseStream();
@@ -271,6 +280,7 @@ async function handleWebrtc(
 
   const bindChannel = (next: RTCDataChannel) => {
     channel = next;
+    armChannelBackpressure(next);
     next.onopen = () => {
       dataChannelOpen = true;
       sendMedia(MediaKind.json, Buffer.from(JSON.stringify({ type: "ready", engine: "webrtc" }), "utf8"));
@@ -380,10 +390,20 @@ async function handleWebrtc(
   }, WS_FALLBACK_MS);
   fallbackTimer.unref?.();
 
+  const keepaliveTimer = setInterval(() => {
+    writeStreamer({ type: "ping" });
+  }, 10_000);
+  keepaliveTimer.unref?.();
+
+  let closed = false;
   const close = (reason: string) => {
+    if (closed) return;
+    closed = true;
     webrtcLog(`bridge close session=${sessionId} conn=${bridgeId}: ${reason}`);
     forgetActiveViewer(sessionId, socket);
+    sessions.markDetached?.(sessionId);
     clearTimeout(fallbackTimer);
+    clearInterval(keepaliveTimer);
     dataChannelOpen = false;
     try {
       channel?.close();

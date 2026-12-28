@@ -104,8 +104,8 @@ export function DesktopMiniPlayer({ visible }: { visible: boolean }) {
       const dest = canvasRef.current;
       const src = snapshot.canvas;
       if (dest && src && src.width > 0 && src.height > 0) {
-        dest.width = src.width;
-        dest.height = src.height;
+        if (dest.width !== src.width) dest.width = src.width;
+        if (dest.height !== src.height) dest.height = src.height;
         dest.getContext("2d")?.drawImage(src, 0, 0);
         if (src.width !== lastW || src.height !== lastH) {
           lastW = src.width;

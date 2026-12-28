@@ -29,7 +29,7 @@ type Message struct {
 	FPS          int             `json:"fps,omitempty"`
 	Quality      int             `json:"quality,omitempty"`
 	Bitrate      int             `json:"bitrate,omitempty"`
-	LowData      bool            `json:"lowData,omitempty"`
+	LowData      *bool           `json:"lowData,omitempty"`
 	ViewOnly     bool            `json:"viewOnly,omitempty"`
 	CaptureMic   bool            `json:"captureMic,omitempty"`
 	MicDevice    string          `json:"micDevice,omitempty"`
