@@ -1,3 +1,5 @@
+import { desktopAudioState } from "./desktopAudio";
+
 export interface PcmPacket {
   sampleRate: number;
   channels: number;
@@ -215,6 +217,82 @@ export function masterGain(volume: number, muted: boolean): number {
 export interface PcmPlayer {
   play: (packet: PcmPacket) => void;
   close: () => void;
+}
+
+export type DesktopAudioPlayerMode = "Buffer" | "Worklet";
+
+export interface DesktopAudioDiagnostics {
+  packetsPerSec: number;
+  peakLevel: number;
+  contextState: string;
+  playerMode: DesktopAudioPlayerMode;
+}
+
+const audioPacketTimes: number[] = [];
+let audioPeakLevel = 0;
+let audioPlayerMode: DesktopAudioPlayerMode = "Buffer";
+let audioContextState = "missing";
+
+export function shouldPreferBufferAudioPlayer(
+  userAgent = typeof navigator === "undefined" ? "" : navigator.userAgent,
+  maxTouchPoints = typeof navigator === "undefined" ? 0 : navigator.maxTouchPoints,
+  platform = typeof navigator === "undefined" ? "" : navigator.platform,
+): boolean {
+  const ua = userAgent || "";
+  const touchPoints = Number.isFinite(maxTouchPoints) ? maxTouchPoints : 0;
+  const iPhoneOrIPad = /iPhone|iPad|iPod/i.test(ua);
+  const iPadOsDesktopUa = (/Macintosh/i.test(ua) || /MacIntel/i.test(platform || "")) && touchPoints > 1;
+  const webkitSafari = /Safari/i.test(ua) && !/Chrome|Chromium|CriOS|FxiOS|EdgiOS|OPiOS|Android/i.test(ua);
+  return iPhoneOrIPad || iPadOsDesktopUa || webkitSafari;
+}
+
+export function clientLocalGain(localMuted: boolean): number {
+  return localMuted ? 0 : 1;
+}
+
+export function pcmPeakPercent(packet: PcmPacket): number {
+  let peak = 0;
+  for (let i = 0; i < packet.samples.length; i += 1) {
+    const value = Math.abs(packet.samples[i] ?? 0);
+    if (value > peak) peak = value;
+  }
+  return Math.max(0, Math.min(100, Math.round((peak / 32768) * 100)));
+}
+
+export function noteDesktopAudioPacket(packet: PcmPacket, now = Date.now()): void {
+  audioPacketTimes.push(now);
+  while (audioPacketTimes.length > 0 && now - (audioPacketTimes[0] ?? now) > 1000) audioPacketTimes.shift();
+  audioPeakLevel = pcmPeakPercent(packet);
+}
+
+export function setDesktopAudioPlayerMode(mode: DesktopAudioPlayerMode): void {
+  audioPlayerMode = mode;
+}
+
+export function setDesktopAudioContextState(state: string): void {
+  audioContextState = state || "missing";
+}
+
+export function resetDesktopAudioDiagnostics(): void {
+  audioPacketTimes.length = 0;
+  audioPeakLevel = 0;
+  audioPlayerMode = "Buffer";
+  audioContextState = "missing";
+}
+
+export function readDesktopAudioDiagnostics(now = Date.now()): DesktopAudioDiagnostics {
+  while (audioPacketTimes.length > 0 && now - (audioPacketTimes[0] ?? now) > 1000) audioPacketTimes.shift();
+  return {
+    packetsPerSec: audioPacketTimes.length,
+    peakLevel: audioPacketTimes.length === 0 ? 0 : audioPeakLevel,
+    contextState: desktopAudioState() === "missing" ? audioContextState : desktopAudioState(),
+    playerMode: audioPlayerMode,
+  };
+}
+
+export function formatDesktopAudioDiagnostics(stats: DesktopAudioDiagnostics = readDesktopAudioDiagnostics()): string {
+  if (stats.packetsPerSec <= 0) return "No audio packets from host";
+  return `Audio: ${stats.contextState} · ${stats.playerMode} · ${stats.packetsPerSec} pkt/s · Peak ${stats.peakLevel}%`;
 }
 
 const PCM_WORKLET_NAME = "dhd-pcm-ring";
@@ -534,9 +612,16 @@ export async function createWorkletPlayer(ctx: AudioContext, destination: AudioN
 }
 
 export async function createDesktopAudioPlayer(ctx: AudioContext, destination: AudioNode): Promise<PcmPlayer> {
+  if (shouldPreferBufferAudioPlayer()) {
+    setDesktopAudioPlayerMode("Buffer");
+    return createBufferSourcePlayer(ctx, destination);
+  }
   try {
-    return await createWorkletPlayer(ctx, destination);
+    const player = await createWorkletPlayer(ctx, destination);
+    setDesktopAudioPlayerMode("Worklet");
+    return player;
   } catch {
+    setDesktopAudioPlayerMode("Buffer");
     return createBufferSourcePlayer(ctx, destination);
   }
 }

@@ -21,12 +21,18 @@ import { isViewerReplaced, VIEWER_REPLACED_CODE } from "./webrtcReconnect";
 import { AUDIO_WS_RETRY_MS, shouldRetryAudioSocket, webrtcViewerSocketUrl } from "./webrtcAudioChannel";
 import {
   ICE_GRACE_MS,
+  clientLocalGain,
   createBufferSourcePlayer,
   createDesktopAudioPlayer,
   iceStateFailed,
   iceStateNeedsGrace,
   decodeAdpcmFrame,
+  noteDesktopAudioPacket,
   parsePcm16Frame,
+  resetDesktopAudioDiagnostics,
+  setDesktopAudioContextState,
+  setDesktopAudioPlayerMode,
+  shouldPreferBufferAudioPlayer,
   streamStalled,
   videoStalled,
   type PcmPlayer,
@@ -100,6 +106,7 @@ export async function attachWebrtcViewer(options: {
   let audioCtx: AudioContext | null = desktopAudioContext();
   let gain: GainNode | null = null;
   let player: PcmPlayer | null = null;
+  let localMuted = false;
   let frames = 0;
   let bytes = 0;
   let statsAt = Date.now();
@@ -215,24 +222,32 @@ export async function attachWebrtcViewer(options: {
     }
   };
 
+  const applyLocalGain = () => {
+    if (gain) gain.gain.setTargetAtTime(clientLocalGain(localMuted), audioCtx?.currentTime ?? 0, 0.015);
+  };
+
   const ensureAudio = () => {
     audioCtx = desktopAudioContext() ?? unlockDesktopAudio();
     if (audioContextNeedsResume(audioCtx.state)) void audioCtx.resume();
+    setDesktopAudioContextState(audioCtx.state);
     if (!gain) {
       gain = audioCtx.createGain();
-      gain.gain.value = 1;
+      gain.gain.value = clientLocalGain(localMuted);
       gain.connect(audioCtx.destination);
     }
     if (!player && gain) {
       player = createBufferSourcePlayer(audioCtx, gain);
-      void createDesktopAudioPlayer(audioCtx, gain).then((next) => {
-        if (closed) {
-          next.close();
-          return;
-        }
-        player?.close();
-        player = next;
-      });
+      setDesktopAudioPlayerMode("Buffer");
+      if (!shouldPreferBufferAudioPlayer()) {
+        void createDesktopAudioPlayer(audioCtx, gain).then((next) => {
+          if (closed) {
+            next.close();
+            return;
+          }
+          player?.close();
+          player = next;
+        });
+      }
     }
     return audioCtx;
   };
@@ -240,6 +255,7 @@ export async function attachWebrtcViewer(options: {
   const playPcm = (payload: Uint8Array, adpcm = false) => {
     const packet = adpcm ? decodeAdpcmFrame(payload) : parsePcm16Frame(payload);
     if (!packet) return;
+    noteDesktopAudioPacket(packet);
     ensureAudio();
     player?.play(packet);
   };
@@ -805,13 +821,15 @@ export async function attachWebrtcViewer(options: {
       if (msg?.type === "config") resetDecoder();
       sendControl(payload);
     },
-    setMaster: (volume: number, muted: boolean) => {
+    setMaster: (_volume: number, _muted: boolean) => {
+      // Host PCM already includes master volume/mute. Keep the client GainNode at unity unless locally muted.
       ensureAudio();
-      if (gain) gain.gain.setTargetAtTime(muted ? 0 : Math.max(0, Math.min(1, volume / 100)), audioCtx?.currentTime ?? 0, 0.015);
+      applyLocalGain();
     },
     setLocalMuted: (muted: boolean) => {
+      localMuted = muted;
       ensureAudio();
-      if (gain) gain.gain.setTargetAtTime(muted ? 0 : 1, audioCtx?.currentTime ?? 0, 0.015);
+      applyLocalGain();
     },
     setViewOnly: (next: boolean) => {
       viewGate.setViewOnly(next);
@@ -836,6 +854,7 @@ export async function attachWebrtcViewer(options: {
       clearIceGrace();
       player?.close();
       player = null;
+      resetDesktopAudioDiagnostics();
       controlRoot.removeEventListener("mousemove", onMove);
       controlRoot.removeEventListener("mousedown", onDown);
       controlRoot.removeEventListener("mouseup", onUp);

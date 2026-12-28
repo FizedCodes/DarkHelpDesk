@@ -97,6 +97,13 @@ describe("mobile remote desktop trackpad and viewport zoom math", () => {
     expect(page).toContain("sendRemote:");
     expect(page).toContain("Controls");
     expect(page).toContain("primaryMonitorId(monitors)");
+    expect(page).toContain("mobile-monitor-row");
+    expect(page).toContain("mobile-audio-pill");
+    expect(page).toContain("portalMobileSheet");
+    expect(page).toContain("createPortal");
+    expect(page).toContain('aria-label="Remote Desktop engine"');
+    const mobileBar = page.slice(page.indexOf('className="mobile-rd-bar"'), page.indexOf("Connect"));
+    expect(mobileBar).not.toContain("engine-toggle");
     expect(desktopTab).not.toContain("friend PC");
     expect(deck).not.toContain("friend PC");
   });

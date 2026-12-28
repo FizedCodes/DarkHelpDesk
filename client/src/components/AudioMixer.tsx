@@ -1,3 +1,7 @@
+import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
+import { formatDesktopAudioDiagnostics, readDesktopAudioDiagnostics } from "../webrtcAudio";
+
 export interface MixerSession {
   pid: number;
   name: string;
@@ -53,13 +57,24 @@ export function AudioMixer({
   onChange: (next: MixerState) => void;
   onRefresh: () => void;
 }) {
+  const [diagnostics, setDiagnostics] = useState(() => formatDesktopAudioDiagnostics(readDesktopAudioDiagnostics()));
+
+  useEffect(() => {
+    if (!open) return;
+    const sync = () => setDiagnostics(formatDesktopAudioDiagnostics(readDesktopAudioDiagnostics()));
+    sync();
+    const timer = window.setInterval(sync, 400);
+    return () => window.clearInterval(timer);
+  }, [open]);
+
   if (!open) return null;
-  return (
+  const drawer = (
     <div className="mixer-drawer panel fixed top-16 right-4 z-50 max-h-[calc(100vh-5rem)] overflow-y-auto" role="dialog" aria-label="Audio Mixer">
       <div className="mb-3 flex items-center justify-between gap-2">
         <div>
           <h2 className="font-semibold">Audio Mixer</h2>
           <p className="text-xs text-[var(--muted)]">Desktop audio, output device, per-app volume, and optional mic capture.</p>
+          <p className="mt-1 text-xs text-[var(--muted)]">{diagnostics}</p>
         </div>
         <div className="flex gap-2">
           <button className="btn text-xs" onClick={onRefresh}>
@@ -209,4 +224,6 @@ export function AudioMixer({
       </label>
     </div>
   );
+  if (typeof document !== "undefined" && document.body) return createPortal(drawer, document.body);
+  return drawer;
 }

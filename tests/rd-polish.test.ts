@@ -85,6 +85,7 @@ describe("Remote Desktop polish helpers", () => {
     expect(page).toContain("shouldShowUnmutePrompt");
     expect(page).toContain("preserveAudio");
     expect(page).toContain("disconnect({ preserveAudio: true })");
+    expect(page).toContain("mobile-audio-pill");
     const audio = await readFile(path.join(root, "client/src/desktopAudio.ts"), "utf8");
     expect(audio).toContain("audioSession");
     expect(audio).toContain('session.type = "playback"');

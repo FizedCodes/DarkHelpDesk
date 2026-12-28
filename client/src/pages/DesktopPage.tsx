@@ -1,5 +1,6 @@
 import RFB from "@novnc/novnc";
-import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { createPortal } from "react-dom";
 import { useLocation } from "react-router-dom";
 import { api, archiveRawUrl } from "../api";
 import { AudioMixer, DEFAULT_MIXER, type MixerState } from "../components/AudioMixer";
@@ -859,14 +860,6 @@ export function DesktopPage({ popout = false, persist = false, mobile = false }:
       />
       {mobile ? (
         <div className="mobile-rd-bar">
-          <div className="engine-toggle" role="group" aria-label="Remote Desktop engine">
-            <button className={engine === "webrtc" ? "active" : ""} onClick={() => setEngine("webrtc")}>
-              WebRTC
-            </button>
-            <button className={engine === "vnc" ? "active" : ""} onClick={() => setEngine("vnc")}>
-              VNC
-            </button>
-          </div>
           <button className="btn btn-accent" onClick={() => void connect()} disabled={!selected || connecting}>
             Connect
           </button>
@@ -1044,18 +1037,23 @@ export function DesktopPage({ popout = false, persist = false, mobile = false }:
       </div>
       )}
       {mobile ? (
-        <div className="mobile-monitor-pill" role="group" aria-label="Monitor">
-          {monitorBoxes.map((item, index) => (
-            <button
-              key={item.id}
-              className={monitor === item.id ? "is-active" : ""}
-              onClick={() => setMonitor(item.id)}
-            >
-              {index + 1}
+        <div className="mobile-monitor-row">
+          <div className="mobile-monitor-pill" role="group" aria-label="Monitor">
+            {monitorBoxes.map((item, index) => (
+              <button
+                key={item.id}
+                className={monitor === item.id ? "is-active" : ""}
+                onClick={() => setMonitor(item.id)}
+              >
+                {index + 1}
+              </button>
+            ))}
+            <button className={monitor === "all" ? "is-active" : ""} onClick={() => setMonitor("all")}>
+              All
             </button>
-          ))}
-          <button className={monitor === "all" ? "is-active" : ""} onClick={() => setMonitor("all")}>
-            All
+          </div>
+          <button className="btn mobile-audio-pill" onClick={() => setMixerOpen(true)}>
+            Audio
           </button>
         </div>
       ) : (
@@ -1104,10 +1102,18 @@ export function DesktopPage({ popout = false, persist = false, mobile = false }:
         ) : null}
       </div>
       )}
-      {mobile && controlsOpen ? (
+      {mobile && controlsOpen ? portalMobileSheet(
         <div className="mobile-sheet" onClick={() => setControlsOpen(false)}>
           <div className="mobile-sheet-card grid gap-2" onClick={(event) => event.stopPropagation()}>
             <div className="mb-1 font-semibold">Controls</div>
+            <div className="engine-toggle w-full" role="group" aria-label="Remote Desktop engine">
+              <button className={`flex-1 ${engine === "webrtc" ? "active" : ""}`} onClick={() => setEngine("webrtc")}>
+                WebRTC
+              </button>
+              <button className={`flex-1 ${engine === "vnc" ? "active" : ""}`} onClick={() => setEngine("vnc")}>
+                VNC
+              </button>
+            </div>
             <button className="btn w-full" onClick={() => { setMixerOpen(true); setControlsOpen(false); }}>
               Audio Mixer
             </button>
@@ -1348,6 +1354,11 @@ export function DesktopPage({ popout = false, persist = false, mobile = false }:
       />
     </div>
   );
+}
+
+function portalMobileSheet(node: ReactNode) {
+  if (typeof document === "undefined" || !document.body) return node;
+  return createPortal(node, document.body);
 }
 
 function MonitorTile({

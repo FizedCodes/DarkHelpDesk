@@ -157,6 +157,10 @@ describe("Concept C mobile fleet drill-down shell", () => {
     expect(css).toContain("@layer components");
     expect(css).toContain(".mobile-desktop-tab.hidden");
     expect(css).toContain("font-size: 16px");
+    expect(css).toContain("overscroll-behavior: none");
+    expect(css).toContain("grid-template-columns: repeat(4, minmax(0, 1fr))");
+    expect(css).toContain("width: fit-content");
+    expect(css).toContain("85dvh");
     expect(css).not.toContain(".mobile-desktop-embed {\n  flex: 0 0 auto;\n  max-height: 46vh;");
 
     for (const source of [layout, fleet, shell, hub, mobileFleet, fixes, desktop, tools, archives]) {
