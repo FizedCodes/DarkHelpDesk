@@ -64,7 +64,7 @@ export function createWheelScaler(): {
 }
 
 export function shouldShowUnmutePrompt(state: string): boolean {
-  return state === "suspended";
+  return state === "suspended" || state === "interrupted";
 }
 
 export function primaryMonitorId(monitors: Array<{ id: string; primary?: boolean }>): string {

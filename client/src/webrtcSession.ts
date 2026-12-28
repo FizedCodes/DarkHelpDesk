@@ -6,7 +6,7 @@ import {
   shouldFallbackToWebSocket,
   viewerConnectTimedOut,
 } from "./webrtcTransport";
-import { desktopAudioContext, unlockDesktopAudio } from "./desktopAudio";
+import { audioContextNeedsResume, desktopAudioContext, unlockDesktopAudio } from "./desktopAudio";
 import { createWheelScaler, isMacViewer, mapViewerKeyEvent } from "./desktopInput";
 import {
   classifyWebrtcJson,
@@ -217,7 +217,7 @@ export async function attachWebrtcViewer(options: {
 
   const ensureAudio = () => {
     audioCtx = desktopAudioContext() ?? unlockDesktopAudio();
-    if (audioCtx.state === "suspended") void audioCtx.resume();
+    if (audioContextNeedsResume(audioCtx.state)) void audioCtx.resume();
     if (!gain) {
       gain = audioCtx.createGain();
       gain.gain.value = 1;

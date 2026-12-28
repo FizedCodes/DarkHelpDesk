@@ -2,8 +2,12 @@ import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api, archiveRawUrl } from "../api";
 import { useConfirm } from "../components/ConfirmDialog";
+import { useHosts } from "../components/HostContext";
 import { Lightbox } from "../components/Lightbox";
-import type { ArchiveFriend, CaptureMetadata } from "../types";
+import { ProgressBanner } from "../components/ProgressBanner";
+import { useRelay } from "../components/RelayContext";
+import { screenshotCacheUrl } from "../monitorLayout";
+import type { ArchiveFriend, CachedCapture, CaptureMetadata, JobRecord, MonitorLayout } from "../types";
 
 function formatBytes(bytes: number | undefined): string {
   const value = bytes ?? 0;
@@ -19,6 +23,8 @@ function sessionDate(session: ArchiveFriend["sessions"][number]): string {
 
 export function ArchivesPage() {
   const { confirm } = useConfirm();
+  const { selected: selectedHost } = useHosts();
+  const { relayEnabled } = useRelay();
   const [params] = useSearchParams();
   const folderFilter = params.get("pc") ?? params.get("friend") ?? "";
   const [pcs, setPcs] = useState<ArchiveFriend[]>([]);
@@ -35,6 +41,13 @@ export function ArchivesPage() {
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [keepLatest, setKeepLatest] = useState(5);
+  const [shotOpen, setShotOpen] = useState(false);
+  const [shots, setShots] = useState<string[]>([]);
+  const [shotStatus, setShotStatus] = useState("");
+  const [shotStarted, setShotStarted] = useState<string | null>(null);
+  const [shotRunning, setShotRunning] = useState(false);
+  const [shotMeta, setShotMeta] = useState<MonitorLayout[]>([]);
+  const [compareCache, setCompareCache] = useState<{ latest: CachedCapture | null; previous: CachedCapture | null } | null>(null);
 
   const load = async () => {
     const data = await api<{ friends: ArchiveFriend[]; logRoot: string; usedBytes: number }>("/api/archives");
@@ -147,8 +160,63 @@ export function ArchivesPage() {
 
   const toggle = (path: string) => setChecked((prev) => ({ ...prev, [path]: !prev[path] }));
 
+  const startShots = async () => {
+    if (!selectedHost) return;
+    setShotOpen(true);
+    setShots([]);
+    setShotMeta([]);
+    setShotRunning(true);
+    setShotStarted(new Date().toISOString());
+    setShotStatus("Capturing displays...");
+    try {
+      const data = await api<{ job: JobRecord }>(`/api/hosts/${selectedHost.id}/screenshot`, {
+        method: "POST",
+        body: JSON.stringify({ relay: relayEnabled, jpeg: relayEnabled }),
+      });
+      const poll = async () => {
+        const current = await api<{ job: JobRecord }>(`/api/jobs/${data.job.id}`);
+        const last = current.job.lines.at(-1);
+        if (last) setShotStatus(last.replace(/^\[[^\]]+\]\s*/, ""));
+        if (current.job.state === "running") {
+          window.setTimeout(() => void poll(), 800);
+          return;
+        }
+        setShotRunning(false);
+        if (current.job.state === "failed") {
+          setShotStatus(current.job.error || "Screenshot failed");
+          return;
+        }
+        setShots(current.job.screenshots);
+        setShotMeta((current.job.result?.monitors as MonitorLayout[] | undefined) ?? []);
+        setShotStatus(`Captured ${current.job.screenshots.length} monitor(s)`);
+        await load();
+      };
+      void poll();
+    } catch (err) {
+      setShotRunning(false);
+      setShotStatus(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const openCompare = () => {
+    if (!selectedHost) return;
+    void api<{ latest: CachedCapture | null; previous: CachedCapture | null }>(`/api/hosts/${selectedHost.id}/screenshots/cache`).then((data) => {
+      setCompareCache(data);
+    });
+  };
+
   return (
     <div>
+      {selectedHost ? (
+        <div className="panel mb-4 grid grid-cols-2 gap-2 p-3 md:hidden">
+          <button className="btn btn-accent" onClick={() => void startShots()} disabled={shotRunning}>
+            Grab Screenshot
+          </button>
+          <button className="btn" onClick={openCompare}>
+            Last Capture / Compare
+          </button>
+        </div>
+      ) : null}
       <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold">Archive Browser</h1>
@@ -295,6 +363,71 @@ export function ArchivesPage() {
           {selected && text ? <pre className="log-view max-h-[70vh] p-3">{text}</pre> : null}
         </div>
       </div>
+      {shotOpen ? (
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-3 md:hidden">
+          <div className="panel max-h-[85vh] w-full overflow-auto p-3">
+            <div className="mb-3 flex items-start justify-between gap-2">
+              <div>
+                <h2 className="font-semibold">Screenshots · {selectedHost?.name ?? "PC"}</h2>
+                <p className="text-sm text-[var(--muted)]">{shotStatus}</p>
+              </div>
+              <button className="btn text-xs" onClick={() => setShotOpen(false)}>
+                Close
+              </button>
+            </div>
+            <ProgressBanner active={shotRunning} label="Grabbing silent multi-monitor screenshots" startedAt={shotStarted} detail={shotStatus} />
+            <div className="grid gap-3">
+              {shots.map((rel) => {
+                const file = rel.split("/").pop() ?? rel;
+                const meta = shotMeta.find((item) => item.file === file);
+                return (
+                  <button key={rel} className="overflow-hidden rounded-lg border border-[var(--line)] text-left" onClick={() => setLightbox(archiveRawUrl(rel))}>
+                    <img src={archiveRawUrl(rel)} alt={rel} className="w-full" />
+                    <div className="flex flex-wrap gap-1 p-2 text-[11px]">
+                      {meta ? <span className="badge">{meta.position}</span> : <span className="badge">{file}</span>}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {compareCache && selectedHost ? (
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-3 md:hidden">
+          <div className="panel max-h-[85vh] w-full overflow-auto p-3">
+            <div className="mb-3 flex items-center justify-between">
+              <h2 className="font-semibold">Compare · {selectedHost.name}</h2>
+              <button className="btn text-xs" onClick={() => setCompareCache(null)}>
+                Close
+              </button>
+            </div>
+            <div className="grid gap-4">
+              {(["previous", "latest"] as const).map((slot) => {
+                const capture = compareCache[slot];
+                return (
+                  <div key={slot}>
+                    <div className="mb-2 text-sm font-medium">{slot === "previous" ? "Previous capture" : "Latest capture"}</div>
+                    {!capture ? <div className="text-sm text-[var(--muted)]">No {slot} capture cached yet.</div> : null}
+                    <div className="grid gap-2">
+                      {capture?.files.map((file) => (
+                        <img
+                          key={file}
+                          src={screenshotCacheUrl(selectedHost.id, slot, file, capture.capturedAt)}
+                          alt={`${slot} ${file}`}
+                          className="w-full rounded border border-[var(--line)]"
+                        />
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      ) : null}
+
       {lightbox ? <Lightbox src={lightbox} onClose={() => setLightbox(null)} /> : null}
     </div>
   );

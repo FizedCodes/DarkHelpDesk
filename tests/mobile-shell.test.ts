@@ -89,6 +89,12 @@ describe("Concept C mobile fleet drill-down shell", () => {
     const fixes = await readFile(path.join(root, "client/src/components/mobile/MobileFixesTab.tsx"), "utf8");
     const desktop = await readFile(path.join(root, "client/src/components/mobile/MobileDesktopTab.tsx"), "utf8");
     const tools = await readFile(path.join(root, "client/src/components/mobile/MobileToolsTab.tsx"), "utf8");
+    const archives = await readFile(path.join(root, "client/src/pages/ArchivesPage.tsx"), "utf8");
+    const processes = await readFile(path.join(root, "client/src/pages/ProcessesPage.tsx"), "utf8");
+    const files = await readFile(path.join(root, "client/src/pages/FilesPage.tsx"), "utf8");
+    const settings = await readFile(path.join(root, "client/src/pages/SettingsPage.tsx"), "utf8");
+    const consoleTab = await readFile(path.join(root, "client/src/components/mobile/MobileConsoleTab.tsx"), "utf8");
+    const terminal = await readFile(path.join(root, "client/src/components/TerminalPane.tsx"), "utf8");
     const css = await readFile(path.join(root, "client/src/index.css"), "utf8");
 
     expect(layout).toContain("useMobileShell");
@@ -113,23 +119,47 @@ describe("Concept C mobile fleet drill-down shell", () => {
     expect(hub).toContain("Console");
     expect(hub).toContain("Tools");
     expect(hub).toContain("< Tools");
+    expect(hub).toContain("desktopKept");
+    expect(hub).toContain("tab === \"desktop\" && !toolPage");
     expect(fixes).toContain("Silent Scan");
     expect(fixes).toContain("Silent Fix");
     expect(fixes).toContain("Visible Fix");
     expect(fixes).toContain("Custom PowerShell");
-    expect(desktop).toContain("Grab Screenshot");
-    expect(desktop).toContain("Last Capture / Compare");
-    expect(desktop).toContain("<DesktopPage persist />");
+    expect(fixes.indexOf("<MobileOutputBox")).toBeLessThan(fixes.indexOf('id="mobile-fix-presets"'));
+    expect(desktop).toContain("<DesktopPage persist mobile />");
     expect(desktop).toContain("<MobileTrackpadDeck");
+    expect(desktop).toContain('style={{ display: active ? undefined : "none" }}');
+    expect(desktop).not.toContain("Grab Screenshot");
+    expect(archives).toContain("Grab Screenshot");
+    expect(archives).toContain("Last Capture / Compare");
+    expect(archives).toContain("md:hidden");
     expect(tools).toContain("PC Tools");
     expect(tools).toContain("Low-Data ON");
     expect(tools).toContain("Files (SFTP)");
     expect(tools).toContain("Clear Cache");
+    expect(tools).toContain("col-span-2");
+    expect(tools).toContain("WebRTC cache cleared.");
+    expect(mobileFleet).toContain("mobile-sheet");
+    expect(mobileFleet).toContain("ZeroTier members");
+    expect(processes).toContain("md:hidden");
+    expect(processes).toContain("md:min-h-[calc(100vh-8rem)]");
+    expect(files).toContain("Upload");
+    expect(files).toContain('type="file"');
+    expect(files).toContain("min-w-0 truncate");
+    expect(consoleTab).toContain("hideRunThisButton");
+    expect(terminal).toContain("hideRunThisButton");
+    expect(terminal).toContain("window.innerWidth < 768 ? 11 : 13");
+    expect(terminal).toContain("w-full max-w-full");
+    expect(settings).toContain("hidden p-4 md:block");
     expect(css).toContain(".mobile-bottom-nav");
     expect(css).toContain("env(safe-area-inset-bottom)");
     expect(css).toContain(".log-fab");
+    expect(css).toContain("@layer components");
+    expect(css).toContain(".mobile-desktop-tab.hidden");
+    expect(css).toContain("font-size: 16px");
+    expect(css).not.toContain(".mobile-desktop-embed {\n  flex: 0 0 auto;\n  max-height: 46vh;");
 
-    for (const source of [layout, fleet, shell, hub, mobileFleet, fixes, desktop, tools]) {
+    for (const source of [layout, fleet, shell, hub, mobileFleet, fixes, desktop, tools, archives]) {
       expect(source).not.toContain("friend PC");
     }
   });

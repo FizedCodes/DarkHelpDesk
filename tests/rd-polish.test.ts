@@ -43,8 +43,9 @@ describe("Remote Desktop polish helpers", () => {
     expect(mapViewerKeyEvent({ key: "v", metaKey: true, ctrlKey: false }, false).remapMetaToCtrl).toBe(false);
   });
 
-  it("shows Click to unmute only while AudioContext is suspended", () => {
+  it("shows Click to unmute while AudioContext is suspended or interrupted", () => {
     expect(shouldShowUnmutePrompt("suspended")).toBe(true);
+    expect(shouldShowUnmutePrompt("interrupted")).toBe(true);
     expect(shouldShowUnmutePrompt("running")).toBe(false);
     expect(shouldShowUnmutePrompt("missing")).toBe(false);
     expect(primaryMonitorId([{ id: "monitor-2" }, { id: "monitor-1", primary: true }])).toBe("monitor-1");
@@ -82,6 +83,14 @@ describe("Remote Desktop polish helpers", () => {
     expect(page).toContain("if (!persist) void disconnect()");
     expect(page).toContain("Click to unmute audio");
     expect(page).toContain("shouldShowUnmutePrompt");
+    expect(page).toContain("preserveAudio");
+    expect(page).toContain("disconnect({ preserveAudio: true })");
+    const audio = await readFile(path.join(root, "client/src/desktopAudio.ts"), "utf8");
+    expect(audio).toContain("audioSession");
+    expect(audio).toContain('session.type = "playback"');
+    expect(audio).toContain("createBuffer(1, 1, 22050)");
+    expect(audio).toContain("interrupted");
+    expect(session).toContain("audioContextNeedsResume");
     expect(page).toContain('type: "clipboard"');
     expect(page).not.toContain("Clear WebRTC Cache");
     expect(page).not.toContain("Clear VNC Cache");

@@ -100,6 +100,19 @@ export function MobileFixesTab({ host }: { host: FriendHost }) {
         </button>
       </div>
 
+      {jobState ? (
+        <MobileOutputBox
+          title={title}
+          lines={lines}
+          state={jobState}
+          onClear={() => {
+            sourceRef.current?.close();
+            setLines([]);
+            setJobState(null);
+          }}
+        />
+      ) : null}
+
       <div id="mobile-fix-presets" className="mt-4 space-y-2">
         {presets.map((preset) => (
           <button
@@ -136,19 +149,6 @@ export function MobileFixesTab({ host }: { host: FriendHost }) {
       >
         {busy ? "Starting..." : silentMode ? "Run Silent Action" : "Run Visible Action"}
       </button>
-
-      {jobState ? (
-        <MobileOutputBox
-          title={title}
-          lines={lines}
-          state={jobState}
-          onClear={() => {
-            sourceRef.current?.close();
-            setLines([]);
-            setJobState(null);
-          }}
-        />
-      ) : null}
     </div>
   );
 }

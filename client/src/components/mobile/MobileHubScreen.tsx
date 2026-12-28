@@ -29,6 +29,7 @@ export function MobileHubScreen() {
   const tab = mobileHubTabFromLocation(location.pathname, location.search, lastTab);
   const toolPage = isMobileToolPath(location.pathname);
   const [switcherOpen, setSwitcherOpen] = useState(false);
+  const [desktopKept, setDesktopKept] = useState(tab === "desktop" && !toolPage);
   const latency = host?.status?.latencyMs != null ? `${Math.round(host.status.latencyMs)}ms` : null;
 
   useEffect(() => {
@@ -38,6 +39,16 @@ export function MobileHubScreen() {
   useEffect(() => {
     if (host && queryHost !== host.id) setHost(host.id);
   }, [host, queryHost, setHost]);
+
+  useEffect(() => {
+    if (tab === "desktop" && !toolPage) setDesktopKept(true);
+  }, [tab, toolPage]);
+
+  useEffect(() => {
+    setDesktopKept(tab === "desktop" && !toolPage);
+    // Reset the kept desktop session when switching PCs.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [host?.id]);
 
   const goTab = (next: MobileHubTab) => {
     if (!host) return;
@@ -70,21 +81,31 @@ export function MobileHubScreen() {
       </header>
 
       <main className={`mobile-main ${tab === "console" || tab === "desktop" ? "mobile-main-fill" : ""}`}>
-        {host ? <MobileDesktopTab host={host} active={tab === "desktop" && !toolPage} /> : null}
+        {host && desktopKept ? <MobileDesktopTab host={host} active={tab === "desktop" && !toolPage} /> : null}
         {!host ? <div className="panel p-6 text-[var(--muted)]">Add a PC from Fleet to open the control hub.</div> : null}
         {host && toolPage ? (
-          <div>
+          <div className="mobile-tab-view">
             <button className="btn mb-3 text-xs" onClick={() => goTab("tools")}>
               {"< Tools"}
             </button>
             <Outlet />
           </div>
         ) : null}
-        {host && !toolPage && tab === "fixes" ? <MobileFixesTab host={host} /> : null}
-        {host && !toolPage && tab === "console" ? (
-          <MobileConsoleTab host={host} pathname={location.pathname} search={location.search} />
+        {host && !toolPage && tab === "fixes" ? (
+          <div className="mobile-tab-view">
+            <MobileFixesTab host={host} />
+          </div>
         ) : null}
-        {host && !toolPage && tab === "tools" ? <MobileToolsTab host={host} /> : null}
+        {host && !toolPage && tab === "console" ? (
+          <div className="mobile-tab-view flex min-h-0 flex-1 flex-col">
+            <MobileConsoleTab host={host} pathname={location.pathname} search={location.search} />
+          </div>
+        ) : null}
+        {host && !toolPage && tab === "tools" ? (
+          <div className="mobile-tab-view">
+            <MobileToolsTab host={host} />
+          </div>
+        ) : null}
       </main>
 
       <nav className="mobile-bottom-nav" aria-label="PC controls">

@@ -64,7 +64,7 @@ export function MobileConsoleTab({
       <div className={`mobile-console-body ${mode === "both" ? "mobile-console-split" : ""}`}>
         {showConsole ? (
           <div className="mobile-console-pane">
-            <TerminalPane host={host} fill runThisNonce={runThisNonce} />
+            <TerminalPane host={host} fill runThisNonce={runThisNonce} hideRunThisButton />
           </div>
         ) : null}
         {showLogs ? (

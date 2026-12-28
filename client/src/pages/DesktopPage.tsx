@@ -61,7 +61,7 @@ interface VncProgress {
 type SessionStatus = "Idle" | "Connecting" | "Live" | "Stalled" | "Disconnected";
 type Engine = "webrtc" | "vnc";
 
-export function DesktopPage({ popout = false, persist = false }: { popout?: boolean; persist?: boolean }) {
+export function DesktopPage({ popout = false, persist = false, mobile = false }: { popout?: boolean; persist?: boolean; mobile?: boolean }) {
   const { selected } = useHostPicker();
   const { reloadHosts } = useHosts();
   const { relayEnabled } = useRelay();
@@ -124,6 +124,8 @@ export function DesktopPage({ popout = false, persist = false }: { popout?: bool
   const [preview, setPreview] = useState(true);
   const [previewCache, setPreviewCache] = useState<CachedCapture | null>(null);
   const [previewBusy, setPreviewBusy] = useState(false);
+  const [controlsOpen, setControlsOpen] = useState(false);
+  const mobilePrimaryApplied = useRef(false);
   const viewOnlyRef = useRef(viewOnly);
   const clickToTrackRef = useRef(clickToTrack);
   const replacedRef = useRef(false);
@@ -201,10 +203,21 @@ export function DesktopPage({ popout = false, persist = false }: { popout?: bool
     if (!liveRef.current && status !== "Live" && !connecting) {
       setMonitors([]);
       setMonitor("all");
+      mobilePrimaryApplied.current = false;
     }
     setViewOnly(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selected?.id]);
+
+  useEffect(() => {
+    mobilePrimaryApplied.current = false;
+  }, [selected?.id]);
+
+  useEffect(() => {
+    if (!mobile || monitors.length === 0 || mobilePrimaryApplied.current) return;
+    mobilePrimaryApplied.current = true;
+    setMonitor(primaryMonitorId(monitors));
+  }, [mobile, monitors]);
 
   useEffect(() => {
     if (selected) void detectMonitors();
@@ -221,13 +234,13 @@ export function DesktopPage({ popout = false, persist = false }: { popout?: bool
     webrtcRef.current = null;
   };
 
-  const disconnect = async () => {
+  const disconnect = async (options?: { preserveAudio?: boolean }) => {
     reconnectRef.current?.dispose();
     reconnectRef.current = null;
     rfbRef.current?.disconnect();
     rfbRef.current = null;
     closeViewer();
-    closeDesktopAudio();
+    if (!options?.preserveAudio) closeDesktopAudio();
     const activeSession = sessionIdRef.current;
     if (selected && activeSession) {
       const path = engine === "webrtc" ? "webrtc" : "vnc";
@@ -505,8 +518,8 @@ export function DesktopPage({ popout = false, persist = false }: { popout?: bool
     const nextEngine = forced ?? engine;
     if (forced) setEngine(forced);
     unlockDesktopAudio();
-    setAudioSuspended(desktopAudioState() === "suspended");
-    await disconnect();
+    setAudioSuspended(shouldShowUnmutePrompt(desktopAudioState()));
+    await disconnect({ preserveAudio: true });
     replacedRef.current = false;
     setReplacedByViewer(false);
     setConnecting(true);
@@ -800,8 +813,8 @@ export function DesktopPage({ popout = false, persist = false }: { popout?: bool
   const hideNativeCanvas = nativeCanvasHidden({ sideBySide, showPreview });
 
   return (
-    <div className={`flex flex-col gap-3 ${popout || theaterMode ? "h-full" : "min-h-[calc(100vh-6rem)]"}`}>
-      {theaterMode ? null : (
+    <div className={`flex flex-col ${mobile ? "h-full min-h-0 gap-2" : `gap-3 ${popout || theaterMode ? "h-full" : "min-h-[calc(100vh-6rem)]"}`}`}>
+      {theaterMode || mobile ? null : (
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold">Remote Desktop</h1>
@@ -844,6 +857,49 @@ export function DesktopPage({ popout = false, persist = false }: { popout?: bool
         startedAt={progress?.startedAt}
         detail={remoteDesktopProgressDetail(engine)}
       />
+      {mobile ? (
+        <div className="mobile-rd-bar">
+          <div className="engine-toggle" role="group" aria-label="Remote Desktop engine">
+            <button className={engine === "webrtc" ? "active" : ""} onClick={() => setEngine("webrtc")}>
+              WebRTC
+            </button>
+            <button className={engine === "vnc" ? "active" : ""} onClick={() => setEngine("vnc")}>
+              VNC
+            </button>
+          </div>
+          <button className="btn btn-accent" onClick={() => void connect()} disabled={!selected || connecting}>
+            Connect
+          </button>
+          <button className="btn" onClick={() => void disconnect()} disabled={!canDisconnect}>
+            Disconnect
+          </button>
+          {audioSuspended ? (
+            <button
+              className="btn"
+              onClick={() => {
+                unlockDesktopAudio();
+                setAudioSuspended(shouldShowUnmutePrompt(desktopAudioState()));
+              }}
+            >
+              Unmute
+            </button>
+          ) : (
+            <button
+              className="btn"
+              onClick={() => {
+                const next = !localMuted;
+                setLocalMuted(next);
+                webrtcRef.current?.setLocalMuted(next);
+              }}
+            >
+              {localMuted ? "Unmute" : "Mute"}
+            </button>
+          )}
+          <button className="btn" onClick={() => setControlsOpen(true)}>
+            Controls
+          </button>
+        </div>
+      ) : (
       <div className="flex flex-wrap items-center gap-2">
         <div className="engine-toggle" role="group" aria-label="Remote Desktop engine">
           <button className={engine === "webrtc" ? "active" : ""} onClick={() => setEngine("webrtc")}>
@@ -986,6 +1042,23 @@ export function DesktopPage({ popout = false, persist = false }: { popout?: bool
           </button>
         ) : null}
       </div>
+      )}
+      {mobile ? (
+        <div className="mobile-monitor-pill" role="group" aria-label="Monitor">
+          {monitorBoxes.map((item, index) => (
+            <button
+              key={item.id}
+              className={monitor === item.id ? "is-active" : ""}
+              onClick={() => setMonitor(item.id)}
+            >
+              {index + 1}
+            </button>
+          ))}
+          <button className={monitor === "all" ? "is-active" : ""} onClick={() => setMonitor("all")}>
+            All
+          </button>
+        </div>
+      ) : (
       <div className="flex flex-wrap items-center gap-2">
         {monitors.length > 0 ? (
           <button className={`monitor-box ${monitor === "all" ? "monitor-box-active" : ""}`} onClick={() => setMonitor("all")}>
@@ -1030,6 +1103,76 @@ export function DesktopPage({ popout = false, persist = false }: { popout?: bool
           </div>
         ) : null}
       </div>
+      )}
+      {mobile && controlsOpen ? (
+        <div className="mobile-sheet" onClick={() => setControlsOpen(false)}>
+          <div className="mobile-sheet-card grid gap-2" onClick={(event) => event.stopPropagation()}>
+            <div className="mb-1 font-semibold">Controls</div>
+            <button className="btn w-full" onClick={() => { setMixerOpen(true); setControlsOpen(false); }}>
+              Audio Mixer
+            </button>
+            <button className="btn w-full" onClick={() => { setClipboardOpen((prev) => !prev); setControlsOpen(false); }}>
+              Clipboard
+            </button>
+            <label className="flex items-center justify-between gap-2 text-sm">
+              Quality
+              <select
+                className="input w-24"
+                value={quality}
+                onChange={(e) => {
+                  qualityTouched.current = true;
+                  setQuality(Number(e.target.value));
+                }}
+              >
+                {[1, 2, 3, 4, 5, 6, 7, 8, 9].map((value) => (
+                  <option key={value} value={value}>
+                    {value}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="flex items-center justify-between gap-2 text-sm">
+              FPS
+              <select
+                className="input w-24"
+                value={fps}
+                onChange={(e) => setFps(Number(e.target.value) === 60 ? 60 : 30)}
+              >
+                <option value={30}>30 FPS</option>
+                <option value={60}>60 FPS</option>
+              </select>
+            </label>
+            <label className="flex items-center gap-2 text-sm">
+              <input type="checkbox" checked={viewOnly} onChange={(e) => setViewOnly(e.target.checked)} />
+              View-Only
+            </label>
+            <button className="btn w-full" onClick={() => rfbRef.current?.sendCtrlAltDel()} disabled={viewOnly || status !== "Live"}>
+              Ctrl+Alt+Del
+            </button>
+            <button
+              className="btn w-full"
+              onClick={() => {
+                const node = stageRef.current;
+                if (!node) return;
+                if (document.fullscreenElement) void document.exitFullscreen();
+                else void node.requestFullscreen();
+              }}
+            >
+              Fullscreen
+            </button>
+            <button className="btn w-full" onClick={() => void detectMonitors()} disabled={!canRefreshDisplays({ online: Boolean(selected?.status?.online), live, connecting }) || detecting}>
+              {detecting ? "Refreshing…" : "Refresh displays"}
+            </button>
+            <label className="flex items-center gap-2 text-sm">
+              <input type="checkbox" checked={clickToTrack} onChange={(e) => setClickToTrack(e.target.checked)} />
+              Click to track
+            </label>
+            <button className="btn w-full" onClick={() => setControlsOpen(false)}>
+              Close
+            </button>
+          </div>
+        </div>
+      ) : null}
       {clipboardOpen ? (
         <div className="clipboard-popover panel flex flex-wrap items-center gap-2 p-2">
           <input className="input max-w-md" value={clipboard} onChange={(e) => setClipboard(e.target.value)} placeholder="Clipboard" />
@@ -1049,7 +1192,7 @@ export function DesktopPage({ popout = false, persist = false }: { popout?: bool
           </button>
         </div>
       ) : null}
-      <div ref={stageRef} className={`panel relative flex ${theaterMode ? "min-h-0" : "min-h-[62vh]"} flex-1 flex-col overflow-hidden ${live ? "desktop-live bg-black" : "desktop-preview bg-[#0b1016]"}`}>
+      <div ref={stageRef} className={`panel relative flex ${theaterMode || mobile ? "min-h-0" : "min-h-[62vh]"} flex-1 flex-col overflow-hidden ${live ? "desktop-live bg-black" : "desktop-preview bg-[#0b1016]"}`}>
         {showPreview ? (
           <div className="absolute inset-0 z-10 flex gap-2 overflow-auto p-2">
             {(previewMonitors.length > 0 ? previewMonitors : orderedMonitors).length > 0 ? (
@@ -1157,7 +1300,7 @@ export function DesktopPage({ popout = false, persist = false }: { popout?: bool
           </div>
         ) : null}
       </div>
-      {sideBySide ? (
+      {sideBySide && !mobile ? (
         <p className="text-xs text-[var(--muted)]">
           Side-by-side keeps every monitor visible without the Windows stagger. Switch back to Native layout for pixel-accurate placement, or pick a single display.
         </p>

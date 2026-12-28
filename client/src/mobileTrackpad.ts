@@ -4,25 +4,19 @@ export const TRACKPAD_TAP_MAX_PX = 10;
 export const TRACKPAD_TAP_MAX_MS = 280;
 export const TRACKPAD_DOUBLE_TAP_MS = 320;
 export const TRACKPAD_MOVE_SEND_MS = 16;
-export const LOUPE_SIZE = 136;
-export const LOUPE_ZOOM = 2.5;
-export const LOUPE_HOLD_MS = 900;
+export const MAGNIFY_DEFAULT_ZOOM = 2;
+export const MAGNIFY_MIN_ZOOM = 1.5;
+export const MAGNIFY_MAX_ZOOM = 4;
+export const MAGNIFY_ZOOM_STEP = 0.5;
 
 export interface NormalizedCursor {
   nx: number;
   ny: number;
 }
 
-export interface LoupeCropRect {
-  sx: number;
-  sy: number;
-  sw: number;
-  sh: number;
-}
-
-export interface LoupePlacement {
-  left: number;
-  top: number;
+export interface ViewportZoomTransform {
+  transform: string;
+  transformOrigin: string;
 }
 
 export function clamp01(value: number): number {
@@ -62,53 +56,30 @@ export function twoFingerScrollDelta(dy: number): number {
   return dy;
 }
 
-export function loupeCropRect(
-  canvasWidth: number,
-  canvasHeight: number,
-  nx: number,
-  ny: number,
-  loupeSize = LOUPE_SIZE,
-  zoom = LOUPE_ZOOM,
-): LoupeCropRect {
-  const width = Math.max(1, canvasWidth);
-  const height = Math.max(1, canvasHeight);
-  const sw = Math.min(width, loupeSize / Math.max(0.1, zoom));
-  const sh = Math.min(height, loupeSize / Math.max(0.1, zoom));
-  const cx = clamp01(nx) * width;
-  const cy = clamp01(ny) * height;
-  return {
-    sx: Math.min(Math.max(0, cx - sw / 2), Math.max(0, width - sw)),
-    sy: Math.min(Math.max(0, cy - sh / 2), Math.max(0, height - sh)),
-    sw,
-    sh,
-  };
+export function clampMagnifyZoom(zoom: number): number {
+  if (!Number.isFinite(zoom)) return MAGNIFY_DEFAULT_ZOOM;
+  const stepped = Math.round(zoom / MAGNIFY_ZOOM_STEP) * MAGNIFY_ZOOM_STEP;
+  return Math.min(MAGNIFY_MAX_ZOOM, Math.max(MAGNIFY_MIN_ZOOM, stepped));
 }
 
-export function loupePlacement(options: {
-  cursorX: number;
-  cursorY: number;
-  viewportWidth: number;
-  viewportHeight: number;
-  loupeSize?: number;
-}): LoupePlacement {
-  const size = options.loupeSize ?? LOUPE_SIZE;
-  const margin = 8;
-  const preferLeft = options.cursorX > options.viewportWidth / 2;
-  let left = preferLeft ? margin : Math.max(margin, options.viewportWidth - size - margin);
-  let top = margin;
-  const overlapsCursor =
-    options.cursorX >= left - 12 &&
-    options.cursorX <= left + size + 12 &&
-    options.cursorY >= top - 12 &&
-    options.cursorY <= top + size + 12;
-  if (overlapsCursor) {
-    top = Math.max(margin, options.cursorY - size - 18);
-    left = Math.min(Math.max(margin, options.cursorX - size / 2), Math.max(margin, options.viewportWidth - size - margin));
+export function stepMagnifyZoom(zoom: number, direction: 1 | -1): number {
+  return clampMagnifyZoom(zoom + direction * MAGNIFY_ZOOM_STEP);
+}
+
+export function viewportZoomTransform(options: {
+  active: boolean;
+  zoom: number;
+  nx: number;
+  ny: number;
+}): ViewportZoomTransform {
+  if (!options.active) {
+    return { transform: "none", transformOrigin: "50% 50%" };
   }
-  if (top + size > options.viewportHeight - margin) {
-    top = Math.max(margin, options.viewportHeight - size - margin);
-  }
-  return { left, top };
+  const zoom = clampMagnifyZoom(options.zoom);
+  return {
+    transform: `scale(${zoom})`,
+    transformOrigin: `${clamp01(options.nx) * 100}% ${clamp01(options.ny) * 100}%`,
+  };
 }
 
 export function cursorOverlayPoint(options: {

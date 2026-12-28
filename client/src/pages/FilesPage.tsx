@@ -71,6 +71,7 @@ export function FilesPage() {
   const [loadStarted, setLoadStarted] = useState<string | null>(null);
   const [scan, setScan] = useState<SizeScan | null>(null);
   const scanSource = useRef<EventSource | null>(null);
+  const uploadRef = useRef<HTMLInputElement>(null);
 
   const active = tabs.find((tab) => tab.id === activeId) ?? tabs[0];
   const path = active?.path ?? "C:\\";
@@ -263,7 +264,7 @@ export function FilesPage() {
   const maxBytes = Math.max(1, ...(scan?.items.map((item) => item.bytes) ?? [1]));
 
   return (
-    <div className="flex min-h-[calc(100vh-8rem)] flex-col">
+    <div className="flex flex-col md:min-h-[calc(100vh-8rem)]">
       <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold">Files</h1>
@@ -279,6 +280,22 @@ export function FilesPage() {
           <button className="btn" onClick={() => void pinCurrent()}>
             Pin folder
           </button>
+          <button className="btn md:hidden" disabled={!selected || !active} onClick={() => uploadRef.current?.click()}>
+            Upload
+          </button>
+          <input
+            ref={uploadRef}
+            type="file"
+            multiple
+            className="hidden"
+            onChange={(event) => {
+              const files = event.target.files;
+              if (files && files.length > 0) {
+                void uploadFiles(files).catch((err) => setError(err instanceof Error ? err.message : String(err)));
+              }
+              event.target.value = "";
+            }}
+          />
           <button
             className="btn"
             disabled={!selected}
@@ -394,7 +411,7 @@ export function FilesPage() {
             <div className="grid gap-1">
               {(active?.entries ?? []).map((entry) => (
                 <div key={entry.path} className="flex flex-wrap items-center justify-between gap-2 rounded px-2 py-1 hover:bg-[#1b212c]">
-                  <button className="text-left" onClick={() => (entry.type === "dir" ? void openPath(entry.path) : undefined)}>
+                  <button className="min-w-0 truncate text-left" onClick={() => (entry.type === "dir" ? void openPath(entry.path) : undefined)}>
                     {entry.type === "dir" ? "📁" : "📄"} {entry.name}
                   </button>
                   <div className="flex gap-2 text-sm text-[var(--muted)]">

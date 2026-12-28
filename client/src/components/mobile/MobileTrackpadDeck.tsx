@@ -5,14 +5,13 @@ import {
   cursorOverlayPoint,
   isForwardedControlKey,
   isTrackpadTap,
-  LOUPE_HOLD_MS,
-  LOUPE_SIZE,
-  loupeCropRect,
-  loupePlacement,
+  MAGNIFY_DEFAULT_ZOOM,
   normalizedCursorToDesktop,
+  stepMagnifyZoom,
   TRACKPAD_DOUBLE_TAP_MS,
   TRACKPAD_MOVE_SEND_MS,
   typedCharactersFromInput,
+  viewportZoomTransform,
 } from "../../mobileTrackpad";
 import { useDesktopSession } from "../DesktopSessionContext";
 
@@ -28,8 +27,8 @@ export function MobileTrackpadDeck({ active }: { active: boolean }) {
   const { snapshot, actions } = useDesktopSession();
   const deckRef = useRef<HTMLDivElement>(null);
   const padRef = useRef<HTMLDivElement>(null);
-  const loupeRef = useRef<HTMLCanvasElement>(null);
   const keyboardRef = useRef<HTMLInputElement>(null);
+  const cursorDotRef = useRef<HTMLDivElement>(null);
   const cursorRef = useRef({ nx: 0.5, ny: 0.5 });
   const pointersRef = useRef(new Map<number, PointerSample>());
   const lastTapAtRef = useRef(0);
@@ -37,15 +36,16 @@ export function MobileTrackpadDeck({ active }: { active: boolean }) {
   const lastTwoFingerYRef = useRef<number | null>(null);
   const twoFingerRef = useRef(false);
   const wheelScalerRef = useRef(createWheelScaler());
-  const loupeUntilRef = useRef(0);
+  const magnifyRef = useRef(false);
+  const zoomRef = useRef(MAGNIFY_DEFAULT_ZOOM);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [magnify, setMagnify] = useState(false);
-  const [loupeVisible, setLoupeVisible] = useState(false);
-  const [loupeStyle, setLoupeStyle] = useState({ left: 8, top: 8 });
-  const [cursorDot, setCursorDot] = useState<{ left: number; top: number } | null>(null);
+  const [zoom, setZoom] = useState(MAGNIFY_DEFAULT_ZOOM);
 
   const webrtcReady = snapshot.engine === "webrtc" && (snapshot.live || snapshot.status === "Live" || snapshot.status === "Stalled");
   const controlEnabled = webrtcReady && !snapshot.viewOnly;
+  magnifyRef.current = magnify;
+  zoomRef.current = zoom;
 
   const canvasEl = () => snapshot.canvas ?? document.querySelector<HTMLCanvasElement>(".mobile-desktop-embed canvas");
 
@@ -83,16 +83,27 @@ export function MobileTrackpadDeck({ active }: { active: boolean }) {
     actions?.sendRemote({ type: "key", key, down: false });
   };
 
-  const revealLoupe = () => {
-    loupeUntilRef.current = Date.now() + LOUPE_HOLD_MS;
-    setLoupeVisible(true);
+  const applyViewportZoom = () => {
+    const stage = document.querySelector<HTMLElement>(".mobile-desktop-zoom-stage");
+    if (!stage) return;
+    const next = viewportZoomTransform({
+      active: magnifyRef.current,
+      zoom: zoomRef.current,
+      nx: cursorRef.current.nx,
+      ny: cursorRef.current.ny,
+    });
+    stage.style.transform = next.transform;
+    stage.style.transformOrigin = next.transformOrigin;
   };
 
   const refreshOverlay = () => {
+    applyViewportZoom();
     const canvas = canvasEl();
     const deck = deckRef.current;
-    if (!canvas || !deck) {
-      setCursorDot(null);
+    const dot = cursorDotRef.current;
+    if (!dot) return;
+    if (!canvas || !deck || !webrtcReady) {
+      dot.style.display = "none";
       return;
     }
     const point = cursorOverlayPoint({
@@ -103,52 +114,33 @@ export function MobileTrackpadDeck({ active }: { active: boolean }) {
       sourceHeight: canvas.height || 1,
       containerRect: deck.getBoundingClientRect(),
     });
-    setCursorDot(point);
-    if (point) {
-      const deckRect = deck.getBoundingClientRect();
-      setLoupeStyle(
-        loupePlacement({
-          cursorX: point.left,
-          cursorY: point.top,
-          viewportWidth: deckRect.width,
-          viewportHeight: Math.max(deckRect.height, 180),
-        }),
-      );
+    if (!point) {
+      dot.style.display = "none";
+      return;
     }
+    dot.style.display = "block";
+    dot.style.left = `${point.left}px`;
+    dot.style.top = `${point.top}px`;
   };
 
   useEffect(() => {
-    if (!active) return;
-    let frame = 0;
-    const tick = () => {
-      refreshOverlay();
-      if (magnify && (loupeVisible || Date.now() < loupeUntilRef.current)) {
-        const canvas = canvasEl();
-        const loupe = loupeRef.current;
-        if (canvas && loupe && canvas.width > 0 && canvas.height > 0) {
-          const crop = loupeCropRect(canvas.width, canvas.height, cursorRef.current.nx, cursorRef.current.ny);
-          const ctx = loupe.getContext("2d");
-          if (ctx) {
-            ctx.imageSmoothingEnabled = false;
-            ctx.clearRect(0, 0, LOUPE_SIZE, LOUPE_SIZE);
-            ctx.drawImage(canvas, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, LOUPE_SIZE, LOUPE_SIZE);
-            ctx.strokeStyle = "rgba(255,255,255,0.92)";
-            ctx.lineWidth = 1;
-            ctx.beginPath();
-            ctx.moveTo(LOUPE_SIZE / 2, LOUPE_SIZE / 2 - 8);
-            ctx.lineTo(LOUPE_SIZE / 2, LOUPE_SIZE / 2 + 8);
-            ctx.moveTo(LOUPE_SIZE / 2 - 8, LOUPE_SIZE / 2);
-            ctx.lineTo(LOUPE_SIZE / 2 + 8, LOUPE_SIZE / 2);
-            ctx.stroke();
-          }
-        }
-        if (Date.now() >= loupeUntilRef.current && pointersRef.current.size === 0) setLoupeVisible(false);
-      }
-      frame = window.requestAnimationFrame(tick);
+    if (!active) {
+      applyViewportZoom();
+      return;
+    }
+    refreshOverlay();
+    const onResize = () => refreshOverlay();
+    window.addEventListener("resize", onResize);
+    const canvas = canvasEl();
+    const observer = canvas ? new ResizeObserver(onResize) : null;
+    if (canvas && observer) observer.observe(canvas);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      observer?.disconnect();
     };
-    frame = window.requestAnimationFrame(tick);
-    return () => window.cancelAnimationFrame(frame);
-  }, [active, loupeVisible, magnify, snapshot.canvas, snapshot.layout, snapshot.monitor, snapshot.monitors]);
+    // Overlay is driven by pointer events; this only resyncs after layout changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, magnify, zoom, snapshot.canvas, snapshot.layout, snapshot.monitor, snapshot.monitors, webrtcReady]);
 
   const moveCursor = (dx: number, dy: number) => {
     const canvas = canvasEl();
@@ -166,7 +158,7 @@ export function MobileTrackpadDeck({ active }: { active: boolean }) {
       lastMoveSentRef.current = now;
       sendMouse();
     }
-    if (magnify) revealLoupe();
+    refreshOverlay();
   };
 
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -185,7 +177,7 @@ export function MobileTrackpadDeck({ active }: { active: boolean }) {
       const points = [...pointersRef.current.values()];
       lastTwoFingerYRef.current = (points[0]!.y + points[1]!.y) / 2;
     }
-    if (magnify) revealLoupe();
+    refreshOverlay();
   };
 
   const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -207,7 +199,7 @@ export function MobileTrackpadDeck({ active }: { active: boolean }) {
         }
       }
       lastTwoFingerYRef.current = midY;
-      if (magnify) revealLoupe();
+      refreshOverlay();
       return;
     }
     moveCursor(dx, dy);
@@ -226,7 +218,7 @@ export function MobileTrackpadDeck({ active }: { active: boolean }) {
     if (controlEnabled && tap && twoFingerRef.current && pointersRef.current.size <= 1) {
       sendClick(2, 1);
       twoFingerRef.current = false;
-      if (magnify) revealLoupe();
+      refreshOverlay();
       return;
     }
     if (pointersRef.current.size > 0) return;
@@ -241,7 +233,7 @@ export function MobileTrackpadDeck({ active }: { active: boolean }) {
         lastTapAtRef.current = now;
       }
     }
-    if (magnify) revealLoupe();
+    refreshOverlay();
   };
 
   const toggleKeyboard = () => {
@@ -250,8 +242,28 @@ export function MobileTrackpadDeck({ active }: { active: boolean }) {
       setKeyboardOpen(false);
       return;
     }
+    if (snapshot.viewOnly) actions?.setViewOnly(false);
     setKeyboardOpen(true);
-    window.setTimeout(() => keyboardRef.current?.focus(), 0);
+    keyboardRef.current?.focus({ preventScroll: true });
+  };
+
+  const toggleMagnify = () => {
+    setMagnify((prev) => {
+      const next = !prev;
+      magnifyRef.current = next;
+      if (!next) {
+        zoomRef.current = MAGNIFY_DEFAULT_ZOOM;
+        setZoom(MAGNIFY_DEFAULT_ZOOM);
+      }
+      return next;
+    });
+  };
+
+  const bumpZoom = (direction: 1 | -1) => {
+    const next = stepMagnifyZoom(zoomRef.current, direction);
+    zoomRef.current = next;
+    setZoom(next);
+    applyViewportZoom();
   };
 
   return (
@@ -260,15 +272,28 @@ export function MobileTrackpadDeck({ active }: { active: boolean }) {
         <button className={`btn ${keyboardOpen ? "btn-accent" : ""}`} onClick={toggleKeyboard}>
           Keyboard
         </button>
-        <button className={`btn ${magnify ? "btn-accent" : ""}`} onClick={() => setMagnify((prev) => !prev)}>
+        <button className={`btn ${magnify ? "btn-accent" : ""}`} onClick={toggleMagnify}>
           Magnify
         </button>
-        <button className="btn" disabled={!controlEnabled} onClick={() => sendClick(0, 1)}>
-          Left Click
-        </button>
-        <button className="btn" disabled={!controlEnabled} onClick={() => sendClick(2, 1)}>
-          Right Click
-        </button>
+        {magnify ? (
+          <>
+            <button className="btn" onClick={() => bumpZoom(-1)} aria-label="Zoom out">
+              −
+            </button>
+            <button className="btn" onClick={() => bumpZoom(1)} aria-label="Zoom in">
+              +
+            </button>
+          </>
+        ) : (
+          <>
+            <button className="btn" disabled={!controlEnabled} onClick={() => sendClick(0, 1)}>
+              Left Click
+            </button>
+            <button className="btn" disabled={!controlEnabled} onClick={() => sendClick(2, 1)}>
+              Right Click
+            </button>
+          </>
+        )}
       </div>
 
       <input
@@ -317,11 +342,7 @@ export function MobileTrackpadDeck({ active }: { active: boolean }) {
         ) : null}
       </div>
 
-      {cursorDot && webrtcReady ? <div className="mobile-cursor-dot" style={{ left: cursorDot.left, top: cursorDot.top }} /> : null}
-
-      {magnify && loupeVisible ? (
-        <canvas ref={loupeRef} className="mobile-loupe" width={LOUPE_SIZE} height={LOUPE_SIZE} style={{ left: loupeStyle.left, top: loupeStyle.top }} />
-      ) : null}
+      <div ref={cursorDotRef} className="mobile-cursor-dot" style={{ display: "none" }} />
     </div>
   );
 }

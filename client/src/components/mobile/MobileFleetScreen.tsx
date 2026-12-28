@@ -244,8 +244,11 @@ export function MobileFleetScreen({
           </div>
         ) : null}
 
-        {members ? (
-          <div className="panel mt-4 p-3">
+      </main>
+
+      {members ? (
+        <div className="mobile-sheet" onClick={() => setMembers(null)}>
+          <div className="mobile-sheet-card max-h-[80vh] overflow-auto" onClick={(event) => event.stopPropagation()}>
             <div className="mb-3 flex items-center justify-between">
               <h2 className="font-semibold">ZeroTier members</h2>
               <button className="btn text-xs" onClick={() => setMembers(null)}>
@@ -277,8 +280,8 @@ export function MobileFleetScreen({
                 ))}
             </div>
           </div>
-        ) : null}
-      </main>
+        </div>
+      ) : null}
 
       {toolsOpen ? (
         <div className="mobile-sheet" onClick={() => setToolsOpen(false)}>

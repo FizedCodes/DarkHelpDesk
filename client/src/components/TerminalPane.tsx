@@ -18,10 +18,12 @@ export function TerminalPane({
   host,
   fill = false,
   runThisNonce = 0,
+  hideRunThisButton = false,
 }: {
   host: FriendHost;
   fill?: boolean;
   runThisNonce?: number;
+  hideRunThisButton?: boolean;
 }) {
   const { silentMode } = useSilent();
   const mountRef = useRef<HTMLDivElement>(null);
@@ -115,7 +117,7 @@ export function TerminalPane({
       convertEol: true,
       cursorBlink: true,
       fontFamily: 'Consolas, "Cascadia Mono", monospace',
-      fontSize: 13,
+      fontSize: window.innerWidth < 768 ? 11 : 13,
       theme: { background: "#090b0f", foreground: "#d5deea" },
     });
     const fit = new FitAddon();
@@ -157,9 +159,11 @@ export function TerminalPane({
         <button className="btn" onClick={disconnect}>
           Disconnect
         </button>
-        <button className="btn" onClick={() => setRunOpen((open) => !open)}>
-          Run This
-        </button>
+        {hideRunThisButton ? null : (
+          <button className="btn" onClick={() => setRunOpen((open) => !open)}>
+            Run This
+          </button>
+        )}
         {runStatus ? <span className="text-xs text-[var(--muted)]">{runStatus}</span> : null}
         <label className={`flex items-center gap-2 text-sm text-[var(--muted)] ${fill ? "" : "ml-auto"}`}>
           <input
@@ -187,7 +191,7 @@ export function TerminalPane({
               ref={fileRef}
               type="file"
               accept={RUN_ACCEPT}
-              className="text-xs"
+              className="w-full max-w-full text-xs"
               onChange={(event) => setRunFile(event.target.files?.[0] ?? null)}
             />
             <input

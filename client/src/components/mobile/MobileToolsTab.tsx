@@ -19,6 +19,22 @@ export function MobileToolsTab({ host }: { host: FriendHost }) {
   const { relayEnabled, toggleRelay } = useRelay();
   const { confirm } = useConfirm();
   const [cacheOpen, setCacheOpen] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const clearCache = async (kind: "webrtc" | "vnc") => {
+    setError(null);
+    try {
+      if (kind === "webrtc") await clearRemoteWebrtcCache(host.id);
+      else await clearRemoteVncCache(host.id);
+      setNotice(kind === "webrtc" ? "WebRTC cache cleared." : "VNC cache cleared.");
+    } catch (err) {
+      setNotice(null);
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCacheOpen(false);
+    }
+  };
 
   return (
     <div>
@@ -28,6 +44,8 @@ export function MobileToolsTab({ host }: { host: FriendHost }) {
           {relayEnabled ? "Low-Data ON" : "Low-Data OFF"}
         </button>
       </div>
+      {notice ? <p className="mb-3 text-sm text-[var(--ok)]">{notice}</p> : null}
+      {error ? <p className="mb-3 text-sm text-[var(--danger)]">{error}</p> : null}
       <div className="grid grid-cols-2 gap-2">
         {TOOLS.map((tool) => (
           <Link
@@ -38,7 +56,7 @@ export function MobileToolsTab({ host }: { host: FriendHost }) {
             {tool.label}
           </Link>
         ))}
-        <button className="panel flex min-h-[4.5rem] items-center justify-center px-3 py-4 text-center text-sm font-medium" onClick={() => setCacheOpen(true)}>
+        <button className="panel col-span-2 flex min-h-[4.5rem] items-center justify-center px-3 py-4 text-center text-sm font-medium" onClick={() => setCacheOpen(true)}>
           Clear Cache
         </button>
       </div>
@@ -56,8 +74,8 @@ export function MobileToolsTab({ host }: { host: FriendHost }) {
                   target: `${host.name} (${host.hostname})`,
                   confirmLabel: "Clear WebRTC Cache",
                 }).then((ok) => {
-                  if (ok) void clearRemoteWebrtcCache(host.id);
-                  setCacheOpen(false);
+                  if (ok) void clearCache("webrtc");
+                  else setCacheOpen(false);
                 });
               }}
             >
@@ -72,8 +90,8 @@ export function MobileToolsTab({ host }: { host: FriendHost }) {
                   target: `${host.name} (${host.hostname})`,
                   confirmLabel: "Clear VNC Cache",
                 }).then((ok) => {
-                  if (ok) void clearRemoteVncCache(host.id);
-                  setCacheOpen(false);
+                  if (ok) void clearCache("vnc");
+                  else setCacheOpen(false);
                 });
               }}
             >
