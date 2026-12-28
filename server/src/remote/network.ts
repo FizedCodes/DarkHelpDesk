@@ -1,7 +1,8 @@
+import net from "node:net";
 import type { Client } from "ssh2";
 import { execCommand, powershellCommand } from "../ssh/client.js";
 import { readLabZeroTierPathRaw } from "../zerotier/lab-peers.js";
-import { withSftp, sftpWriteFile, sftpReadFile } from "./sftp.js";
+import { withSftp, sftpWriteFile, sftpReadFile, sftpDelete } from "./sftp.js";
 import { buildNetworkVerdict, parseLinkSpeedMbps, parseWifiSignal, type RemoteDesktopReady } from "./verdict.js";
 
 export interface NetworkCheckResult {
@@ -40,9 +41,27 @@ export interface NetworkCheckResult {
   raw: string;
 }
 
+export const INSPECT_WATCHDOG_MS = 25_000;
+export const SFTP_BENCH_BYTES = 2 * 1024 * 1024;
+export const SFTP_BENCH_BYTES_LOW_DATA = 512 * 1024;
+export const TCP_RTT_PROBES = 4;
+export const DEFAULT_SSH_PORT = 22;
+
 export const INSPECT_SCRIPT = `
 $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
+$watchdog = [System.Threading.Timer]::new({ [Environment]::Exit(124) }, $null, 25000, [System.Threading.Timeout]::Infinite)
+try {
+function Convert-CurlMbps([string]$Text) {
+  if (-not $Text) { return $null }
+  if ($Text -notmatch '([0-9]+(?:\\.[0-9]+)?)\\s+([0-9]+(?:\\.[0-9]+)?)\\s+([0-9]+(?:\\.[0-9]+)?)') { return $null }
+  $bytes = [double]$matches[1]
+  $timeStartTransfer = [double]$matches[2]
+  $timeTotal = [double]$matches[3]
+  if ($bytes -le 0 -or $timeTotal -le 0) { return $null }
+  $transferSec = [Math]::Max($timeTotal - $timeStartTransfer, 0.05)
+  return [math]::Round((($bytes * 8) / 1000000) / $transferSec, 2)
+}
 function Convert-LinkMbps([string]$Text) {
   if (-not $Text) { return '' }
   if ($Text -match '([0-9]+(?:\\.[0-9]+)?)\\s*Gbps') { return [string]([math]::Round([double]$matches[1] * 1000, 2)) }
@@ -139,17 +158,35 @@ try {
 } catch {
   Write-Output 'HOP_DNS=fail'
 }
+$inetDone = $false
 try {
-  $sw = [Diagnostics.Stopwatch]::StartNew()
-  $resp = Invoke-WebRequest -Uri 'https://speed.cloudflare.com/__down?bytes=1500000' -TimeoutSec 5 -UseBasicParsing
-  $sw.Stop()
-  $bytes = [int64]$resp.RawContentLength
-  if ($sw.Elapsed.TotalSeconds -gt 0) {
-    $mbps = [math]::Round((($bytes * 8) / 1MB) / $sw.Elapsed.TotalSeconds, 2)
-  } else { $mbps = 0 }
-  Write-Output ("INET_MBPS=" + $mbps)
-} catch {
-  Write-Output 'INET_MBPS=fail'
+  $curlCmd = Get-Command curl.exe -ErrorAction SilentlyContinue
+  if ($curlCmd) {
+    $curlOut = & curl.exe -s -L --max-time 6 -o NUL -w "%{size_download} %{time_starttransfer} %{time_total}" "https://speed.cloudflare.com/__down?bytes=25000000" 2>$null
+    $mbps = Convert-CurlMbps ([string]$curlOut)
+    if ($null -ne $mbps) {
+      Write-Output ("INET_MBPS=" + $mbps)
+      $inetDone = $true
+    }
+  }
+} catch {}
+if (-not $inetDone) {
+  try {
+    $wc = New-Object System.Net.WebClient
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $payload = $wc.DownloadData('https://speed.cloudflare.com/__down?bytes=10000000')
+    $sw.Stop()
+    $bytes = [int64]$payload.LongLength
+    if ($sw.Elapsed.TotalSeconds -gt 0) {
+      $mbps = [math]::Round((($bytes * 8) / 1000000) / $sw.Elapsed.TotalSeconds, 2)
+    } else { $mbps = 0 }
+    Write-Output ("INET_MBPS=" + $mbps)
+  } catch {
+    Write-Output 'INET_MBPS=fail'
+  }
+}
+} finally {
+  if ($watchdog) { $watchdog.Dispose() }
 }
 `.trim();
 
@@ -161,19 +198,85 @@ export function parseAdapterType(raw: string): "Wi-Fi" | "Ethernet" | "Unknown" 
   return "Unknown";
 }
 
+export function parseCurlSpeedOutput(raw: string): { bytes: number; timeStartTransfer: number; timeTotal: number } | null {
+  const match = raw.trim().match(/([0-9]+(?:\.[0-9]+)?)\s+([0-9]+(?:\.[0-9]+)?)\s+([0-9]+(?:\.[0-9]+)?)/);
+  if (!match) return null;
+  const bytes = Number(match[1]);
+  const timeStartTransfer = Number(match[2]);
+  const timeTotal = Number(match[3]);
+  if (![bytes, timeStartTransfer, timeTotal].every((value) => Number.isFinite(value)) || bytes <= 0 || timeTotal <= 0) {
+    return null;
+  }
+  return { bytes, timeStartTransfer, timeTotal };
+}
+
+export function internetMbpsFromCurlTiming(bytes: number, timeStartTransfer: number, timeTotal: number): number | null {
+  if (![bytes, timeStartTransfer, timeTotal].every((value) => Number.isFinite(value)) || bytes <= 0 || timeTotal <= 0) {
+    return null;
+  }
+  const transferSec = Math.max(timeTotal - timeStartTransfer, 0.05);
+  return Number((((bytes * 8) / 1_000_000) / transferSec).toFixed(2));
+}
+
+export function internetMbpsFromCurlOutput(raw: string): number | null {
+  const parsed = parseCurlSpeedOutput(raw);
+  if (!parsed) return null;
+  return internetMbpsFromCurlTiming(parsed.bytes, parsed.timeStartTransfer, parsed.timeTotal);
+}
+
+export function summarizeLatencySamples(samples: number[]): { latencyMs: number; jitterMs: number } {
+  return {
+    latencyMs: average(samples),
+    jitterMs: samples.length > 1 ? average(samples.slice(1).map((value, idx) => Math.abs(value - samples[idx]!))) : 0,
+  };
+}
+
+export function sftpBenchmarkBytes(lowData = false): number {
+  return lowData ? SFTP_BENCH_BYTES_LOW_DATA : SFTP_BENCH_BYTES;
+}
+
+export function tcpConnectRttMs(host: string, port: number, timeoutMs = 3_000): Promise<number | null> {
+  return new Promise((resolve) => {
+    const started = process.hrtime.bigint();
+    const socket = net.createConnection({ host, port });
+    let settled = false;
+    const finish = (value: number | null) => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      resolve(value);
+    };
+    socket.setTimeout(timeoutMs);
+    socket.once("connect", () => {
+      const elapsedMs = Number(process.hrtime.bigint() - started) / 1e6;
+      finish(elapsedMs);
+    });
+    socket.once("timeout", () => finish(null));
+    socket.once("error", () => finish(null));
+  });
+}
+
+export async function measureTcpLatencySamples(
+  host: string,
+  port: number,
+  count = TCP_RTT_PROBES,
+): Promise<number[] | null> {
+  const samples: number[] = [];
+  for (let i = 0; i < count; i += 1) {
+    const sample = await tcpConnectRttMs(host, port);
+    if (sample === null) return null;
+    samples.push(sample);
+  }
+  return samples;
+}
+
 export async function runNetworkCheck(
   conn: Client,
-  options: { zerotierIp?: string; socks5Enabled?: boolean } = {},
+  options: { zerotierIp?: string; socks5Enabled?: boolean; sshPort?: number; lowData?: boolean } = {},
 ): Promise<NetworkCheckResult> {
-  const samples: number[] = [];
-  for (let i = 0; i < 4; i += 1) {
-    const started = Date.now();
-    await execCommand(conn, "echo dhd-ping", { timeoutMs: 10_000 });
-    samples.push(Date.now() - started);
-  }
-  const latencyMs = average(samples);
-  const jitterMs = samples.length > 1 ? average(samples.slice(1).map((value, idx) => Math.abs(value - samples[idx]))) : 0;
-  const sshMbps = await measureSftpThroughput(conn);
+  const samples = await measureLatencySamples(conn, options);
+  const { latencyMs, jitterMs } = summarizeLatencySamples(samples);
+  const sshMbps = await measureSftpThroughput(conn, options.lowData === true);
   const inspect = await execCommand(conn, powershellCommand(INSPECT_SCRIPT), { timeoutMs: 30_000 });
   const raw = `${inspect.stdout}\n${inspect.stderr}`.trim();
   const adapterType = parseAdapterType(raw);
@@ -267,17 +370,39 @@ export function parseZeroTierPath(raw: string): NetworkCheckResult["zerotier"] {
   };
 }
 
-async function measureSftpThroughput(conn: Client): Promise<number | null> {
-  const remote = "C:\\Windows\\Temp\\dt-speed.bin";
-  const payload = Buffer.alloc(256 * 1024, 7);
-  try {
+async function measureLatencySamples(
+  conn: Client,
+  options: { zerotierIp?: string; socks5Enabled?: boolean; sshPort?: number },
+): Promise<number[]> {
+  if (options.zerotierIp && options.socks5Enabled !== true) {
+    const port = options.sshPort && options.sshPort > 0 ? options.sshPort : DEFAULT_SSH_PORT;
+    const tcpSamples = await measureTcpLatencySamples(options.zerotierIp, port);
+    if (tcpSamples) return tcpSamples;
+  }
+  const samples: number[] = [];
+  for (let i = 0; i < TCP_RTT_PROBES; i += 1) {
     const started = Date.now();
-    await withSftp(conn, async (sftp) => {
-      await sftpWriteFile(sftp, remote, payload);
-      await sftpReadFile(sftp, remote);
+    await execCommand(conn, "echo dhd-ping", { timeoutMs: 10_000 });
+    samples.push(Date.now() - started);
+  }
+  return samples;
+}
+
+async function measureSftpThroughput(conn: Client, lowData = false): Promise<number | null> {
+  const remote = "C:\\Windows\\Temp\\dt-speed.bin";
+  const payload = Buffer.alloc(sftpBenchmarkBytes(lowData), 7);
+  try {
+    return await withSftp(conn, async (sftp) => {
+      try {
+        const started = Date.now();
+        await sftpWriteFile(sftp, remote, payload);
+        await sftpReadFile(sftp, remote);
+        const seconds = Math.max((Date.now() - started) / 1000, 0.001);
+        return Number((((payload.length * 2 * 8) / 1_000_000) / seconds).toFixed(2));
+      } finally {
+        await sftpDelete(sftp, remote, false).catch(() => undefined);
+      }
     });
-    const seconds = Math.max((Date.now() - started) / 1000, 0.001);
-    return Number((((payload.length * 2 * 8) / 1_000_000) / seconds).toFixed(2));
   } catch {
     return null;
   } finally {

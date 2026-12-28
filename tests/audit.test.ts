@@ -61,7 +61,8 @@ describe("silent one-shot tasks never show a window", () => {
   it("network check suppresses progress output and guards netsh wlan location prompts", () => {
     expect(INSPECT_SCRIPT).toContain("$ProgressPreference = 'SilentlyContinue'");
     expect(INSPECT_SCRIPT).toContain("ConsentStore\\location");
-    expect(INSPECT_SCRIPT).toContain("-UseBasicParsing");
+    expect(INSPECT_SCRIPT).toContain("curl.exe");
+    expect(INSPECT_SCRIPT).toContain("[Environment]::Exit(124)");
   });
 });
 
