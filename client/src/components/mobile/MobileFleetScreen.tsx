@@ -7,7 +7,13 @@ import { hostToInput } from "../../types";
 import { useConfirm } from "../ConfirmDialog";
 import { HostForm } from "../HostForm";
 import { useHosts } from "../HostContext";
+import { LAN_SCAN_STAGES, StageLoader } from "../StageLoader";
+import { LanDiscoveryPanel } from "../LanDiscoveryPanel";
+import { LanExpiryBadge } from "../LanExpiryBadge";
 import { ProgressBanner } from "../ProgressBanner";
+import { RevokeSupportModal } from "../RevokeSupportModal";
+import { SetupScriptModal } from "../SetupScriptModal";
+import { useLanFleet } from "../useLanFleet";
 
 export function MobileFleetScreen({
   authEnabled,
@@ -28,6 +34,7 @@ export function MobileFleetScreen({
   const [menuHostId, setMenuHostId] = useState<string | null>(null);
   const [naOpen, setNaOpen] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
+  const lan = useLanFleet(hosts, reloadHosts);
 
   const hiddenHosts = useMemo(() => hosts.filter((host) => host.hidden), [hosts]);
   const onlineCount = useMemo(() => visibleHosts.filter((host) => host.status?.online).length, [visibleHosts]);
@@ -154,9 +161,28 @@ export function MobileFleetScreen({
         </div>
       </header>
       <main className="mobile-main">
+        <div className="mb-3 flex flex-wrap gap-2">
+          <button className="btn text-xs" onClick={() => void lan.scanLan()} disabled={lan.scanning}>
+            {lan.scanning ? "Scanning..." : "Scan LAN"}
+          </button>
+          <button className="btn text-xs" onClick={() => lan.setSetupOpen(true)}>
+            Setup Script (.bat)
+          </button>
+        </div>
         <ProgressBanner active={refreshing} label="Probing SSH reachability for every PC" />
         <ProgressBanner active={discovering} label="Fetching authorized ZeroTier members" />
+        <StageLoader active={lan.scanning} stages={LAN_SCAN_STAGES} detail="Scanning the local subnet" compact />
         {error ? <p className="mb-3 text-sm text-[var(--danger)]">{error}</p> : null}
+        {lan.error ? <p className="mb-3 text-sm text-[var(--danger)]">{lan.error}</p> : null}
+        {lan.devices ? (
+          <LanDiscoveryPanel
+            devices={lan.devices}
+            sshUser={lan.sshUser}
+            onSshUser={lan.setSshUser}
+            onAdd={(device) => void lan.addLanHost(device)}
+            onClose={lan.closeDevices}
+          />
+        ) : null}
 
         {visibleHosts.length === 0 ? (
           <div className="panel p-6 text-center text-[var(--muted)]">
@@ -179,6 +205,7 @@ export function MobileFleetScreen({
                         {host.status?.online ? `Online${host.status.latencyMs != null ? ` · ${Math.round(host.status.latencyMs)} ms` : ""}` : "Offline"}
                       </span>
                       {host.status?.activeRouteLabel ? <span className="badge">via {host.status.activeRouteLabel}</span> : <span className="badge">via Direct</span>}
+                      <LanExpiryBadge host={host} />
                       {devices[host.id]?.locked === true ? <span className="badge">Locked</span> : null}
                       {devices[host.id]?.locked === false ? <span className="badge">Unlocked</span> : null}
                       {devices[host.id]?.lidClosed === true ? <span className="badge">Lid Closed</span> : null}
@@ -208,6 +235,9 @@ export function MobileFleetScreen({
                     </button>
                     <button className="btn btn-danger text-xs" onClick={() => void removeHost(host)}>
                       Remove
+                    </button>
+                    <button className="btn btn-danger text-xs" onClick={() => lan.setRevokeHost(host)}>
+                      Revoke / Uninstall
                     </button>
                   </div>
                 ) : null}
@@ -305,6 +335,10 @@ export function MobileFleetScreen({
         </div>
       ) : null}
 
+      {lan.setupOpen ? <SetupScriptModal onClose={() => lan.setSetupOpen(false)} /> : null}
+      {lan.revokeHost ? (
+        <RevokeSupportModal host={lan.revokeHost} onClose={() => lan.setRevokeHost(null)} onDone={reloadHosts} />
+      ) : null}
       {editing ? (
         <HostForm
           initial={editing === "new" || !editing.id ? (editing === "new" ? undefined : editing) : editing}

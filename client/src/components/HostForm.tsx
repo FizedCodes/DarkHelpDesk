@@ -71,7 +71,7 @@ export function HostForm({
             <input className="input mt-1" value={form.hostname} onChange={(e) => set("hostname", e.target.value)} required />
           </label>
           <label className="text-sm">
-            ZeroTier IP
+            {form.connectionMode === "lan" ? "LAN IP" : form.connectionMode === "tailscale" ? "Tailscale IP" : "ZeroTier IP"}
             <input
               className="input mt-1 mono"
               value={form.zerotierIp}

@@ -1,6 +1,7 @@
 export type SshRouteId = "grokbot" | "lab";
 export type SshRouteMode = "auto" | SshRouteId;
 export type HostRouteOverride = "inherit" | SshRouteMode;
+export type ConnectionMode = "zerotier" | "lan" | "tailscale";
 
 export interface RouteEndpoint {
   host: string;
@@ -22,6 +23,9 @@ export interface FriendHost {
   sshPort: number;
   sshKeyPath: string;
   notes: string;
+  connectionMode?: ConnectionMode;
+  lanExpiryDays?: number;
+  lastConnectedAt?: string;
   routes: {
     lab: RouteEndpoint;
     grokbot: RouteEndpoint | null;

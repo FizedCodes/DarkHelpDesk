@@ -34,7 +34,10 @@ import { WebrtcProgressStore } from "./remote/webrtc-progress.js";
 import { fetchZeroTierMembers } from "./zerotier/discover.js";
 import { RemotePathError } from "./remote/winpath.js";
 import { SshGateway } from "./ssh/client.js";
-import type { EnvConfig, SshRouteMode } from "./types.js";
+import type { EnvConfig, FriendHost, SshRouteMode } from "./types.js";
+import { discoverLan, type LanDiscoveryResult } from "./lanDiscovery.js";
+import { noteLanConnection } from "./lanExpiry.js";
+import { registerLanRoutes } from "./lanRoutes.js";
 
 export interface AppContext {
   env: EnvConfig;
@@ -50,6 +53,7 @@ export interface AppContext {
   screenshots: ScreenshotCache;
   deviceCache: Map<string, { at: number; device: DeviceIdentity }>;
   inflight: Map<string, Promise<unknown>>;
+  discoverLan: (hosts: FriendHost[]) => Promise<LanDiscoveryResult>;
 }
 
 export async function createContext(env: EnvConfig): Promise<AppContext> {
@@ -65,6 +69,9 @@ export async function createContext(env: EnvConfig): Promise<AppContext> {
   const jobs = new JobStore();
   const auth = new AuthService(env.dashboardPin, env.sessionSecret);
   const ssh = new SshGateway(dashboard, env.probeTimeoutMs);
+  ssh.setOnConnected((host, conn) => {
+    void noteLanConnection(host, conn, hosts);
+  });
   probes.setLiveSshCheck((hostId) => ssh.hasLiveConnection(hostId));
   const screenshots = new ScreenshotCache(env.screenshotCacheDir);
   await screenshots.ensure();
@@ -101,6 +108,7 @@ export async function createContext(env: EnvConfig): Promise<AppContext> {
     screenshots,
     deviceCache: new Map(),
     inflight: new Map(),
+    discoverLan: (known) => discoverLan(known),
   };
 }
 
@@ -661,6 +669,7 @@ export function createApp(ctx: AppContext): express.Express {
 
   registerRemoteRoutes(app, ctx, ctx.remote);
   registerProcessRoutes(app, ctx);
+  registerLanRoutes(app, ctx);
 
   app.use("/api/tunnels/:id/proxy", (req, res, next) => {
     void proxyTunnelHttp(ctx.remote.tunnels, String(req.params.id), req, res).catch(next);

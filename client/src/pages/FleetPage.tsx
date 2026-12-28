@@ -8,7 +8,12 @@ import { useHosts } from "../components/HostContext";
 import { Lightbox } from "../components/Lightbox";
 import { LogView } from "../components/LogView";
 import { ProgressBanner } from "../components/ProgressBanner";
-import { FIXES_STAGES, SCREENSHOT_STAGES, StageLoader } from "../components/StageLoader";
+import { FIXES_STAGES, LAN_SCAN_STAGES, SCREENSHOT_STAGES, StageLoader } from "../components/StageLoader";
+import { LanDiscoveryPanel } from "../components/LanDiscoveryPanel";
+import { LanExpiryBadge } from "../components/LanExpiryBadge";
+import { RevokeSupportModal } from "../components/RevokeSupportModal";
+import { SetupScriptModal } from "../components/SetupScriptModal";
+import { useLanFleet } from "../components/useLanFleet";
 import { useRelay } from "../components/RelayContext";
 import { useSilent } from "../components/SilentContext";
 import { useToolsDock } from "../components/ToolsDockContext";
@@ -48,6 +53,7 @@ export function FleetPage() {
   const [naOpen, setNaOpen] = useState(false);
   const [devices, setDevices] = useState<Record<string, DeviceIdentity>>({});
   const scanSource = useRef<EventSource | null>(null);
+  const lan = useLanFleet(hosts, reloadHosts);
 
   useEffect(() => {
     return () => {
@@ -222,6 +228,12 @@ export function FleetPage() {
           <button className="btn" onClick={() => void refresh()} disabled={refreshing}>
             {refreshing ? "Refreshing..." : "Refresh Status"}
           </button>
+          <button className="btn" onClick={() => void lan.scanLan()} disabled={lan.scanning}>
+            {lan.scanning ? "Scanning..." : "Scan LAN"}
+          </button>
+          <button className="btn" onClick={() => lan.setSetupOpen(true)}>
+            Setup Script (.bat)
+          </button>
           <button className="btn" onClick={() => void discover()} disabled={discovering}>
             {discovering ? "Discovering..." : "Sync / Discover from ZeroTier"}
           </button>
@@ -232,7 +244,9 @@ export function FleetPage() {
       </div>
       <ProgressBanner active={refreshing} label="Probing SSH reachability for every PC" />
       <ProgressBanner active={discovering} label="Fetching authorized ZeroTier members" />
+      <StageLoader active={lan.scanning} stages={LAN_SCAN_STAGES} detail="Scanning the local subnet" />
       {error ? <p className="mb-3 text-sm text-[var(--danger)]">{error}</p> : null}
+      {lan.error ? <p className="mb-3 text-sm text-[var(--danger)]">{lan.error}</p> : null}
 
       {active ? (
         <div className="panel mb-4 p-4">
@@ -349,6 +363,7 @@ export function FleetPage() {
                       {host.status?.online ? `Online${host.status.latencyMs != null ? ` · ${Math.round(host.status.latencyMs)} ms` : ""}` : "Offline"}
                     </span>
                     {host.status?.activeRouteLabel ? <span className="badge">via {host.status.activeRouteLabel}</span> : null}
+                    <LanExpiryBadge host={host} />
                     {devices[host.id]?.locked === true ? <span className="badge">Locked</span> : null}
                     {devices[host.id]?.locked === false ? <span className="badge">Unlocked</span> : null}
                     {devices[host.id]?.lidClosed === true ? <span className="badge">Lid Closed</span> : null}
@@ -370,6 +385,9 @@ export function FleetPage() {
                   </button>
                   <button className="btn btn-danger" onClick={() => void removeHost(host)}>
                     Remove
+                  </button>
+                  <button className="btn btn-danger" onClick={() => lan.setRevokeHost(host)}>
+                    Revoke / Uninstall
                   </button>
                 </div>
               </article>
@@ -439,6 +457,16 @@ export function FleetPage() {
               ))}
           </div>
         </div>
+      ) : null}
+
+      {lan.devices ? (
+        <LanDiscoveryPanel
+          devices={lan.devices}
+          sshUser={lan.sshUser}
+          onSshUser={lan.setSshUser}
+          onAdd={(device) => void lan.addLanHost(device)}
+          onClose={lan.closeDevices}
+        />
       ) : null}
 
       {editing ? (
@@ -559,6 +587,10 @@ export function FleetPage() {
       ) : null}
 
       {lightbox ? <Lightbox src={lightbox} onClose={() => setLightbox(null)} /> : null}
+      {lan.setupOpen ? <SetupScriptModal onClose={() => lan.setSetupOpen(false)} /> : null}
+      {lan.revokeHost ? (
+        <RevokeSupportModal host={lan.revokeHost} onClose={() => lan.setRevokeHost(null)} onDone={reloadHosts} />
+      ) : null}
     </div>
   );
 }

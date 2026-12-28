@@ -170,6 +170,18 @@ select {
   border-color: #5a2830;
 }
 
+.badge-warn {
+  color: #ffe0a3;
+  background: #3a2c12;
+  border-color: #8a6420;
+}
+
+.badge-expired {
+  color: #ffc9cd;
+  background: #3a1218;
+  border-color: #8a2430;
+}
+
 .log-view {
   background: #090b0f;
   border: 1px solid var(--line);

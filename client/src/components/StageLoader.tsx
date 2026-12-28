@@ -6,6 +6,7 @@ export const FIXES_STAGES = ["Connecting host", "Running diagnostics", "Collecti
 export const FILES_STAGES = ["Connecting SFTP", "Listing directory", "Syncing metadata", "Ready"] as const;
 export const PROCESSES_STAGES = ["Querying host", "Reading processes", "Measuring RAM/CPU", "Ready"] as const;
 export const SCREENSHOT_STAGES = ["Signaling host", "Capturing frame", "Encoding PNG", "Saving archive"] as const;
+export const LAN_SCAN_STAGES = ["Detecting local subnet", "Sweeping ARP & hosts", "Probing SSH port 22", "Matching fleet"] as const;
 
 export function clampStage(stage: number, total: number): number {
   if (!Number.isFinite(stage)) return 1;

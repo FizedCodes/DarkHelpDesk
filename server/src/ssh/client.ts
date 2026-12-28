@@ -151,6 +151,24 @@ export const SSH_KEEPALIVE_COUNT_MAX = 6;
 export class SshGateway {
   private readonly pool = new Map<string, PooledSsh>();
   private readonly pending = new Map<string, Promise<PooledSsh>>();
+  private readonly lanSeenAt = new Map<string, number>();
+  private onConnected?: (host: FriendHost, conn: Client) => void;
+
+  setOnConnected(hook: ((host: FriendHost, conn: Client) => void) | undefined): void {
+    this.onConnected = hook;
+  }
+
+  private noteLanSession(host: FriendHost, conn: Client): void {
+    if (host.connectionMode !== "lan" || !this.onConnected) return;
+    const now = Date.now();
+    if (now - (this.lanSeenAt.get(host.id) ?? 0) < 60_000) return;
+    this.lanSeenAt.set(host.id, now);
+    try {
+      this.onConnected(host, conn);
+    } catch {
+      // Sliding expiry must not fail the SSH session that triggered it.
+    }
+  }
 
   constructor(
     private readonly dashboard: DashboardStore,
@@ -195,6 +213,7 @@ export class SshGateway {
       }
       try {
         const conn = await connectAttempt(attempt, host.sshUsername, key, this.connectTimeoutMs, onProgress);
+        this.noteLanSession(host, conn);
         return {
           conn,
           route: attempt.id,
@@ -232,6 +251,7 @@ export class SshGateway {
     const existing = this.pool.get(host.id);
     if (existing && !existing.closed) {
       this.hold(existing);
+      this.noteLanSession(host, existing.conn);
       return existing;
     }
     const inflight = this.pending.get(host.id);

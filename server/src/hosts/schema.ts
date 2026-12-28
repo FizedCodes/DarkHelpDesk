@@ -1,5 +1,6 @@
 import { z } from "zod";
-import type { FriendHost, HostRouteOverride, RouteEndpoint, SshRouteId } from "../types.js";
+import { isPrivateLanIp, isTailscaleIp } from "../lanDiscovery.js";
+import type { ConnectionMode, FriendHost, HostRouteOverride, RouteEndpoint, SshRouteId } from "../types.js";
 
 const octet = "(?:25[0-5]|2[0-4]\\d|1?\\d?\\d)";
 export const ZEROTIER_IP_RE = new RegExp(`^10\\.241\\.${octet}\\.${octet}$`);
@@ -22,14 +23,16 @@ export const hostInputSchema = z
   .object({
     name: z.string().trim().min(1).max(80),
     hostname: z.string().trim().min(1).max(63).regex(hostnameRe, "Hostname contains invalid characters"),
-    zerotierIp: z
-      .string()
-      .trim()
-      .regex(ZEROTIER_IP_RE, "ZeroTier IP must be in 10.241.0.0/16"),
+    zerotierIp: z.string().trim().min(1).max(64),
     sshUsername: z.string().trim().min(1).max(64).regex(usernameRe, "SSH username contains invalid characters"),
     sshPort: z.coerce.number().int().min(1).max(65535).default(22),
     sshKeyPath: z.string().trim().min(1).max(500),
     notes: z.string().max(2000).default(""),
+    connectionMode: z.enum(["zerotier", "lan", "tailscale"]).optional().default("zerotier"),
+    lanExpiryDays: z.union([z.coerce.number().int().min(1).max(365), z.null()]).optional(),
+    lastConnectedAt: z
+      .union([z.string().trim().max(40).regex(/^\d{4}-\d{2}-\d{2}T[0-9:.]+Z$/), z.null()])
+      .optional(),
     routes: z
       .object({
         lab: routeEndpointSchema.optional(),
@@ -40,6 +43,18 @@ export const hostInputSchema = z
     primaryRoute: z.enum(["grokbot", "lab"]).default("lab"),
     autoFailover: z.boolean().default(true),
     hidden: z.boolean().optional().default(false),
+  })
+  .superRefine((value, ctx) => {
+    const mode = value.connectionMode ?? "zerotier";
+    if (mode === "zerotier" && !ZEROTIER_IP_RE.test(value.zerotierIp)) {
+      ctx.addIssue({ code: "custom", path: ["zerotierIp"], message: "ZeroTier IP must be in 10.241.0.0/16" });
+    }
+    if (mode === "lan" && !isPrivateLanIp(value.zerotierIp)) {
+      ctx.addIssue({ code: "custom", path: ["zerotierIp"], message: "LAN IP must be a private IPv4 address" });
+    }
+    if (mode === "tailscale" && !isTailscaleIp(value.zerotierIp)) {
+      ctx.addIssue({ code: "custom", path: ["zerotierIp"], message: "Tailscale IP must be in 100.64.0.0/10" });
+    }
   })
   .transform((value) => normalizeHostInput(value));
 
@@ -71,6 +86,9 @@ export function normalizeHostInput(value: {
   sshPort: number;
   sshKeyPath: string;
   notes: string;
+  connectionMode?: ConnectionMode;
+  lanExpiryDays?: number | null;
+  lastConnectedAt?: string | null;
   routes?: {
     lab?: RouteEndpoint;
     grokbot?: RouteEndpoint | null;
@@ -82,6 +100,8 @@ export function normalizeHostInput(value: {
 }): HostInput {
   const lab = value.routes?.lab ?? { host: value.zerotierIp, port: value.sshPort };
   const grokbot = value.routes?.grokbot ?? null;
+  const connectionMode = value.connectionMode ?? "zerotier";
+  const lanExpiryDays = value.lanExpiryDays ?? (connectionMode === "lan" ? 30 : undefined);
   return {
     name: value.name,
     hostname: value.hostname,
@@ -90,6 +110,9 @@ export function normalizeHostInput(value: {
     sshPort: value.sshPort,
     sshKeyPath: value.sshKeyPath,
     notes: value.notes,
+    connectionMode,
+    lanExpiryDays,
+    lastConnectedAt: value.lastConnectedAt ?? undefined,
     routes: { lab, grokbot },
     routeOverride: value.routeOverride,
     primaryRoute: value.primaryRoute,
