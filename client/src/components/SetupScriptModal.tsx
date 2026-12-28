@@ -9,6 +9,7 @@ export function SetupScriptModal({ onClose }: { onClose: () => void }) {
   const [payload, setPayload] = useState<SetupScriptPayload | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [variant, setVariant] = useState<"interactive" | "headless">("interactive");
 
   useEffect(() => {
     let cancel = false;
@@ -16,6 +17,7 @@ export function SetupScriptModal({ onClose }: { onClose: () => void }) {
       const params = new URLSearchParams();
       if (seeded && labLanIp.trim()) params.set("labLanIp", labLanIp.trim());
       if (seeded && networkId.trim()) params.set("zerotierNetworkId", networkId.trim());
+      if (variant === "headless") params.set("variant", "headless");
       void api<SetupScriptPayload>(`/api/setup-script?${params.toString()}`)
         .then((data) => {
           if (cancel) return;
@@ -35,7 +37,7 @@ export function SetupScriptModal({ onClose }: { onClose: () => void }) {
       cancel = true;
       window.clearTimeout(timer);
     };
-  }, [labLanIp, networkId, seeded]);
+  }, [labLanIp, networkId, seeded, variant]);
 
   const download = () => {
     if (!payload?.script) return;
@@ -43,7 +45,7 @@ export function SetupScriptModal({ onClose }: { onClose: () => void }) {
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = payload.filename || "DarkTech-Support-Setup.bat";
+    link.download = payload.filename || (variant === "headless" ? "DarkTech-Quick-Connect.bat" : "DarkTech-Support-Setup.bat");
     link.click();
     URL.revokeObjectURL(url);
   };
@@ -60,17 +62,35 @@ export function SetupScriptModal({ onClose }: { onClose: () => void }) {
         <div className="mb-3 flex items-start justify-between gap-3">
           <div>
             <h2 className="text-lg font-semibold">Setup Script (.bat)</h2>
-            <p className="text-sm text-[var(--muted)]">Three install modes. Revoke stays on the dashboard.</p>
+            <p className="text-sm text-[var(--muted)]">
+              {variant === "headless"
+                ? "Quick Connect prepares SSH and a temporary LAN rule. Linking happens on the dashboard."
+                : "Three install modes. Revoke stays on the dashboard."}
+            </p>
           </div>
           <button className="btn" onClick={onClose}>
             Close
           </button>
         </div>
-        <ol className="mb-4 grid gap-2 text-sm">
-          <li className="rounded-lg border border-[var(--line)] px-3 py-2">[1] Local Network (LAN) — 30-Day Auto-Expiry (Software KVM)</li>
-          <li className="rounded-lg border border-[var(--line)] px-3 py-2">[2] ZeroTier (Remote Support — Isolated)</li>
-          <li className="rounded-lg border border-[var(--line)] px-3 py-2">[3] Tailscale (Personal / Trusted)</li>
-        </ol>
+        <div className="mb-4 flex flex-wrap gap-2">
+          <button className={`btn ${variant === "interactive" ? "btn-accent" : ""}`} onClick={() => setVariant("interactive")}>
+            Interactive 3-Mode (.bat)
+          </button>
+          <button className={`btn ${variant === "headless" ? "btn-accent" : ""}`} onClick={() => setVariant("headless")}>
+            Headless Quick-Connect (.bat)
+          </button>
+        </div>
+        {variant === "interactive" ? (
+          <ol className="mb-4 grid gap-2 text-sm">
+            <li className="rounded-lg border border-[var(--line)] px-3 py-2">[1] Local Network (LAN) — 30-Day Auto-Expiry (Software KVM)</li>
+            <li className="rounded-lg border border-[var(--line)] px-3 py-2">[2] ZeroTier (Remote Support — Isolated)</li>
+            <li className="rounded-lg border border-[var(--line)] px-3 py-2">[3] Tailscale (Personal / Trusted)</li>
+          </ol>
+        ) : (
+          <p className="mb-4 text-sm text-[var(--muted)]">
+            Double-click DarkTech-Quick-Connect.bat on the target PC, approve the elevation prompt, and wait. There is no mode menu.
+          </p>
+        )}
         <div className="grid gap-3 md:grid-cols-2">
           <label className="text-sm">
             Lab LAN IP

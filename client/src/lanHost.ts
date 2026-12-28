@@ -11,12 +11,29 @@ export interface LanDevice {
 
 export interface SetupScriptPayload {
   filename: string;
+  variant?: "interactive" | "headless";
   labLanIp: string;
   labZeroTierIp: string;
   zerotierNetworkId: string;
   publicKeySource: string;
   placeholder: boolean;
   script: string;
+}
+
+export interface OnboardInventory {
+  hostname: string;
+  username: string;
+  lanIp: string | null;
+  openSshInstalled: boolean;
+  openSshRunning: boolean;
+  zerotierInstalled: boolean;
+  zerotierJoined: boolean;
+  zerotierIp: string | null;
+  tailscaleInstalled: boolean;
+  tailscaleConnected: boolean;
+  tailscaleIp: string | null;
+  alreadyInFleet: boolean;
+  existingHostId: string | null;
 }
 
 export function lanHostname(device: { hostname: string | null; ip: string }): string {

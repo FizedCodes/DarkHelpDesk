@@ -5,12 +5,14 @@ export function LanDiscoveryPanel({
   sshUser,
   onSshUser,
   onAdd,
+  onHeadless,
   onClose,
 }: {
   devices: LanDevice[];
   sshUser: string;
   onSshUser: (value: string) => void;
   onAdd: (device: LanDevice) => void;
+  onHeadless: (device: LanDevice) => void;
   onClose: () => void;
 }) {
   return (
@@ -39,6 +41,11 @@ export function LanDiscoveryPanel({
               <span className={`badge ${device.sshOpen && !device.alreadyInFleet ? "badge-online" : ""}`}>
                 {device.alreadyInFleet ? "In Fleet" : device.sshOpen ? "SSH Ready" : "No SSH"}
               </span>
+              {device.sshOpen ? (
+                <button className="btn" onClick={() => onHeadless(device)}>
+                  Headless Setup
+                </button>
+              ) : null}
               {device.alreadyInFleet ? null : (
                 <button className="btn btn-accent" onClick={() => onAdd(device)}>
                   Add as LAN Host

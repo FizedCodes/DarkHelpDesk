@@ -54,6 +54,7 @@ export interface AppContext {
   deviceCache: Map<string, { at: number; device: DeviceIdentity }>;
   inflight: Map<string, Promise<unknown>>;
   discoverLan: (hosts: FriendHost[]) => Promise<LanDiscoveryResult>;
+  onboardExec?: (target: { host: string; port: number; username: string }, script: string) => Promise<{ stdout: string }>;
 }
 
 export async function createContext(env: EnvConfig): Promise<AppContext> {

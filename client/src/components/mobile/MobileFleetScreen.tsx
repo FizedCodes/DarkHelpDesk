@@ -8,6 +8,7 @@ import { useConfirm } from "../ConfirmDialog";
 import { HostForm } from "../HostForm";
 import { useHosts } from "../HostContext";
 import { LAN_SCAN_STAGES, StageLoader } from "../StageLoader";
+import { HeadlessOnboardModal } from "../HeadlessOnboardModal";
 import { LanDiscoveryPanel } from "../LanDiscoveryPanel";
 import { LanExpiryBadge } from "../LanExpiryBadge";
 import { ProgressBanner } from "../ProgressBanner";
@@ -168,6 +169,9 @@ export function MobileFleetScreen({
           <button className="btn text-xs" onClick={() => lan.setSetupOpen(true)}>
             Setup Script (.bat)
           </button>
+          <button className="btn text-xs" onClick={() => lan.openOnboard()}>
+            Headless Onboard
+          </button>
         </div>
         <ProgressBanner active={refreshing} label="Probing SSH reachability for every PC" />
         <ProgressBanner active={discovering} label="Fetching authorized ZeroTier members" />
@@ -180,6 +184,7 @@ export function MobileFleetScreen({
             sshUser={lan.sshUser}
             onSshUser={lan.setSshUser}
             onAdd={(device) => void lan.addLanHost(device)}
+            onHeadless={(device) => lan.openOnboard(`${device.ip}:22`, lan.sshUser)}
             onClose={lan.closeDevices}
           />
         ) : null}
@@ -336,6 +341,20 @@ export function MobileFleetScreen({
       ) : null}
 
       {lan.setupOpen ? <SetupScriptModal onClose={() => lan.setSetupOpen(false)} /> : null}
+      {lan.onboardOpen ? (
+        <HeadlessOnboardModal
+          initialTarget={lan.onboardTarget}
+          initialUsername={lan.onboardUsername}
+          sshKeyPath={lan.sshKeyPath}
+          onClose={lan.closeOnboard}
+          onLinked={reloadHosts}
+          onOpenConsole={(host) => {
+            setHost(host.id);
+            navigate(mobileDrillHref(host.id, "console"));
+            lan.closeOnboard();
+          }}
+        />
+      ) : null}
       {lan.revokeHost ? (
         <RevokeSupportModal host={lan.revokeHost} onClose={() => lan.setRevokeHost(null)} onDone={reloadHosts} />
       ) : null}

@@ -1,5 +1,5 @@
 import { powershellCommand, type RemoteCommand } from "./ssh/client.js";
-import { PUBLIC_KEY_MARKER } from "./setupScript.js";
+import { PUBLIC_KEY_MARKER, sshKeyBlob } from "./setupScript.js";
 
 export const UNINSTALL_STEP_NAMES = [
   "Remove DarkTech SSH public key lines from administrators_authorized_keys and user authorized_keys",
@@ -25,14 +25,16 @@ export interface UninstallResult {
 
 export function buildUninstallScript(publicKey: string): string {
   const key = publicKey.replace(/'/g, "''");
+  const blob = sshKeyBlob(publicKey).replace(/'/g, "''");
   return [
     "$ErrorActionPreference = 'Continue'",
     `$exact = '${key}'`,
     `$marker = '${PUBLIC_KEY_MARKER}'`,
+    `$blob = '${blob}'`,
     "function Remove-DarkTechKey([string]$Path) {",
     "  if (-not (Test-Path -LiteralPath $Path)) { Write-Output \"STEP key skip $Path\"; return }",
     "  $lines = @(Get-Content -LiteralPath $Path -ErrorAction SilentlyContinue)",
-    "  $kept = @($lines | Where-Object { $_ -and ($_ -notmatch [regex]::Escape($marker)) -and ($_ -ne $exact) })",
+    "  $kept = @($lines | Where-Object { $_ -and ($_ -notmatch [regex]::Escape($marker)) -and ($_ -ne $exact) -and ((-not $blob) -or ($_ -notlike ('*' + $blob + '*'))) })",
     "  Set-Content -LiteralPath $Path -Value $kept -Encoding ascii",
     "  Write-Output \"STEP key ok $Path\"",
     "}",

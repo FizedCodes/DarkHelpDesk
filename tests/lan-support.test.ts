@@ -30,10 +30,18 @@ import {
 import { parseHostInput } from "../server/src/hosts/schema.js";
 import { HostStore } from "../server/src/hosts/store.js";
 import {
+  buildOnboardApplyScript,
+  parseOnboardInventory,
+  parseOnboardTarget,
+} from "../server/src/pendingOnboard.js";
+import {
+  dedupeAuthorizedKeys,
   escapeBatEcho,
+  generateHeadlessBat,
   generateSetupBat,
   lanExpiryWatcherSource,
   normalizePublicKeyLine,
+  PLACEHOLDER_PUBLIC_KEY,
   zerotierPeerBlockRange,
 } from "../server/src/setupScript.js";
 import {
@@ -402,12 +410,15 @@ describe("fleet wiring", () => {
     }
     expect(fleet).toContain("Scan LAN");
     expect(fleet).toContain("Setup Script (.bat)");
+    expect(fleet).toContain("Headless Onboard");
     expect(fleet).toContain("Revoke / Uninstall");
     expect(fleet).toContain("LAN_SCAN_STAGES");
     expect(mobile).toContain("Scan LAN");
     expect(mobile).toContain("Setup Script (.bat)");
+    expect(mobile).toContain("Headless Onboard");
     expect(mobile).toContain("Revoke / Uninstall");
     expect(panel).toContain("Add as LAN Host");
+    expect(panel).toContain("Headless Setup");
     expect(panel).toContain("SSH Ready");
     expect(panel).toContain("No SSH");
     expect(panel).toContain("In Fleet");
@@ -416,6 +427,223 @@ describe("fleet wiring", () => {
 
   it("still rejects a LAN address when the host is ZeroTier", () => {
     expect(() => parseHostInput({ ...sampleHost, zerotierIp: "192.168.1.10" })).toThrow();
+  });
+
+  it("dedupes an older comment by the key blob and keeps one canonical line", () => {
+    const blob = "AAAAC3NzaC1lZDI1NTE5AAAAIDarkTechLabPublicKeyPlaceholder";
+    const kept = dedupeAuthorizedKeys(
+      [
+        "ssh-ed25519 AAAAotherkey other-admin",
+        `ssh-ed25519 ${blob} darktech-zerotier-support`,
+        PLACEHOLDER_PUBLIC_KEY,
+      ],
+      PLACEHOLDER_PUBLIC_KEY,
+    );
+    expect(kept).toEqual(["ssh-ed25519 AAAAotherkey other-admin", PLACEHOLDER_PUBLIC_KEY]);
+    expect(kept.filter((line) => line.includes(blob))).toHaveLength(1);
+    const script = generateSetupBat({
+      labLanIp: "192.168.1.20",
+      labZeroTierIp: "10.241.72.5",
+      zerotierNetworkId: "2873fd00f2a7b6d9",
+      publicKey: PLACEHOLDER_PUBLIC_KEY,
+    });
+    expect(script).toContain("-split");
+    expect(script).toContain("$blob");
+    expect(script).toContain("darktech-lab-key");
+    expect(buildUninstallScript(PLACEHOLDER_PUBLIC_KEY)).toContain(blob);
+    expect(lanExpiryWatcherSource(PLACEHOLDER_PUBLIC_KEY)).toContain(blob);
+    expect(lanExpiryWatcherSource()).not.toContain("-notlike '**'");
+  });
+
+  it("preflights installed software and skips reinstall when it is already present", () => {
+    const text = generateSetupBat({
+      labLanIp: "192.168.1.20",
+      labZeroTierIp: "10.241.72.5",
+      zerotierNetworkId: "2873fd00f2a7b6d9",
+      publicKey: PLACEHOLDER_PUBLIC_KEY,
+    }).replace(/\r\n/g, "\n");
+    const preflight = text.slice(text.indexOf("\n:Preflight\n"), text.indexOf("\n:InstallOpenSsh\n"));
+    expect(text.indexOf("\n:Preflight\n")).toBeGreaterThan(0);
+    expect(text.indexOf("\n:Preflight\n")).toBeLessThan(text.indexOf("\n:InstallOpenSsh\n"));
+    expect(preflight).toContain("Get-Service sshd");
+    expect(preflight).toContain("listnetworks");
+    expect(preflight).toContain("tailscale status");
+    expect(preflight).not.toContain("winget");
+    expect(preflight).not.toContain("Add-WindowsCapability");
+    expect(text).toContain("OpenSSH Server already installed");
+    expect(text).toContain("Skipping capability install");
+    expect(text).toContain("ZeroTier already joined");
+    expect(text).toContain("Tailscale already connected");
+    expect(text).toContain("[Already installed — link to DarkHelpDesk]");
+    expect(text).toContain("[1] Local Network (LAN) — 30-Day Auto-Expiry (Software KVM)");
+  });
+
+  it("builds a headless quick-connect script with no mode menu", async () => {
+    const text = generateHeadlessBat({
+      labLanIp: "192.168.1.20",
+      labZeroTierIp: "10.241.72.5",
+      zerotierNetworkId: "2873fd00f2a7b6d9",
+      publicKey: PLACEHOLDER_PUBLIC_KEY,
+    }).replace(/\r\n/g, "\n");
+    expect(text).not.toContain("[1] Local Network");
+    expect(text).not.toContain("[2] ZeroTier");
+    expect(text).not.toContain("[3] Tailscale");
+    expect(text).not.toContain("Choose 1, 2, or 3");
+    expect(text).not.toMatch(/uninstall/i);
+    expect(text).toContain("DarkTech-SSH-LAN");
+    expect(text).toContain("ssh -o StrictHostKeyChecking=no -o ServerAliveInterval=30 -p 443 -R0:localhost:22 a.pinggy.io");
+    expect(text).toContain("$blob");
+    expect(text).toContain("PasswordAuthentication no");
+    expect(text).toContain("Hostname:");
+    expect(text.trimEnd().endsWith("exit")).toBe(true);
+
+    const { app } = await makeTempEnv();
+    const preview = await request(app).get("/api/setup-script").query({
+      labLanIp: "192.168.1.20",
+      zerotierNetworkId: "2873fd00f2a7b6d9",
+      variant: "headless",
+    });
+    expect(preview.status).toBe(200);
+    expect(preview.body.filename).toBe("DarkTech-Quick-Connect.bat");
+    expect(preview.body.variant).toBe("headless");
+    expect(preview.body.script).not.toContain("Choose 1, 2, or 3");
+  });
+
+  it("parses onboard inventory and links LAN, ZeroTier, and Tailscale without reinstalling", async () => {
+    expect(parseOnboardTarget("192.168.5.20:22")).toEqual({ host: "192.168.5.20", port: 22 });
+    expect(parseOnboardTarget("abcd.a.free.pinggy.link:12345")).toEqual({ host: "abcd.a.free.pinggy.link", port: 12345 });
+    const stdout = [
+      "HOSTNAME=MEDIA-PC",
+      "USERNAME=alex",
+      "LAN_IP=192.168.5.20",
+      "OPENSSH_INSTALLED=1",
+      "OPENSSH_RUNNING=1",
+      "ZEROTIER_INSTALLED=1",
+      "ZEROTIER_JOINED=1",
+      "ZEROTIER_IP=10.241.9.9",
+      "TAILSCALE_INSTALLED=1",
+      "TAILSCALE_CONNECTED=1",
+      "TAILSCALE_IP=100.64.1.8",
+    ].join("\n");
+    const inventory = parseOnboardInventory(stdout, [], "192.168.5.20");
+    expect(inventory).toMatchObject({
+      hostname: "MEDIA-PC",
+      username: "alex",
+      lanIp: "192.168.5.20",
+      openSshInstalled: true,
+      openSshRunning: true,
+      zerotierInstalled: true,
+      zerotierJoined: true,
+      zerotierIp: "10.241.9.9",
+      tailscaleInstalled: true,
+      tailscaleConnected: true,
+      tailscaleIp: "100.64.1.8",
+      alreadyInFleet: false,
+    });
+
+    const lanScript = buildOnboardApplyScript({
+      mode: "lan",
+      publicKey: PLACEHOLDER_PUBLIC_KEY,
+      labLanIp: "192.168.1.20",
+      labZeroTierIp: "10.241.72.5",
+      zerotierNetworkId: "2873fd00f2a7b6d9",
+    });
+    expect(lanScript).toContain("OpenSSH Server already installed");
+    expect(lanScript).toContain("if (-not $svc)");
+    expect(lanScript).toContain("Add-WindowsCapability");
+    expect(lanScript).toContain("FromDays(30)");
+    expect(lanScript).toContain("DarkTech-SSH-LAN");
+    expect(lanScript).not.toContain("winget install");
+
+    const ztScript = buildOnboardApplyScript({
+      mode: "zerotier",
+      publicKey: PLACEHOLDER_PUBLIC_KEY,
+      labLanIp: "192.168.1.20",
+      labZeroTierIp: "10.241.72.5",
+      zerotierNetworkId: "2873fd00f2a7b6d9",
+    });
+    expect(ztScript.indexOf("ZeroTier already installed")).toBeLessThan(ztScript.indexOf("winget install"));
+    expect(ztScript).toContain("ZeroTier already joined — linking to DarkHelpDesk");
+    expect(ztScript).toContain("DarkTech-SSH-ZT");
+
+    const tsScript = buildOnboardApplyScript({
+      mode: "tailscale",
+      publicKey: PLACEHOLDER_PUBLIC_KEY,
+      labLanIp: "192.168.1.20",
+      labZeroTierIp: "10.241.72.5",
+      zerotierNetworkId: "2873fd00f2a7b6d9",
+    });
+    expect(tsScript.indexOf("Tailscale already connected")).toBeLessThan(tsScript.indexOf("winget install"));
+    expect(tsScript).toContain("Tailscale already connected — linking to DarkHelpDesk");
+    expect(tsScript).toContain("100.64.0.0/10");
+
+    const { ctx, app } = await makeTempEnv();
+    const scripts: string[] = [];
+    ctx.onboardExec = async (_target, script) => {
+      scripts.push(script);
+      if (script.includes("HOSTNAME=")) return { stdout };
+      if (script.includes("ZEROTIER_IP=")) return { stdout: "ZEROTIER_IP=10.241.9.9\nONBOARD_APPLY_DONE\n" };
+      if (script.includes("TAILSCALE_IP=")) return { stdout: "TAILSCALE_IP=100.64.1.8\nONBOARD_APPLY_DONE\n" };
+      return { stdout: "LAN_IP=192.168.5.20\nONBOARD_APPLY_DONE\n" };
+    };
+
+    const probed = await request(app).post("/api/onboard/probe").send({ target: "192.168.5.20:22", username: "alex" });
+    expect(probed.status).toBe(200);
+    expect(probed.body.inventory.hostname).toBe("MEDIA-PC");
+    expect(probed.body.inventory.zerotierJoined).toBe(true);
+    expect(probed.body.notes).toContain("ZeroTier already installed & joined — ready to link");
+    expect(probed.body.notes).toContain("Tailscale already connected — ready to link");
+    expect(probed.body.notes).toContain("LAN ready — 30-day auto-expiry");
+
+    const lan = await request(app).post("/api/onboard/apply").send({
+      target: "192.168.5.20:22",
+      username: "alex",
+      mode: "lan",
+      labLanIp: "192.168.1.20",
+      inventory: probed.body.inventory,
+    });
+    expect(lan.status).toBe(201);
+    expect(lan.body.host.connectionMode).toBe("lan");
+    expect(lan.body.host.zerotierIp).toBe("192.168.5.20");
+    expect(lan.body.host.lanExpiryDays).toBe(30);
+    expect(scripts.some((script) => script.includes("DarkTech-SSH-LAN") && script.includes("already installed"))).toBe(true);
+
+    const zt = await request(app).post("/api/onboard/apply").send({
+      target: "abcd.a.free.pinggy.link:12345",
+      username: "alex",
+      mode: "zerotier",
+      labLanIp: "192.168.1.20",
+      inventory: probed.body.inventory,
+    });
+    expect(zt.status).toBe(200);
+    expect(zt.body.reused).toBe(true);
+    expect(zt.body.host.connectionMode).toBe("zerotier");
+    expect(zt.body.host.zerotierIp).toBe("10.241.9.9");
+    expect(zt.body.host.sshPort).toBe(22);
+
+    const ts = await request(app).post("/api/onboard/apply").send({
+      target: "abcd.a.free.pinggy.link:12345",
+      username: "alex",
+      mode: "tailscale",
+      labLanIp: "192.168.1.20",
+      inventory: probed.body.inventory,
+    });
+    expect(ts.status).toBe(200);
+    expect(ts.body.host.connectionMode).toBe("tailscale");
+    expect(ts.body.host.zerotierIp).toBe("100.64.1.8");
+
+    ctx.onboardExec = async () => {
+      throw new Error("connect ECONNREFUSED");
+    };
+    const failed = await request(app).post("/api/onboard/apply").send({
+      target: "192.168.5.21:22",
+      username: "alex",
+      mode: "lan",
+      labLanIp: "192.168.1.20",
+      inventory: { ...probed.body.inventory, lanIp: "192.168.5.21", hostname: "OTHER-PC" },
+    });
+    expect(failed.status).toBe(502);
+    expect((await ctx.hosts.list()).some((host) => host.zerotierIp === "192.168.5.21")).toBe(false);
   });
 
   it("persists lastConnectedAt through the host store", async () => {

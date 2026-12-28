@@ -9,6 +9,7 @@ import { Lightbox } from "../components/Lightbox";
 import { LogView } from "../components/LogView";
 import { ProgressBanner } from "../components/ProgressBanner";
 import { FIXES_STAGES, LAN_SCAN_STAGES, SCREENSHOT_STAGES, StageLoader } from "../components/StageLoader";
+import { HeadlessOnboardModal } from "../components/HeadlessOnboardModal";
 import { LanDiscoveryPanel } from "../components/LanDiscoveryPanel";
 import { LanExpiryBadge } from "../components/LanExpiryBadge";
 import { RevokeSupportModal } from "../components/RevokeSupportModal";
@@ -233,6 +234,9 @@ export function FleetPage() {
           </button>
           <button className="btn" onClick={() => lan.setSetupOpen(true)}>
             Setup Script (.bat)
+          </button>
+          <button className="btn" onClick={() => lan.openOnboard()}>
+            Headless Onboard
           </button>
           <button className="btn" onClick={() => void discover()} disabled={discovering}>
             {discovering ? "Discovering..." : "Sync / Discover from ZeroTier"}
@@ -465,6 +469,7 @@ export function FleetPage() {
           sshUser={lan.sshUser}
           onSshUser={lan.setSshUser}
           onAdd={(device) => void lan.addLanHost(device)}
+          onHeadless={(device) => lan.openOnboard(`${device.ip}:22`, lan.sshUser)}
           onClose={lan.closeDevices}
         />
       ) : null}
@@ -588,6 +593,20 @@ export function FleetPage() {
 
       {lightbox ? <Lightbox src={lightbox} onClose={() => setLightbox(null)} /> : null}
       {lan.setupOpen ? <SetupScriptModal onClose={() => lan.setSetupOpen(false)} /> : null}
+      {lan.onboardOpen ? (
+        <HeadlessOnboardModal
+          initialTarget={lan.onboardTarget}
+          initialUsername={lan.onboardUsername}
+          sshKeyPath={lan.sshKeyPath}
+          onClose={lan.closeOnboard}
+          onLinked={reloadHosts}
+          onOpenConsole={(host) => {
+            setHost(host.id);
+            openDock("console");
+            lan.closeOnboard();
+          }}
+        />
+      ) : null}
       {lan.revokeHost ? (
         <RevokeSupportModal host={lan.revokeHost} onClose={() => lan.setRevokeHost(null)} onDone={reloadHosts} />
       ) : null}
