@@ -99,6 +99,58 @@ func TestMicDisableClosesWithoutOpening(t *testing.T) {
 	<-done
 }
 
+func TestIdleTimeoutFiresWithoutViewerAndCancelsOnConnect(t *testing.T) {
+	srv, err := New(Options{Listen: "127.0.0.1:0", FPS: 10, IdleTimeout: 80 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	exited := make(chan struct{}, 2)
+	srv.idleExit = func() {
+		select {
+		case exited <- struct{}{}:
+		default:
+		}
+	}
+
+	srv.armIdleWatch()
+	select {
+	case <-exited:
+	case <-time.After(time.Second):
+		t.Fatal("idle timeout must fire when no viewer ever connects")
+	}
+
+	srv.armIdleWatch()
+	client, server := net.Pipe()
+	defer client.Close()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		srv.handle(server)
+	}()
+	_ = client.SetDeadline(time.Now().Add(3 * time.Second))
+	if err := drainUntil(client, "ready"); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case <-exited:
+		t.Fatal("idle timeout must cancel while a viewer is connected")
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	_ = client.Close()
+	_ = server.Close()
+	<-done
+
+	select {
+	case <-exited:
+	case <-time.After(time.Second):
+		t.Fatal("idle timeout must restart after the last viewer disconnects")
+	}
+}
+
 func TestSingleActiveViewerReplacesPrevious(t *testing.T) {
 	srv, err := New(Options{Listen: "127.0.0.1:0", FPS: 10})
 	if err != nil {

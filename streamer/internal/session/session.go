@@ -2,6 +2,7 @@ package session
 
 import (
 	"net"
+	"os"
 	"runtime"
 	"sync"
 	"time"
@@ -16,11 +17,12 @@ import (
 )
 
 type Options struct {
-	Listen  string
-	Monitor string
-	FPS     int
-	Quality int
-	LowData bool
+	Listen      string
+	Monitor     string
+	FPS         int
+	Quality     int
+	LowData     bool
+	IdleTimeout time.Duration
 }
 
 type Server struct {
@@ -40,6 +42,9 @@ type Server struct {
 	nextConn     uint64
 	lastMixer    string
 	lastCodec    string
+	idleTimer    *time.Timer
+	idleExit     func()
+	closed       bool
 }
 
 func New(opt Options) (*Server, error) {
@@ -67,13 +72,14 @@ func New(opt Options) (*Server, error) {
 	_ = aud.SetMicDevice("auto")
 	diag.Printf("session ready codec=%s output=auto mic=auto captureMic=off", enc.Codec())
 	return &Server{
-		opt:   opt,
-		cap:   cap,
-		enc:   enc,
-		jpeg:  encode.JPEG(),
-		audio: aud,
-		input: input.Open(),
-		mixer: mixer.New(),
+		opt:      opt,
+		cap:      cap,
+		enc:      enc,
+		jpeg:     encode.JPEG(),
+		audio:    aud,
+		input:    input.Open(),
+		mixer:    mixer.New(),
+		idleExit: func() { os.Exit(0) },
 	}, nil
 }
 
@@ -83,6 +89,7 @@ func (s *Server) ListenAndServe() error {
 		return err
 	}
 	defer ln.Close()
+	s.armIdleWatch()
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
@@ -96,6 +103,7 @@ func (s *Server) ListenAndServe() error {
 }
 
 func (s *Server) handle(conn net.Conn) {
+	s.disarmIdleWatch()
 	s.mu.Lock()
 	s.nextConn++
 	connID := s.nextConn
@@ -118,13 +126,17 @@ func (s *Server) handle(conn net.Conn) {
 	diag.Printf("viewer connect conn=%d remote=%s", connID, conn.RemoteAddr())
 	defer func() {
 		s.mu.Lock()
-		if s.active == conn {
+		lastViewer := s.active == conn
+		if lastViewer {
 			s.active = nil
 			s.activeWriter = nil
 		}
 		s.mu.Unlock()
 		diag.Printf("viewer close conn=%d", connID)
 		_ = conn.Close()
+		if lastViewer {
+			s.armIdleWatch()
+		}
 	}()
 	_ = protocol.WriteJSON(conn, protocol.Message{
 		Type:     "ready",
@@ -568,10 +580,52 @@ func (s *Server) Codec() string {
 }
 
 func (s *Server) Close() {
+	s.mu.Lock()
+	s.closed = true
+	s.mu.Unlock()
+	s.disarmIdleWatch()
 	s.enc.Close()
 	if s.jpeg != nil {
 		s.jpeg.Close()
 	}
 	s.audio.Close()
 	s.cap.Close()
+}
+
+func (s *Server) armIdleWatch() {
+	if s.opt.IdleTimeout <= 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.active != nil {
+		return
+	}
+	if s.idleTimer != nil {
+		s.idleTimer.Stop()
+	}
+	timeout := s.opt.IdleTimeout
+	s.idleTimer = time.AfterFunc(timeout, func() {
+		s.mu.Lock()
+		idle := !s.closed && s.active == nil
+		s.mu.Unlock()
+		if !idle {
+			return
+		}
+		diag.Printf("idle timeout reached, exiting")
+		if s.idleExit != nil {
+			s.idleExit()
+			return
+		}
+		os.Exit(0)
+	})
+}
+
+func (s *Server) disarmIdleWatch() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.idleTimer != nil {
+		s.idleTimer.Stop()
+		s.idleTimer = nil
+	}
 }

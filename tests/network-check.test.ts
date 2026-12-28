@@ -7,6 +7,7 @@ import {
   internetMbpsFromCurlTiming,
   measureTcpLatencySamples,
   parseCurlSpeedOutput,
+  parseInternetMbps,
   sftpBenchmarkBytes,
   summarizeLatencySamples,
   tcpConnectRttMs,
@@ -50,6 +51,12 @@ describe("network check speed, ping, and inspect watchdog", () => {
     expect(parseCurlSpeedOutput("curl: (28) Operation timed out")).toBeNull();
   });
 
+  it("parses CURL_SPEED from the Mainframe curl.exe sample as about 253.87 Mbps", () => {
+    expect(internetMbpsFromCurlOutput("25000000 0.336363 1.124156")).toBe(253.87);
+    expect(parseInternetMbps("ADAPTER_TYPE=Ethernet\nCURL_SPEED=25000000 0.336363 1.124156\n")).toBe(253.87);
+    expect(parseInternetMbps("INET_MBPS=14.9")).toBe(14.9);
+  });
+
   it("computes TCP RTT average and jitter from sequential samples", async () => {
     expect(summarizeLatencySamples([2, 4, 3, 5])).toEqual({ latencyMs: 3.5, jitterMs: 1.7 });
     expect(summarizeLatencySamples([1.2])).toEqual({ latencyMs: 1.2, jitterMs: 0 });
@@ -79,10 +86,10 @@ describe("network check speed, ping, and inspect watchdog", () => {
     expect(INSPECT_SCRIPT).toContain("25000");
     expect(INSPECT_SCRIPT).toContain("$watchdog.Dispose()");
     expect(INSPECT_SCRIPT).toContain("} finally {");
-    expect(INSPECT_SCRIPT).toContain('curl.exe -s -L --max-time 6 -o NUL -w "%{size_download} %{time_starttransfer} %{time_total}"');
+    expect(INSPECT_SCRIPT).toContain("curl.exe -s -L --max-time 6 -o NUL -w '%{size_download} %{time_starttransfer} %{time_total}'");
     expect(INSPECT_SCRIPT).toContain("https://speed.cloudflare.com/__down?bytes=25000000");
-    expect(INSPECT_SCRIPT).toContain("$transferSec = [Math]::Max($timeTotal - $timeStartTransfer, 0.05)");
-    expect(INSPECT_SCRIPT).toContain("([0-9]+(?:\\.[0-9]+)?)\\s+([0-9]+(?:\\.[0-9]+)?)\\s+([0-9]+(?:\\.[0-9]+)?)");
+    expect(INSPECT_SCRIPT).toContain("CURL_SPEED=");
+    expect(INSPECT_SCRIPT).not.toContain("Convert-CurlMbps");
     expect(INSPECT_SCRIPT).toContain("bytes=10000000");
     expect(INSPECT_SCRIPT).not.toContain("bytes=1500000");
     expect(INSPECT_SCRIPT).not.toContain("Invoke-WebRequest");

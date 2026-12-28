@@ -22,6 +22,8 @@ import {
   openForward,
   POWERSHELL_STDIN_LOADER,
   powershellCommand,
+  wrapPowerShellWatchdog,
+  DEFAULT_POWERSHELL_WATCHDOG_MS,
   SshError,
 } from "../server/src/ssh/client.js";
 import { createFakeConn } from "./fake-ssh.js";
@@ -49,6 +51,28 @@ const REMOTE_SCRIPTS: Record<string, string> = {
   bloatCheck: bloatCheckScript(),
 };
 
+describe("universal PowerShell self-exit watchdog", () => {
+  it("wraps every powershellCommand with a 65s Timer watchdog by default", () => {
+    expect(DEFAULT_POWERSHELL_WATCHDOG_MS).toBe(65_000);
+    const wrapped = wrapPowerShellWatchdog("Write-Output 1");
+    expect(wrapped).toContain("New-Object System.Threading.Timer([System.Threading.TimerCallback]{ [Environment]::Exit(124) }, $null, 65000, -1)");
+    expect(wrapped).toContain("try {");
+    expect(wrapped).toContain("Write-Output 1");
+    expect(wrapped).toContain("$dhdUniversalWatchdog.Dispose()");
+    expect(decodePowerShellStdin(powershellCommand("Write-Output 1").stdin ?? "")).toBe(wrapped);
+  });
+
+  it("honors a custom watchdogMs and keeps a leading param() block first", () => {
+    const wrapped = wrapPowerShellWatchdog("param([string]$Name)\nWrite-Output $Name", 310_000);
+    expect(wrapped.startsWith("param([string]$Name)")).toBe(true);
+    expect(wrapped).toContain("$null, 310000, -1");
+    expect(decodePowerShellStdin(powershellCommand("Write-Output scan", { watchdogMs: 610_000 }).stdin ?? "")).toContain(
+      "$null, 610000, -1",
+    );
+    expect(decodePowerShellStdin(scanCommand("Write-Output scan").stdin ?? "")).toContain("$null, 610000, -1");
+  });
+});
+
 describe("remote PowerShell transport vs cmd.exe's 8,191-character limit", () => {
   it("the old -EncodedCommand transport really overflowed for the big scripts (regression evidence)", () => {
     const oldLength = (script: string) => `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ${encodePowerShell(script)}`.length;
@@ -61,7 +85,8 @@ describe("remote PowerShell transport vs cmd.exe's 8,191-character limit", () =>
     expect(remote.command.length).toBeLessThan(600);
     expect(remote.command.length).toBeLessThanOrEqual(MAX_REMOTE_COMMAND_LENGTH);
     expect(remote.command).not.toContain(encodePowerShell(script));
-    expect(decodePowerShellStdin(remote.stdin ?? "")).toBe(script);
+    expect(decodePowerShellStdin(remote.stdin ?? "")).toContain(script);
+    expect(decodePowerShellStdin(remote.stdin ?? "")).toContain("$dhdUniversalWatchdog");
   });
 
   it("keeps the command line constant no matter how large the script is (50k+ chars)", () => {
@@ -70,7 +95,7 @@ describe("remote PowerShell transport vs cmd.exe's 8,191-character limit", () =>
     const big = powershellCommand(huge);
     expect(big.command).toBe(small.command);
     expect(big.command.length).toBeLessThan(CMD_EXE_MAX_COMMAND_LINE);
-    expect(decodePowerShellStdin(big.stdin ?? "")).toBe(huge);
+    expect(decodePowerShellStdin(big.stdin ?? "")).toContain(huge);
     expect(scanCommand(huge).command).toBe(small.command);
   });
 
@@ -97,7 +122,8 @@ describe("remote PowerShell transport vs cmd.exe's 8,191-character limit", () =>
     const { code } = await execStream(conn, powershellCommand(DIAGNOSTIC_SCRIPT), (line) => lines.push(line));
     expect(code).toBe(3);
     expect(lines).toEqual(["a", "b"]);
-    expect(conn.scripts[0]).toBe(DIAGNOSTIC_SCRIPT);
+    expect(conn.scripts[0]).toContain(DIAGNOSTIC_SCRIPT);
+    expect(conn.scripts[0]).toContain("$dhdUniversalWatchdog");
   });
 });
 

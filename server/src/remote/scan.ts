@@ -257,5 +257,5 @@ export class SizeScanStore {
 }
 
 export function scanCommand(script: string): RemoteCommand {
-  return powershellCommand(script);
+  return powershellCommand(script, { watchdogMs: 610_000 });
 }

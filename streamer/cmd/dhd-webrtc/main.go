@@ -3,6 +3,7 @@ package main
 import (
 	"flag"
 	"log"
+	"time"
 
 	"darkhelpdesk/streamer/internal/diag"
 	"darkhelpdesk/streamer/internal/input"
@@ -15,6 +16,7 @@ func main() {
 	monitor := flag.String("monitor", "all", "monitor id or all")
 	fps := flag.Int("fps", 30, "target frames per second")
 	lowData := flag.Bool("low-data", false, "reduce fps and JPEG quality")
+	idleTimeout := flag.Duration("idle-timeout", 3*time.Minute, "exit after this idle period with no viewers; 0 disables")
 	flag.Parse()
 
 	diag.Init()
@@ -22,10 +24,11 @@ func main() {
 	defer diag.Recover("main")
 	input.EnablePerMonitorDPI()
 	srv, err := session.New(session.Options{
-		Listen:  *listen,
-		Monitor: *monitor,
-		FPS:     *fps,
-		LowData: *lowData,
+		Listen:      *listen,
+		Monitor:     *monitor,
+		FPS:         *fps,
+		LowData:     *lowData,
+		IdleTimeout: *idleTimeout,
 	})
 	if err != nil {
 		diag.Errorf("startup failed: %v", err)

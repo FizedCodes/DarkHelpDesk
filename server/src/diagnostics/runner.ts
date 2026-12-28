@@ -45,7 +45,7 @@ async function runSilentScan(
   try {
     await ssh.withSsh(host, async (conn) => {
       await emit(`Connected via ${ssh.pathLabel()}`);
-      const command = powershellCommand(DIAGNOSTIC_SCRIPT);
+      const command = powershellCommand(DIAGNOSTIC_SCRIPT, { watchdogMs: 310_000 });
       await execStream(conn, command, (line, stream) => {
         const text = stream === "stderr" ? `stderr: ${line}` : line;
         collected.push(text);

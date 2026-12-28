@@ -554,8 +554,44 @@ const POWERSHELL_LOADER_COMMAND = `powershell.exe -NoProfile -NonInteractive -Ex
  * and the script itself is streamed over stdin. Runs in the SSH session, so it
  * never creates a window on the friend's desktop.
  */
-export function powershellCommand(script: string): RemoteCommand {
-  return { command: POWERSHELL_LOADER_COMMAND, stdin: `${encodePowerShell(script)}\n` };
+export const DEFAULT_POWERSHELL_WATCHDOG_MS = 65_000;
+
+export function wrapPowerShellWatchdog(script: string, watchdogMs = DEFAULT_POWERSHELL_WATCHDOG_MS): string {
+  const ms = Number.isFinite(watchdogMs) && watchdogMs > 0 ? Math.round(watchdogMs) : DEFAULT_POWERSHELL_WATCHDOG_MS;
+  const { paramBlock, body } = splitPowerShellParamBlock(script);
+  return `${paramBlock}$dhdUniversalWatchdog = New-Object System.Threading.Timer([System.Threading.TimerCallback]{ [Environment]::Exit(124) }, $null, ${ms}, -1)
+try {
+${body}
+} finally {
+  if ($dhdUniversalWatchdog) { $dhdUniversalWatchdog.Dispose() }
+}`;
+}
+
+export function powershellCommand(script: string, options: { watchdogMs?: number } = {}): RemoteCommand {
+  return { command: POWERSHELL_LOADER_COMMAND, stdin: `${encodePowerShell(wrapPowerShellWatchdog(script, options.watchdogMs))}\n` };
+}
+
+function splitPowerShellParamBlock(script: string): { paramBlock: string; body: string } {
+  const match = script.match(/^\s*param\s*\(/i);
+  if (!match || match.index === undefined) return { paramBlock: "", body: script };
+  const start = match.index + match[0].length - 1;
+  let depth = 0;
+  for (let i = start; i < script.length; i += 1) {
+    const ch = script[i];
+    if (ch === "(") depth += 1;
+    else if (ch === ")") {
+      depth -= 1;
+      if (depth === 0) {
+        const end = i + 1;
+        const newline = script[end] === "\r" && script[end + 1] === "\n" ? 2 : script[end] === "\n" ? 1 : 0;
+        return {
+          paramBlock: `${script.slice(0, end + newline).replace(/^\s*/, "")}\n`,
+          body: script.slice(end + newline),
+        };
+      }
+    }
+  }
+  return { paramBlock: "", body: script };
 }
 
 export function decodePowerShellStdin(stdin: string): string {

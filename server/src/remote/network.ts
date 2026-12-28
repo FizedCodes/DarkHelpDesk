@@ -52,16 +52,6 @@ $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 $watchdog = [System.Threading.Timer]::new({ [Environment]::Exit(124) }, $null, 25000, [System.Threading.Timeout]::Infinite)
 try {
-function Convert-CurlMbps([string]$Text) {
-  if (-not $Text) { return $null }
-  if ($Text -notmatch '([0-9]+(?:\\.[0-9]+)?)\\s+([0-9]+(?:\\.[0-9]+)?)\\s+([0-9]+(?:\\.[0-9]+)?)') { return $null }
-  $bytes = [double]$matches[1]
-  $timeStartTransfer = [double]$matches[2]
-  $timeTotal = [double]$matches[3]
-  if ($bytes -le 0 -or $timeTotal -le 0) { return $null }
-  $transferSec = [Math]::Max($timeTotal - $timeStartTransfer, 0.05)
-  return [math]::Round((($bytes * 8) / 1000000) / $transferSec, 2)
-}
 function Convert-LinkMbps([string]$Text) {
   if (-not $Text) { return '' }
   if ($Text -match '([0-9]+(?:\\.[0-9]+)?)\\s*Gbps') { return [string]([math]::Round([double]$matches[1] * 1000, 2)) }
@@ -158,19 +148,19 @@ try {
 } catch {
   Write-Output 'HOP_DNS=fail'
 }
-$inetDone = $false
+$curlText = ''
 try {
   $curlCmd = Get-Command curl.exe -ErrorAction SilentlyContinue
   if ($curlCmd) {
-    $curlOut = & curl.exe -s -L --max-time 6 -o NUL -w "%{size_download} %{time_starttransfer} %{time_total}" "https://speed.cloudflare.com/__down?bytes=25000000" 2>$null
-    $mbps = Convert-CurlMbps ([string]$curlOut)
-    if ($null -ne $mbps) {
-      Write-Output ("INET_MBPS=" + $mbps)
-      $inetDone = $true
-    }
+    $curlOut = & curl.exe -s -L --max-time 6 -o NUL -w '%{size_download} %{time_starttransfer} %{time_total}' "https://speed.cloudflare.com/__down?bytes=25000000" 2>$null | Out-String
+    $curlText = ([string]$curlOut).Trim()
   }
 } catch {}
-if (-not $inetDone) {
+$curlBytes = [int64]0
+if ($curlText -match '^([0-9]+)') { $curlBytes = [int64]$matches[1] }
+if ($curlBytes -gt 0) {
+  Write-Output ("CURL_SPEED=" + $curlText)
+} else {
   try {
     $wc = New-Object System.Net.WebClient
     $sw = [Diagnostics.Stopwatch]::StartNew()
@@ -222,6 +212,16 @@ export function internetMbpsFromCurlOutput(raw: string): number | null {
   const parsed = parseCurlSpeedOutput(raw);
   if (!parsed) return null;
   return internetMbpsFromCurlTiming(parsed.bytes, parsed.timeStartTransfer, parsed.timeTotal);
+}
+
+export function parseInternetMbps(raw: string): number | null {
+  const curl = raw.match(/^CURL_SPEED=(.*)$/im)?.[1];
+  if (curl !== undefined) {
+    const mbps = internetMbpsFromCurlOutput(curl);
+    if (mbps !== null) return mbps;
+  }
+  const internetMbpsRaw = raw.match(/INET_MBPS=([0-9.]+|fail)/)?.[1];
+  return internetMbpsRaw && internetMbpsRaw !== "fail" ? Number(internetMbpsRaw) : null;
 }
 
 export function summarizeLatencySamples(samples: number[]): { latencyMs: number; jitterMs: number } {
@@ -305,8 +305,7 @@ export async function runNetworkCheck(
   const gatewayMs = parseHop(raw, "HOP_GW");
   const internetMs = parseHop(raw, "HOP_INET");
   const dnsMs = parseHop(raw, "HOP_DNS");
-  const internetMbpsRaw = raw.match(/INET_MBPS=([0-9.]+|fail)/)?.[1];
-  const internetMbps = internetMbpsRaw && internetMbpsRaw !== "fail" ? Number(internetMbpsRaw) : null;
+  const internetMbps = parseInternetMbps(raw);
   const hops = {
     gatewayMs,
     internetMs,
