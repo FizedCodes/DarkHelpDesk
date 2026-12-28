@@ -212,13 +212,103 @@ select {
   z-index: 34;
   left: 246px;
   right: 16px;
-  bottom: 16px;
-  padding: 12px;
+  bottom: 68px;
+  display: flex;
+  flex-direction: column;
+  min-height: 180px;
+  overflow: hidden;
+  padding: 8px 12px 12px;
+}
+
+.tools-dock-resize {
+  display: block;
+  width: 100%;
+  height: 12px;
+  margin: 0 0 6px;
+  padding: 0;
+  border: 0;
+  cursor: ns-resize;
+  background:
+    linear-gradient(90deg, transparent 0 42%, #3a4658 42% 58%, transparent 58% 100%) center / 100% 3px no-repeat;
+}
+
+.tools-dock-modes {
+  display: inline-flex;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #0f131a;
+}
+
+.tools-dock-modes button {
+  border: 0;
+  border-right: 1px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+  padding: 0.28rem 0.7rem;
+  font-size: 0.75rem;
+}
+
+.tools-dock-modes button:last-child {
+  border-right: 0;
+}
+
+.tools-dock-mode-active {
+  background: #1b2733 !important;
+  color: #fff !important;
+}
+
+.tools-dock-body {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  overflow: hidden;
+}
+
+.tools-dock-split {
+  gap: 0;
+}
+
+.tools-dock-split .tools-dock-pane {
+  min-width: 0;
+}
+
+.tools-dock-pane {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  overflow: auto;
 }
 
 @media (max-width: 767px) {
   .log-drawer {
     left: 16px;
+    right: 12px;
+    bottom: 64px;
+  }
+
+  .tools-dock-split {
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .tools-dock-split .side-split-handle {
+    display: none;
+  }
+
+  .tools-dock-split .tools-dock-pane {
+    flex: 1 1 0 !important;
+    width: auto !important;
+  }
+
+  .tools-dock-split .tools-dock-pane:first-child {
+    flex: 1.45 1 0 !important;
+  }
+
+  .tools-dock-split .terminal-snippets {
+    display: none;
   }
 }
 

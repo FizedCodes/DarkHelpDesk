@@ -84,8 +84,8 @@ export function SettingsPage({ onSettingsSaved }: { onSettingsSaved?: () => void
       {notice ? <p className="mb-3 text-sm text-[var(--ok)]">{notice}</p> : null}
       {error ? <p className="mb-3 text-sm text-[var(--danger)]">{error}</p> : null}
       <div className="panel mb-4 p-4">
-        <div className="mb-2 text-sm font-medium">Live Logs button corner</div>
-        <p className="mb-3 text-sm text-[var(--muted)]">The floating Live Logs arrow can sit in any corner so verbose output stays reachable from every page.</p>
+        <div className="mb-2 text-sm font-medium">Console & Live Logs button corner</div>
+        <p className="mb-3 text-sm text-[var(--muted)]">The floating Console & Live Logs arrow can sit in any corner so the dock stays reachable from every page.</p>
         <div className="flex flex-wrap gap-2">
           {(["bottom-right", "bottom-left", "top-right", "top-left"] as const).map((corner) => (
             <button

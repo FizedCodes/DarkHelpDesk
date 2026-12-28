@@ -9,6 +9,7 @@ import { Lightbox } from "../components/Lightbox";
 import { LogView } from "../components/LogView";
 import { ProgressBanner } from "../components/ProgressBanner";
 import { useRelay } from "../components/RelayContext";
+import { useToolsDock } from "../components/ToolsDockContext";
 import { withHostParam } from "../hostQuery";
 import { screenshotCacheUrl } from "../monitorLayout";
 import { clearRemoteVncCache, clearRemoteWebrtcCache } from "../remoteCache";
@@ -23,6 +24,7 @@ export function FleetPage() {
   const { hosts, visibleHosts, selected, setHost, reloadHosts } = useHosts();
   const { confirm } = useConfirm();
   const { relayEnabled } = useRelay();
+  const { openDock } = useToolsDock();
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState<FriendHost | "new" | null>(null);
   const [actionHost, setActionHost] = useState<FriendHost | null>(null);
@@ -240,9 +242,15 @@ export function FleetPage() {
             <button className="btn" onClick={() => setActionHost(active)}>
               Visible Fix
             </button>
-            <Link className="btn" to={withHostParam("/console", active.id)}>
+            <button
+              className="btn"
+              onClick={() => {
+                setHost(active.id);
+                openDock("console");
+              }}
+            >
               Console
-            </Link>
+            </button>
             <Link className="btn" to={withHostParam("/desktop", active.id)}>
               Remote Desktop
             </Link>

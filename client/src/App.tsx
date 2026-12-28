@@ -6,13 +6,12 @@ import { DesktopSessionProvider } from "./components/DesktopSessionContext";
 import { HostProvider } from "./components/HostContext";
 import { Layout } from "./components/Layout";
 import { RelayProvider } from "./components/RelayContext";
+import { ToolsDockRedirect } from "./components/ToolsDockRedirect";
 import { ArchivesPage } from "./pages/ArchivesPage";
-import { ConsolePage } from "./pages/ConsolePage";
 import { DesktopPage } from "./pages/DesktopPage";
 import { FilesPage } from "./pages/FilesPage";
 import { FleetPage } from "./pages/FleetPage";
 import { LoginPage } from "./pages/LoginPage";
-import { LogsPage } from "./pages/LogsPage";
 import { NetworkPage } from "./pages/NetworkPage";
 import { ProcessesPage } from "./pages/ProcessesPage";
 import { SettingsPage } from "./pages/SettingsPage";
@@ -73,13 +72,13 @@ export default function App() {
               }
             >
               <Route path="/" element={<FleetPage />} />
-              <Route path="/console" element={<ConsolePage />} />
+              <Route path="/console" element={<ToolsDockRedirect mode="console" />} />
               <Route path="/desktop" element={<div className="hidden" />} />
               <Route path="/files" element={<FilesPage />} />
               <Route path="/processes" element={<ProcessesPage />} />
               <Route path="/network" element={<NetworkPage />} />
               <Route path="/tunnel" element={<TunnelPage />} />
-              <Route path="/logs" element={<LogsPage />} />
+              <Route path="/logs" element={<ToolsDockRedirect mode="logs" />} />
               <Route path="/archives" element={<ArchivesPage />} />
               <Route path="/settings" element={<SettingsPage onSettingsSaved={() => void refreshAuth()} />} />
               <Route path="*" element={<Navigate to="/" replace />} />

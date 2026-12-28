@@ -10,16 +10,15 @@ import { readSidebarCollapsed, writeSidebarCollapsed } from "../desktopUi";
 import { DesktopPage } from "../pages/DesktopPage";
 import { DesktopMiniPlayer } from "./DesktopMiniPlayer";
 import { useDesktopSession } from "./DesktopSessionContext";
+import { ToolsDockProvider } from "./ToolsDockContext";
 
 const links = [
   { to: "/", label: "Fleet" },
-  { to: "/console", label: "Console" },
   { to: "/desktop", label: "Remote Desktop" },
   { to: "/files", label: "Files" },
   { to: "/processes", label: "Processes" },
   { to: "/network", label: "Network" },
   { to: "/tunnel", label: "LAN Tunnel" },
-  { to: "/logs", label: "Live Logs" },
   { to: "/archives", label: "Archives" },
   { to: "/settings", label: "Settings" },
 ];
@@ -95,8 +94,9 @@ export function Layout({
   const keepDesktop = desktopKept || snapshot.live;
 
   return (
-    <div className={`flex h-screen flex-col overflow-hidden md:flex-row ${compactChrome ? "theater-mode" : ""}`}>
-      <aside className={`relative flex w-full shrink-0 flex-col border-b border-[var(--line)] bg-[#10141b] md:h-screen md:border-b-0 md:border-r ${sidebarCollapsed ? "md:hidden" : "md:w-[230px]"}`}>
+    <ToolsDockProvider>
+      <div className={`flex h-screen flex-col overflow-hidden md:flex-row ${compactChrome ? "theater-mode" : ""}`}>
+        <aside className={`relative flex w-full shrink-0 flex-col border-b border-[var(--line)] bg-[#10141b] md:h-screen md:border-b-0 md:border-r ${sidebarCollapsed ? "md:hidden" : "md:w-[230px]"}`}>
         <div className="px-5 py-4 md:py-5">
           <div className="text-xs uppercase tracking-[0.22em] text-[var(--accent)]">Lab Panel</div>
           <div className="mt-1 text-xl font-semibold">DarkHelpDesk</div>
@@ -182,8 +182,9 @@ export function Layout({
           ›
         </button>
       ) : null}
-      <DesktopMiniPlayer visible={!onDesktop && snapshot.live} />
-      <LogDrawer />
-    </div>
+        <DesktopMiniPlayer visible={!onDesktop && snapshot.live} />
+        <LogDrawer />
+      </div>
+    </ToolsDockProvider>
   );
 }

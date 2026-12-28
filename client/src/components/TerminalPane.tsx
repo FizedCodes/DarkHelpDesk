@@ -10,7 +10,7 @@ const SNIPPETS = [
   { label: "ZeroTier service", command: "powershell -NoProfile -Command \"Get-Service *ZeroTier*\"\r" },
 ];
 
-export function TerminalPane({ host }: { host: FriendHost }) {
+export function TerminalPane({ host, fill = false }: { host: FriendHost; fill?: boolean }) {
   const mountRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
@@ -120,7 +120,7 @@ export function TerminalPane({ host }: { host: FriendHost }) {
   }, [host.id]);
 
   return (
-    <div className="flex h-[calc(100vh-8rem)] flex-col gap-3">
+    <div className={`flex flex-col ${fill ? "min-h-full gap-2" : "h-[calc(100vh-8rem)] gap-3"}`}>
       <div className="flex flex-wrap items-center gap-2">
         <div className="text-sm text-[var(--muted)]">{status}</div>
         {routeLabel ? <span className="badge">via {routeLabel}</span> : null}
@@ -130,7 +130,7 @@ export function TerminalPane({ host }: { host: FriendHost }) {
         <button className="btn" onClick={disconnect}>
           Disconnect
         </button>
-        <label className="ml-auto flex items-center gap-2 text-sm text-[var(--muted)]">
+        <label className={`flex items-center gap-2 text-sm text-[var(--muted)] ${fill ? "" : "ml-auto"}`}>
           <input
             type="checkbox"
             checked={mirror}
@@ -163,11 +163,11 @@ export function TerminalPane({ host }: { host: FriendHost }) {
           </div>
         </div>
       ) : null}
-      <div className="flex flex-wrap gap-2">
+      <div className={`terminal-snippets flex gap-2 ${fill ? "overflow-x-auto pb-1" : "flex-wrap"}`}>
         {SNIPPETS.map((snippet) => (
           <button
             key={snippet.label}
-            className="btn mono text-xs"
+            className="btn mono shrink-0 text-xs"
             disabled={!connected}
             onClick={() => socketRef.current?.send(JSON.stringify({ type: "data", data: snippet.command }))}
           >
@@ -175,7 +175,7 @@ export function TerminalPane({ host }: { host: FriendHost }) {
           </button>
         ))}
       </div>
-      <div ref={mountRef} className="panel min-h-0 flex-1 overflow-hidden" />
+      <div ref={mountRef} className={`panel min-h-0 flex-1 overflow-hidden ${fill ? "min-h-[8rem]" : ""}`} />
     </div>
   );
 }
