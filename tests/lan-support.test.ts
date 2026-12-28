@@ -182,8 +182,9 @@ describe("3-mode setup script", () => {
   const tailscale = text.slice(text.indexOf(":ModeTS"), text.indexOf(":Finish"));
 
   it("includes all three modes, public-key-only SSH, and a 10 second close", () => {
-    expect(text).toContain("[1] Local Network (LAN) — 30-Day Auto-Expiry (Software KVM)");
-    expect(text).toContain("[2] ZeroTier (Remote Support — Isolated)");
+    expect(text).toContain("[1] Local Network (LAN) - 30-Day Auto-Expiry (Software KVM)");
+    expect(text).toContain("[2] ZeroTier (Remote Support - Isolated)");
+    expect(text).not.toContain("—");
     expect(text).toContain("[3] Tailscale (Personal / Trusted)");
     expect(text).toContain("PasswordAuthentication no");
     expect(text).toContain("PubkeyAuthentication yes");
@@ -468,14 +469,17 @@ describe("fleet wiring", () => {
     expect(preflight).toContain("Get-Service sshd");
     expect(preflight).toContain("listnetworks");
     expect(preflight).toContain("tailscale status");
+    expect(preflight).toContain("InterfaceAlias");
+    expect(preflight).toContain("vEthernet^|WSL^|Hyper-V^|VirtualBox^|VMware^|ZeroTier^|Tailscale^|Loopback");
     expect(preflight).not.toContain("winget");
     expect(preflight).not.toContain("Add-WindowsCapability");
     expect(text).toContain("OpenSSH Server already installed");
     expect(text).toContain("Skipping capability install");
     expect(text).toContain("ZeroTier already joined");
     expect(text).toContain("Tailscale already connected");
-    expect(text).toContain("[Already installed — link to DarkHelpDesk]");
-    expect(text).toContain("[1] Local Network (LAN) — 30-Day Auto-Expiry (Software KVM)");
+    expect(text).toContain("[Already installed - link to DarkHelpDesk]");
+    expect(text).toContain("[1] Local Network (LAN) - 30-Day Auto-Expiry (Software KVM)");
+    expect(text).not.toContain("—");
   });
 
   it("builds a headless quick-connect script with no mode menu", async () => {
@@ -491,7 +495,9 @@ describe("fleet wiring", () => {
     expect(text).not.toContain("Choose 1, 2, or 3");
     expect(text).not.toMatch(/uninstall/i);
     expect(text).toContain("DarkTech-SSH-LAN");
-    expect(text).toContain("ssh -o StrictHostKeyChecking=no -o ServerAliveInterval=30 -p 443 -R0:localhost:22 a.pinggy.io");
+    expect(text).toContain("ssh -o StrictHostKeyChecking=no -o ServerAliveInterval=30 -p 443 -R0:localhost:22 tcp@a.pinggy.io");
+    expect(text).not.toContain("—");
+    expect(text).not.toContain(" a.pinggy.io");
     expect(text).toContain("$blob");
     expect(text).toContain("PasswordAuthentication no");
     expect(text).toContain("Hostname:");
