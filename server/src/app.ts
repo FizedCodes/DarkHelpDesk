@@ -622,7 +622,8 @@ export function createApp(ctx: AppContext): express.Express {
     try {
       const host = await requireHost(ctx, req.params.id);
       const cached = ctx.deviceCache.get(host.id);
-      if (cached && Date.now() - cached.at < 60_000) {
+      const fresh = req.query.fresh === "1" || req.query.fresh === "true";
+      if (!fresh && cached && Date.now() - cached.at < 60_000) {
         ctx.probes.noteLockState(host.id, cached.device.locked);
         res.json({ device: cached.device });
         return;

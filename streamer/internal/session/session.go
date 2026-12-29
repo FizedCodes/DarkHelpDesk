@@ -140,10 +140,12 @@ func (s *Server) handle(conn net.Conn) {
 			debug.FreeOSMemory()
 		}
 	}()
+	locked := SessionLocked()
 	_ = protocol.WriteJSON(conn, protocol.Message{
 		Type:     "ready",
 		Codec:    s.enc.Codec(),
 		Monitors: s.cap.Monitors(),
+		Locked:   &locked,
 	})
 	s.refreshMixer()
 	done := make(chan struct{})
@@ -276,22 +278,40 @@ func (s *Server) handleMessage(writer *packetWriter, msg protocol.Message) {
 		s.refreshMixer()
 		s.writeMixer(writer)
 	case "mixer-mic":
+		prev := s.mixer.Snapshot()
+		deviceChanged := msg.MicDevice != "" && msg.MicDevice != prev.MicDevice
 		if !msg.CaptureMic {
 			s.audio.CloseMic()
-			if err := s.audio.SetMicDevice(msg.MicDevice); err != nil {
-				s.reportMixerError(writer, "mic device="+msg.MicDevice, err)
-				return
+			if deviceChanged {
+				if err := s.audio.SetMicDevice(msg.MicDevice); err != nil {
+					s.reportMixerError(writer, "mic device="+msg.MicDevice, err)
+					return
+				}
 			}
 			diag.Printf("mic closed capture=false device=%s boost=%v volume=%d", msg.MicDevice, msg.MicBoost, msg.MicVolume)
-		} else if err := s.audio.SetMicDevice(msg.MicDevice); err != nil {
-			s.reportMixerError(writer, "mic switch device="+msg.MicDevice, err)
-			return
-		} else {
+		} else if !prev.CaptureMic || deviceChanged {
+			if err := s.audio.SetMicDevice(msg.MicDevice); err != nil {
+				s.reportMixerError(writer, "mic switch device="+msg.MicDevice, err)
+				return
+			}
 			diag.Printf("mic capture=%v device=%s boost=%v volume=%d", msg.CaptureMic, msg.MicDevice, msg.MicBoost, msg.MicVolume)
 		}
 		s.mixer.ClearError()
 		s.mixer.SetMicBoost(msg.CaptureMic, msg.MicVolume, msg.MicDevice, msg.MicBoost)
+		if msg.MicAGC != nil || msg.AutoDuck != nil {
+			agc := prev.MicAGC
+			duck := prev.AutoDuck
+			if msg.MicAGC != nil {
+				agc = *msg.MicAGC
+			}
+			if msg.AutoDuck != nil {
+				duck = *msg.AutoDuck
+			}
+			s.mixer.SetVoiceFX(agc, duck)
+		}
 		s.audio.SetMicBoost(msg.MicBoost)
+		snap := s.mixer.Snapshot()
+		s.audio.SetVoiceFX(snap.MicAGC, snap.AutoDuck)
 	case "mixer-refresh":
 		s.refreshMixer()
 		s.writeMixer(writer)
@@ -330,6 +350,9 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 			<-timer.C
 		}
 		defer timer.Stop()
+		var lastCaptureErr time.Time
+		var lastBlackLog time.Time
+		var blackSince time.Time
 		for {
 			s.mu.Lock()
 			fps := s.opt.FPS
@@ -345,7 +368,25 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 				setter.SetFPS(fps)
 			}
 			frame, err := s.cap.Capture(monitor)
-			if err == nil {
+			if err != nil {
+				if time.Since(lastCaptureErr) >= 2*time.Second {
+					diag.Errorf("capture failed: %v", err)
+					lastCaptureErr = time.Now()
+					writer.sendJSON(protocol.Message{Type: "status", CaptureWarn: "Screen capture failed: " + err.Error()})
+				}
+			} else {
+				if capture.FrameMostlyBlack(frame.BGRA, frame.Width, frame.Height) {
+					if blackSince.IsZero() {
+						blackSince = time.Now()
+					}
+					if time.Since(blackSince) >= 3*time.Second && time.Since(lastBlackLog) >= 5*time.Second {
+						diag.Errorf("capture warning: frames remain black")
+						lastBlackLog = time.Now()
+						writer.sendJSON(protocol.Message{Type: "status", CaptureWarn: "Captured frames remain black. Unlock the PC or check display capture."})
+					}
+				} else {
+					blackSince = time.Time{}
+				}
 				item := capturedFrame{frame: frame, monitor: monitor, quality: slider, lowData: low, fps: fps}
 				select {
 				case <-latestCap:
@@ -449,10 +490,13 @@ func (s *Server) pumpAudio(writer *packetWriter, done <-chan struct{}) {
 		case <-ticker.C:
 			snap := s.mixer.Snapshot()
 			s.audio.SetMicBoost(snap.MicBoost)
+			s.audio.SetVoiceFX(snap.MicAGC, snap.AutoDuck)
 			pcm, err := s.audio.ReadPCM(snap.CaptureMic, snap.MicDevice, snap.MicVolume, snap.Master, snap.Muted)
 			if err != nil {
 				pcm = nil
 			}
+			desktopPeak, micPeak := s.audio.Peaks()
+			s.mixer.SetPeaks(desktopPeak, micPeak)
 			rate := audio.CanonicalRate
 			s.mu.Lock()
 			low := s.opt.LowData
@@ -515,7 +559,8 @@ func (s *Server) pumpHeartbeat(writer *packetWriter, done <-chan struct{}) {
 		case <-done:
 			return
 		case <-ticker.C:
-			writer.sendJSON(protocol.Message{Type: "pong"})
+			locked := SessionLocked()
+			writer.sendJSON(protocol.Message{Type: "pong", Locked: &locked})
 		}
 	}
 }
@@ -560,6 +605,10 @@ func (s *Server) writeMixer(writer *packetWriter) {
 	for _, item := range snap.Outputs {
 		outputs = append(outputs, protocol.MicDevice{ID: item.ID, Name: item.Name})
 	}
+	master := snap.Master
+	muted := snap.Muted
+	agc := snap.MicAGC
+	duck := snap.AutoDuck
 	writer.sendJSON(protocol.Message{
 		Type:         "mixer",
 		Sessions:     sessions,
@@ -569,8 +618,15 @@ func (s *Server) writeMixer(writer *packetWriter) {
 		MicVolume:    snap.MicVolume,
 		MicDevice:    snap.MicDevice,
 		MicBoost:     snap.MicBoost,
+		MicAGC:       &agc,
+		AutoDuck:     &duck,
 		DetectedMic:  snap.DetectedMic,
 		OutputDevice: snap.OutputDevice,
+		Master:       &master,
+		Muted:        &muted,
+		DesktopPeak:  snap.DesktopPeak,
+		MicPeak:      snap.MicPeak,
+		MicGainDb:    audio.MicGainDb(snap.MicVolume, snap.MicBoost),
 		Error:        snap.Error,
 	})
 }

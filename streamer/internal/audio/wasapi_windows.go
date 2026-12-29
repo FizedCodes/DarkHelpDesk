@@ -39,6 +39,9 @@ type wasapiCapturer struct {
 	lastOutID    string
 	detectedMic  string
 	micBoost     bool
+	micAGC       bool
+	autoDuck     bool
+	voice        *VoiceProcessor
 	lastMeterAt  int64
 	micDetect    MicDetectState
 	autoMicLock  bool
@@ -57,6 +60,8 @@ func (silentCapturer) SetMicDevice(string) error   { return nil }
 func (silentCapturer) CloseMic()                   {}
 func (silentCapturer) SetApp(int, int, bool) error { return nil }
 func (silentCapturer) SetMicBoost(bool)            {}
+func (silentCapturer) SetVoiceFX(bool, bool)       {}
+func (silentCapturer) Peaks() (int, int)           { return 0, 0 }
 func (silentCapturer) DetectedMic() string         { return "" }
 func (silentCapturer) ReadPCM(bool, string, int, int, bool) ([]int16, error) {
 	return make([]int16, CanonicalRate/50*CanonicalChannels), nil
@@ -64,7 +69,7 @@ func (silentCapturer) ReadPCM(bool, string, int, int, bool) ([]int16, error) {
 func (silentCapturer) Close() {}
 
 func openWASAPI() (*wasapiCapturer, error) {
-	c := &wasapiCapturer{outputID: "auto", micDevice: "auto"}
+	c := &wasapiCapturer{outputID: "auto", micDevice: "auto", micAGC: true, autoDuck: true, voice: NewVoiceProcessor()}
 	if err := wca.CoCreateInstance(wca.CLSID_MMDeviceEnumerator, 0, wca.CLSCTX_ALL, wca.IID_IMMDeviceEnumerator, &c.enumerator); err != nil {
 		return nil, err
 	}
@@ -507,14 +512,20 @@ func (c *wasapiCapturer) SetOutput(deviceID string) error {
 	return c.openLoopbackOn(deviceID)
 }
 
+func normalizeMicDevice(deviceID string) string {
+	if deviceID == "" {
+		return "auto"
+	}
+	return deviceID
+}
+
 func (c *wasapiCapturer) SetMicDevice(deviceID string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if deviceID == "" {
-		deviceID = "auto"
-	}
+	deviceID = normalizeMicDevice(deviceID)
+	same := deviceID == c.micDevice || ((deviceID == "auto" || deviceID == "default") && (c.micDevice == "auto" || c.micDevice == "default" || c.micDevice == ""))
 	c.micDevice = deviceID
-	if !c.micOpen {
+	if !c.micOpen || same {
 		return nil
 	}
 	return c.openMic(deviceID)
@@ -741,6 +752,22 @@ func (c *wasapiCapturer) SetMicBoost(boost bool) {
 	c.mu.Unlock()
 }
 
+func (c *wasapiCapturer) SetVoiceFX(agc bool, duck bool) {
+	c.mu.Lock()
+	c.micAGC = agc
+	c.autoDuck = duck
+	c.mu.Unlock()
+}
+
+func (c *wasapiCapturer) Peaks() (int, int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.voice == nil {
+		return 0, 0
+	}
+	return c.voice.Peaks()
+}
+
 func (c *wasapiCapturer) ReadPCM(captureMic bool, micDevice string, micVolume int, master int, muted bool) ([]int16, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -768,16 +795,22 @@ func (c *wasapiCapturer) ReadPCM(captureMic bool, micDevice string, micVolume in
 		c.loopFIFO.Push(DecodeToCanonical(desktop, c.loopFormat))
 		canonical = ApplyDesktopGain(c.loopFIFO.TakeFrames(CanonicalChunkFrames), master, muted)
 	}
+	if c.voice == nil {
+		c.voice = NewVoiceProcessor()
+	}
 	if !captureMic {
 		if c.micOpen {
 			c.closeMic()
 		}
 		c.autoMicLock = false
-		return canonical, nil
+		c.voice.desktopPk = peakAbs(canonical)
+		c.voice.micPk = 0
+		return MixVoiceAndDesktop(canonical, nil), nil
 	}
 	if !c.micOpen {
 		if err := c.openMic(micDevice); err != nil {
-			return canonical, nil
+			c.voice.desktopPk = peakAbs(canonical)
+			return MixVoiceAndDesktop(canonical, nil), nil
 		}
 	}
 	micRaw, err := readClient(c.micCapture, c.micFormat)
@@ -786,7 +819,9 @@ func (c *wasapiCapturer) ReadPCM(captureMic bool, micDevice string, micVolume in
 	}
 	c.micFIFO.Push(DecodeToCanonical(micRaw, c.micFormat))
 	mic := c.micFIFO.TakeFrames(CanonicalChunkFrames)
-	return MixStereo(canonical, mic, MicGain(micVolume, c.micBoost || micVolume > 100)), nil
+	processed := c.voice.ProcessMic(mic, micVolume, c.micBoost || micVolume > 100, c.micAGC)
+	ducked := c.voice.DuckDesktop(canonical, c.autoDuck)
+	return MixVoiceAndDesktop(ducked, processed), nil
 }
 
 func readClient(capture *wca.IAudioCaptureClient, format Format) ([]byte, error) {

@@ -10,6 +10,8 @@ type Capturer interface {
 	CloseMic()
 	SetApp(pid int, volume int, muted bool) error
 	SetMicBoost(boost bool)
+	SetVoiceFX(agc bool, duck bool)
+	Peaks() (desktop int, mic int)
 	DetectedMic() string
 	ReadPCM(captureMic bool, micDevice string, micVolume int, master int, muted bool) ([]int16, error)
 	Close()

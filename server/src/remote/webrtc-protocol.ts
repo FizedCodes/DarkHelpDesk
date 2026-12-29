@@ -23,10 +23,17 @@ export interface StreamerMessage {
   micDevice?: string;
   micVolume?: number;
   micBoost?: boolean;
+  micAgc?: boolean;
+  autoDuck?: boolean;
   detectedMic?: string;
   outputDevice?: string;
   master?: number;
   muted?: boolean;
+  locked?: boolean;
+  captureWarning?: string;
+  desktopPeak?: number;
+  micPeak?: number;
+  micGainDb?: number;
   pid?: number;
   volume?: number;
   x?: number;

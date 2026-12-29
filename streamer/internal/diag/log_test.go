@@ -23,8 +23,8 @@ func TestInitWritesFileOnlyAndKeepsPreviousLog(t *testing.T) {
 	Init()
 	t.Cleanup(Close)
 
-	if _, ok := log.Writer().(*os.File); !ok {
-		t.Fatalf("log output must be the file itself, got %T", log.Writer())
+	if _, ok := log.Writer().(*rotatingWriter); !ok {
+		t.Fatalf("log output must be the rotating file writer, got %T", log.Writer())
 	}
 
 	Printf("after-init marker")
@@ -52,6 +52,28 @@ func TestInitWritesFileOnlyAndKeepsPreviousLog(t *testing.T) {
 	}
 	if string(prev) != prevContents {
 		t.Fatalf("previous log=%q", prev)
+	}
+}
+
+func TestLogRotatesWhenSizeCapExceeded(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("TMPDIR", dir)
+	Init()
+	t.Cleanup(Close)
+
+	chunk := strings.Repeat("x", 64*1024)
+	for i := 0; i < 40; i++ {
+		Printf("%s", chunk)
+	}
+	info, err := os.Stat(Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Size() > maxLogBytes+128*1024 {
+		t.Fatalf("rotated log grew too large: %d", info.Size())
+	}
+	if _, err := os.Stat(PrevPath()); err != nil {
+		t.Fatalf("expected rotated previous log: %v", err)
 	}
 }
 

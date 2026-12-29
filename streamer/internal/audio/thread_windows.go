@@ -161,6 +161,24 @@ func (t *threadCapturer) SetMicBoost(boost bool) {
 	})
 }
 
+func (t *threadCapturer) SetVoiceFX(agc bool, duck bool) {
+	t.dispatch(t.other, func() {
+		if t.inner != nil {
+			t.inner.SetVoiceFX(agc, duck)
+		}
+	})
+}
+
+func (t *threadCapturer) Peaks() (int, int) {
+	var desktop, mic int
+	t.dispatch(t.other, func() {
+		if t.inner != nil {
+			desktop, mic = t.inner.Peaks()
+		}
+	})
+	return desktop, mic
+}
+
 func (t *threadCapturer) DetectedMic() string {
 	var name string
 	t.dispatch(t.other, func() {

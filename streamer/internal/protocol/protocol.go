@@ -35,10 +35,17 @@ type Message struct {
 	MicDevice    string          `json:"micDevice,omitempty"`
 	MicVolume    int             `json:"micVolume,omitempty"`
 	MicBoost     bool            `json:"micBoost,omitempty"`
+	MicAGC       *bool           `json:"micAgc,omitempty"`
+	AutoDuck     *bool           `json:"autoDuck,omitempty"`
 	DetectedMic  string          `json:"detectedMic,omitempty"`
 	OutputDevice string          `json:"outputDevice,omitempty"`
 	Master       *int            `json:"master,omitempty"`
 	Muted        *bool           `json:"muted,omitempty"`
+	Locked       *bool           `json:"locked,omitempty"`
+	CaptureWarn  string          `json:"captureWarning,omitempty"`
+	DesktopPeak  int             `json:"desktopPeak,omitempty"`
+	MicPeak      int             `json:"micPeak,omitempty"`
+	MicGainDb    float64         `json:"micGainDb,omitempty"`
 	PID          int             `json:"pid,omitempty"`
 	Volume       int             `json:"volume,omitempty"`
 	X            int             `json:"x,omitempty"`

@@ -15,7 +15,7 @@ import { createReconnectController, VIEWER_REPLACED_MESSAGE, type ReconnectContr
 import { remoteDesktopProgressDetail } from "../webrtcTransport";
 import { closeDesktopAudio, desktopAudioState, subscribeDesktopAudioState, unlockDesktopAudio } from "../desktopAudio";
 import { primaryMonitorId, shouldShowUnmutePrompt } from "../desktopInput";
-import { VIEWER_CANVAS_CLASS, canRefreshDisplays, formatLiveStats, holdMixerControls, mixerControlHeld, mixerDeltaMessages, monitorPickerVisible, nativeCanvasHidden, readClickToTrack, sideBySideLayoutVisible, sideBySideTileSource, webrtcViewerUsesCrop, writeClickToTrack } from "../desktopUi";
+import { MIXER_SLIDER_DEBOUNCE_MS, VIEWER_CANVAS_CLASS, canRefreshDisplays, formatLiveStats, holdMixerControls, mixerControlHeld, mixerDeltaMessages, mixerSliderOnlyChange, monitorPickerVisible, nativeCanvasHidden, readClickToTrack, sideBySideLayoutVisible, sideBySideTileSource, webrtcViewerUsesCrop, writeClickToTrack } from "../desktopUi";
 import { withHostParam } from "../hostQuery";
 import {
   formatHotkey,
@@ -96,6 +96,13 @@ export function DesktopPage({
   const [mixerOpen, setMixerOpen] = useState(false);
   const [mixer, setMixer] = useState<MixerState>(DEFAULT_MIXER);
   const mixerHolds = useRef<Record<string, number>>({});
+  const mixerSendTimer = useRef<number | null>(null);
+  const pendingMixerSend = useRef<MixerState | null>(null);
+  const hostEpochRef = useRef(0);
+  const hostIdRef = useRef<string | undefined>(undefined);
+  const [captureWarning, setCaptureWarning] = useState<string | null>(null);
+  const [streamerLocked, setStreamerLocked] = useState<boolean | null>(null);
+  const [wideViewport, setWideViewport] = useState(() => (typeof window === "undefined" ? true : window.innerWidth >= 1024));
   const [transport, setTransport] = useState<"webrtc" | "ws" | null>(null);
   const [liveStats, setLiveStats] = useState<{ fps: number; mbps: number; codec?: string } | null>(null);
   const [audioSuspended, setAudioSuspended] = useState(false);
@@ -170,21 +177,39 @@ export function DesktopPage({
     };
   }, []);
 
-  useEffect(() => {
+  const refreshDevice = (fresh = false) => {
     if (!selected?.status?.online) {
       setDevice(null);
       return;
     }
-    let cancelled = false;
-    void api<{ device: DeviceIdentity }>(`/api/hosts/${selected.id}/device`)
+    const epoch = hostEpochRef.current;
+    const hostId = selected.id;
+    void api<{ device: DeviceIdentity }>(`/api/hosts/${hostId}/device${fresh ? "?fresh=1" : ""}`)
       .then((data) => {
-        if (!cancelled) setDevice(data.device);
+        if (hostEpochRef.current !== epoch) return;
+        setDevice(data.device);
       })
       .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
+  };
+
+  useEffect(() => {
+    refreshDevice(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selected?.id, selected?.status?.online]);
+
+  useEffect(() => {
+    if (status !== "Live" && status !== "Stalled" && !connecting) return;
+    const timer = window.setInterval(() => refreshDevice(true), 8000);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selected?.id, status, connecting]);
+
+  useEffect(() => {
+    const onResize = () => setWideViewport(window.innerWidth >= 1024);
+    onResize();
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
 
   useEffect(() => {
     if (!qualityTouched.current) setQuality(relayEnabled ? 4 : 6);
@@ -199,28 +224,61 @@ export function DesktopPage({
   const detectMonitors = async () => {
     if (!selected) return;
     if (!canRefreshDisplays({ online: Boolean(selected.status?.online), live: liveRef.current || status === "Live", connecting })) return;
+    const epoch = hostEpochRef.current;
     setDetecting(true);
     try {
       const data = await api<{ monitors: MonitorBounds[] }>(`/api/hosts/${selected.id}/vnc/monitors`);
+      if (hostEpochRef.current !== epoch) return;
       if (data.monitors.length > 0) setMonitors(sortMonitorsByPhysical(data.monitors));
     } catch {
       // Keep the last known layout if the lightweight query fails.
     } finally {
-      setDetecting(false);
+      if (hostEpochRef.current === epoch) setDetecting(false);
     }
   };
 
   useEffect(() => {
+    hostEpochRef.current += 1;
+    const previousHost = hostIdRef.current;
+    hostIdRef.current = selected?.id;
     reconnectRef.current?.dispose();
     reconnectRef.current = null;
     webrtcRef.current?.close();
     webrtcRef.current = null;
-    if (!liveRef.current && status !== "Live" && !connecting) {
-      setMonitors([]);
-      setMonitor("all");
-      mobilePrimaryApplied.current = false;
-    }
+    rfbRef.current?.disconnect();
+    rfbRef.current = null;
+    closeDesktopAudio();
+    const previousSession = sessionIdRef.current;
+    sessionIdRef.current = null;
+    liveRef.current = false;
+    setSessionId(null);
+    setConnecting(false);
+    setTransport(null);
+    setHasFrame(false);
+    setStatus("Idle");
+    setSessionError(null);
+    setLiveStats(null);
+    setMixer(DEFAULT_MIXER);
+    setMixerOpen(false);
+    setDevice(null);
+    setStreamerLocked(null);
+    setCaptureWarning(null);
+    setPreview(true);
+    setPreviewCache(null);
+    setMonitors([]);
+    setMonitor("all");
+    setProgress(null);
+    mobilePrimaryApplied.current = false;
     setViewOnly(true);
+    const canvas = canvasRef.current;
+    if (canvas) {
+      const ctx = canvas.getContext("2d");
+      ctx?.clearRect(0, 0, canvas.width, canvas.height);
+    }
+    if (previousSession && previousHost) {
+      void api(`/api/hosts/${previousHost}/webrtc/stop`, { method: "POST", body: JSON.stringify({ sessionId: previousSession }) }).catch(() => undefined);
+      void api(`/api/hosts/${previousHost}/vnc/stop`, { method: "POST", body: JSON.stringify({ sessionId: previousSession }) }).catch(() => undefined);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selected?.id]);
 
@@ -235,11 +293,18 @@ export function DesktopPage({
   }, [mobile, monitors]);
 
   useEffect(() => {
+    const epoch = hostEpochRef.current;
     if (selected) void detectMonitors();
     if (selected) {
       void api<{ latest: CachedCapture | null }>(`/api/hosts/${selected.id}/screenshots/cache`)
-        .then((data) => setPreviewCache(data.latest))
-        .catch(() => setPreviewCache(null));
+        .then((data) => {
+          if (hostEpochRef.current !== epoch) return;
+          setPreviewCache(data.latest);
+        })
+        .catch(() => {
+          if (hostEpochRef.current !== epoch) return;
+          setPreviewCache(null);
+        });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selected?.id, selected?.status?.online]);
@@ -304,14 +369,14 @@ export function DesktopPage({
     void reloadHosts().catch(() => undefined);
   };
 
-  const restoreLive = (generation: number) => {
+  const restoreLive = (generation: number, frame = false) => {
     if (replacedRef.current) return;
     if (reconnectRef.current && !reconnectRef.current.isCurrent(generation)) return;
     reconnectRef.current?.noteLive(generation);
     liveRef.current = true;
-    setHasFrame(true);
+    if (frame) setHasFrame(true);
     setStatus((prev) => (prev === "Live" ? prev : "Live"));
-    setConnecting(false);
+    if (frame) setConnecting(false);
     setSessionError((prev) => (prev == null ? prev : null));
   };
 
@@ -351,8 +416,15 @@ export function DesktopPage({
         setSessionError(null);
         setLiveStats({ fps: 0, mbps: 0, codec: "H.264" });
       },
-      onLive: () => restoreLive(generation),
-      onFrame: () => restoreLive(generation),
+      onLive: () => restoreLive(generation, false),
+      onFrame: () => restoreLive(generation, true),
+      onStatus: (payload) => {
+        if (!reconnectRef.current?.isCurrent(generation)) return;
+        if (typeof payload.locked === "boolean") setStreamerLocked(payload.locked);
+        if (payload.captureWarning) setCaptureWarning(payload.captureWarning);
+        else if (payload.type === "status" && !payload.captureWarning) setCaptureWarning(null);
+        if (payload.monitors && payload.monitors.length > 0) setMonitors(sortMonitorsByPhysical(payload.monitors as MonitorBounds[]));
+      },
       onDisconnect: () => {
         if (replacedRef.current) return;
         if (!reconnectRef.current?.isCurrent(generation)) return;
@@ -414,14 +486,22 @@ export function DesktopPage({
 
   const waitForWebrtcSession = async () => {
     if (!selected) throw new Error("No PC selected");
-    const started = await api<{ progress: VncProgress }>(`/api/hosts/${selected.id}/webrtc/start`, {
+    const epoch = hostEpochRef.current;
+    const hostId = selected.id;
+    const started = await api<{ progress: VncProgress }>(`/api/hosts/${hostId}/webrtc/start`, {
       method: "POST",
       body: JSON.stringify({ lowData: relayEnabled }),
     });
+    if (hostEpochRef.current !== epoch) throw new Error("Host changed");
     setProgress(started.progress);
     return await new Promise<VncProgress>((resolve, reject) => {
       const source = new EventSource(`/api/webrtc/progress/${started.progress.id}/stream`);
       source.onmessage = (event) => {
+        if (hostEpochRef.current !== epoch) {
+          source.close();
+          reject(new Error("Host changed"));
+          return;
+        }
         const payload = JSON.parse(event.data) as { progress: VncProgress };
         setProgress(payload.progress);
         if (payload.progress.status === "failed") {
@@ -534,6 +614,7 @@ export function DesktopPage({
     if (forced) setEngine(forced);
     unlockDesktopAudio();
     setAudioSuspended(shouldShowUnmutePrompt(desktopAudioState()));
+    refreshDevice(true);
     await disconnect({ preserveAudio: true });
     replacedRef.current = false;
     setReplacedByViewer(false);
@@ -612,8 +693,15 @@ export function DesktopPage({
       micVolume?: number;
       micDevice?: string;
       micBoost?: boolean;
+      micAgc?: boolean;
+      autoDuck?: boolean;
       detectedMic?: string;
       outputDevice?: string;
+      master?: number;
+      muted?: boolean;
+      desktopPeak?: number;
+      micPeak?: number;
+      micGainDb?: number;
       error?: string;
     };
     setMixer((prev) => {
@@ -628,13 +716,27 @@ export function DesktopPage({
         micVolume: mixerControlHeld(holds, "micVolume", now) ? prev.micVolume : (payloadMixer.micVolume ?? prev.micVolume),
         micDevice: mixerControlHeld(holds, "micDevice", now) ? prev.micDevice : (payloadMixer.micDevice ?? prev.micDevice),
         micBoost: mixerControlHeld(holds, "micBoost", now) ? prev.micBoost : (payloadMixer.micBoost ?? prev.micBoost),
+        micAgc: mixerControlHeld(holds, "micAgc", now) ? prev.micAgc : (payloadMixer.micAgc ?? prev.micAgc),
+        autoDuck: mixerControlHeld(holds, "autoDuck", now) ? prev.autoDuck : (payloadMixer.autoDuck ?? prev.autoDuck),
         detectedMic: payloadMixer.detectedMic ?? prev.detectedMic,
         outputDevice: mixerControlHeld(holds, "outputDevice", now) ? prev.outputDevice : (payloadMixer.outputDevice ?? prev.outputDevice),
-        master: mixerControlHeld(holds, "master", now) ? prev.master : prev.master,
-        muted: mixerControlHeld(holds, "muted", now) ? prev.muted : prev.muted,
+        master: mixerControlHeld(holds, "master", now) ? prev.master : (payloadMixer.master ?? prev.master),
+        muted: mixerControlHeld(holds, "muted", now) ? prev.muted : (payloadMixer.muted ?? prev.muted),
+        desktopPeak: payloadMixer.desktopPeak ?? prev.desktopPeak,
+        micPeak: payloadMixer.micPeak ?? prev.micPeak,
+        micGainDb: payloadMixer.micGainDb ?? prev.micGainDb,
         error: payloadMixer.error,
       };
     });
+  };
+
+  const flushMixerSend = (next: MixerState, prev: MixerState) => {
+    for (const message of mixerDeltaMessages(prev, next)) {
+      webrtcRef.current?.send(message);
+      if (message.type === "mixer-master") {
+        webrtcRef.current?.setMaster(next.master, next.muted);
+      }
+    }
   };
 
   const applyMixer = (next: MixerState) => {
@@ -644,17 +746,31 @@ export function DesktopPage({
     if (next.captureMic !== mixer.captureMic) keys.push("captureMic");
     if (next.micVolume !== mixer.micVolume) keys.push("micVolume");
     if (next.micBoost !== mixer.micBoost) keys.push("micBoost");
+    if (next.micAgc !== mixer.micAgc) keys.push("micAgc");
+    if (next.autoDuck !== mixer.autoDuck) keys.push("autoDuck");
     if (next.micDevice !== mixer.micDevice) keys.push("micDevice");
     if (next.outputDevice !== mixer.outputDevice) keys.push("outputDevice");
     if (JSON.stringify(next.sessions) !== JSON.stringify(mixer.sessions)) keys.push("sessions");
     mixerHolds.current = holdMixerControls(mixerHolds.current, keys);
+    const prev = mixer;
     setMixer({ ...next, error: undefined });
-    for (const message of mixerDeltaMessages(mixer, next)) {
-      webrtcRef.current?.send(message);
-      if (message.type === "mixer-master") {
-        webrtcRef.current?.setMaster(next.master, next.muted);
-      }
+    if (mixerSliderOnlyChange(prev, next)) {
+      pendingMixerSend.current = next;
+      if (mixerSendTimer.current != null) window.clearTimeout(mixerSendTimer.current);
+      mixerSendTimer.current = window.setTimeout(() => {
+        const pending = pendingMixerSend.current;
+        mixerSendTimer.current = null;
+        pendingMixerSend.current = null;
+        if (pending) flushMixerSend(pending, prev);
+      }, MIXER_SLIDER_DEBOUNCE_MS);
+      return;
     }
+    if (mixerSendTimer.current != null) {
+      window.clearTimeout(mixerSendTimer.current);
+      mixerSendTimer.current = null;
+      pendingMixerSend.current = null;
+    }
+    flushMixerSend(next, prev);
   };
 
   const sendClipboard = (text: string) => {
@@ -827,7 +943,7 @@ export function DesktopPage({
   const hideNativeCanvas = nativeCanvasHidden({ sideBySide, showPreview });
 
   return (
-    <div className={`flex flex-col ${mobile ? "h-full min-h-0 gap-2" : `gap-3 ${popout || theaterMode ? "h-full" : "min-h-[calc(100vh-6rem)]"}`}`}>
+    <div className={`flex flex-col ${mobile ? "h-full min-h-0 gap-2" : `gap-3 ${popout || theaterMode ? "h-full" : "min-h-[calc(100vh-6rem)]"}`} ${mixerOpen && wideViewport && !mobile ? "rd-mixer-docked" : ""}`}>
       {theaterMode || mobile ? null : (
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
@@ -1032,30 +1148,6 @@ export function DesktopPage({
             <option value={60}>60 FPS</option>
           </select>
         </label>
-        <span className={`status-pill ${live ? "status-pill-live" : showPreview ? "status-pill-preview" : `status-pill-${status.toLowerCase()}`}`}>
-          {live
-            ? `Live ${engine === "webrtc" ? (transport === "ws" ? "WebRTC (WS relay)" : "WebRTC") : "VNC"} Connected`
-            : showPreview
-              ? "Preview · Disconnected"
-              : status === "Connecting"
-                ? "● Connecting"
-                : status === "Stalled"
-                  ? "Stalled · Reconnecting..."
-                  : status === "Disconnected"
-                    ? replacedByViewer
-                      ? VIEWER_REPLACED_MESSAGE
-                      : "● Disconnected"
-                    : "Idle"}
-        </span>
-        {(live || status === "Stalled") && liveStats ? <span className="status-pill status-pill-live">{formatLiveStats(liveStats.fps, liveStats.mbps, liveStats.codec ?? "JPEG")}</span> : null}
-        {device?.locked || device?.lidClosed || device?.displayOff ? (
-          <span className="text-xs text-[var(--muted)]">
-            {device.locked ? "This PC is locked. " : ""}
-            {device.lidClosed ? "The laptop lid is closed. " : ""}
-            {device.displayOff && !device.lidClosed ? "The display is off. " : ""}
-            Capture may stay black until the session is unlocked and the display is on.
-          </span>
-        ) : null}
         {audioSuspended ? (
           <button
             className="btn text-xs"
@@ -1080,6 +1172,37 @@ export function DesktopPage({
         ) : null}
       </div>
       )}
+      {!mobile ? (
+        <div className="rd-status-row">
+          <span className={`status-pill ${live ? "status-pill-live" : showPreview ? "status-pill-preview" : `status-pill-${status.toLowerCase()}`}`}>
+            {live
+              ? `Live ${engine === "webrtc" ? (transport === "ws" ? "WebRTC (WS relay)" : "WebRTC") : "VNC"} Connected`
+              : showPreview
+                ? "Preview · Disconnected"
+                : status === "Connecting"
+                  ? "● Connecting"
+                  : status === "Stalled"
+                    ? "Stalled · Reconnecting..."
+                    : status === "Disconnected"
+                      ? replacedByViewer
+                        ? VIEWER_REPLACED_MESSAGE
+                        : "● Disconnected"
+                      : "Idle"}
+          </span>
+          {(live || status === "Stalled") && liveStats ? <span className="status-pill status-pill-live">{formatLiveStats(liveStats.fps, liveStats.mbps, liveStats.codec ?? "JPEG")}</span> : null}
+          {(streamerLocked ?? device?.locked) || device?.lidClosed || device?.displayOff || captureWarning ? (
+            <span className="text-xs text-[var(--muted)]">
+              {(streamerLocked ?? device?.locked) ? "This PC is locked. " : ""}
+              {device?.lidClosed ? "The laptop lid is closed. " : ""}
+              {device?.displayOff && !device?.lidClosed ? "The display is off. " : ""}
+              {captureWarning ? `${captureWarning} ` : ""}
+              {(streamerLocked ?? device?.locked) || device?.lidClosed || device?.displayOff
+                ? "Capture may stay black until the session is unlocked and the display is on."
+                : ""}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
       {mobile ? (
         <div className="mobile-monitor-row">
           <div className="mobile-monitor-pill" role="group" aria-label="Monitor">
@@ -1246,10 +1369,10 @@ export function DesktopPage({
           if (landscapeTheater) setLandscapePillDimmed((prev) => !prev);
         }}
       >
-        {connecting ? (
+        {connecting || ((status === "Live" || status === "Connecting") && !hasFrame && engine === "webrtc") ? (
           <div className="desktop-stage-loader">
             <StageLoader
-              active={connecting}
+              active={true}
               stages={DESKTOP_STAGES}
               percent={progress?.percent}
               detail={remoteDesktopProgressDetail(engine)}
@@ -1442,8 +1565,8 @@ function MonitorTile({
       if (canvasEl && src && src.width > 0 && src.height > 0) {
         const ctx = canvasEl.getContext("2d");
         if (ctx) {
-          canvasEl.width = monitor.width;
-          canvasEl.height = monitor.height;
+          if (canvasEl.width !== monitor.width) canvasEl.width = monitor.width;
+          if (canvasEl.height !== monitor.height) canvasEl.height = monitor.height;
           const scaleX = src.width / Math.max(1, virtual.maxX - virtual.minX);
           const scaleY = src.height / Math.max(1, virtual.maxY - virtual.minY);
           ctx.drawImage(

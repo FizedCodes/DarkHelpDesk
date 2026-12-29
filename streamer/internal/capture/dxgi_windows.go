@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"darkhelpdesk/streamer/internal/diag"
@@ -17,27 +18,37 @@ import (
 )
 
 const (
-	dxgiErrorNotFound    = 0x887A0002
-	dxgiErrorAccessLost  = 0x887A0026
-	dxgiErrorWaitTimeout = 0x887A0027
+	dxgiErrorNotFound     = 0x887A0002
+	dxgiErrorAccessLost   = 0x887A0026
+	dxgiErrorWaitTimeout  = 0x887A0027
+	dxgiAdapterSoftware   = 2
+	d3dDriverTypeUnknown  = 0
+	d3dDriverTypeHardware = 1
 )
 
-// DXGI Desktop Duplication is attempted first. If COM/DXGI is unavailable
-// (RDP session, missing GPU duplication, locked desktop), GDI BitBlt is used.
+// DXGI Desktop Duplication is attempted first. Hybrid GPU laptops enumerate every
+// adapter so each attached output is duplicated on the GPU that owns it.
 type dxgiCapturer struct {
-	mu       sync.Mutex
-	fallback *gdiCapturer
-	ready    bool
-	tried    bool
-	logged   string
-	device   uintptr
-	context  uintptr
-	outputs  []dxgiOutput
-	canvas   []byte
-	snaps    [2][]byte
-	snapI    int
-	locked   bool
-	fps      int
+	mu           sync.Mutex
+	fallback     *gdiCapturer
+	ready        bool
+	logged       string
+	devices      []dxgiDevice
+	outputs      []dxgiOutput
+	canvas       []byte
+	snaps        [2][]byte
+	snapI        int
+	locked       bool
+	fps          int
+	lastInit     time.Time
+	lastMonitors int
+	partial      bool
+}
+
+type dxgiDevice struct {
+	adapter uintptr
+	device  uintptr
+	context uintptr
 }
 
 func (c *dxgiCapturer) SetFPS(fps int) {
@@ -50,12 +61,15 @@ type dxgiOutput struct {
 	output1 uintptr
 	dup     uintptr
 	staging uintptr
+	device  uintptr
+	context uintptr
 	width   int
 	height  int
 	x       int
 	y       int
 	cache   []byte
 	filled  bool
+	gdi     bool
 }
 
 func openPlatform() (Capturer, error) {
@@ -75,14 +89,24 @@ func (c *dxgiCapturer) Capture(monitorID string) (Frame, error) {
 		runtime.LockOSThread()
 		c.locked = true
 	}
-	if !c.tried {
-		c.tried = true
+	mons := c.fallback.Monitors()
+	now := time.Now()
+	needInit := c.lastInit.IsZero() || ((!c.ready || c.partial) && DXGIRetryDue(c.lastInit, now, len(mons), c.lastMonitors))
+	if needInit {
+		c.lastInit = now
+		c.lastMonitors = len(mons)
 		if err := c.initLocked(); err != nil {
-			c.ready = false
+			c.ready = c.dxgiOutputCount() > 0
+			c.partial = true
 			c.logMode("gdi-fallback", err)
 		} else {
 			c.ready = true
-			c.logMode("dxgi-multi", nil)
+			c.partial = c.hasGDIOutputs()
+			if c.partial {
+				c.logMode("dxgi-partial", nil)
+			} else {
+				c.logMode("dxgi-multi", nil)
+			}
 		}
 	}
 	if c.ready {
@@ -90,10 +114,8 @@ func (c *dxgiCapturer) Capture(monitorID string) (Frame, error) {
 		if err == nil {
 			return frame, nil
 		}
-		if err := c.initLocked(); err != nil {
-			c.ready = false
-			c.logMode("gdi-fallback", err)
-		}
+		c.partial = true
+		c.lastInit = time.Now()
 	}
 	return c.fallback.Capture(monitorID)
 }
@@ -105,16 +127,38 @@ func (c *dxgiCapturer) Close() {
 	c.fallback.Close()
 }
 
+func (c *dxgiCapturer) dxgiOutputCount() int {
+	n := 0
+	for _, out := range c.outputs {
+		if !out.gdi && out.dup != 0 {
+			n++
+		}
+	}
+	return n
+}
+
+func (c *dxgiCapturer) hasGDIOutputs() bool {
+	for _, out := range c.outputs {
+		if out.gdi {
+			return true
+		}
+	}
+	return false
+}
+
 func (c *dxgiCapturer) logMode(mode string, err error) {
 	if c.logged == mode {
 		return
 	}
 	c.logged = mode
-	if mode == "dxgi-multi" {
-		diag.Printf("capture=dxgi-multi outputs=%d", len(c.outputs))
-		return
+	switch mode {
+	case "dxgi-multi":
+		diag.Printf("capture=dxgi-multi outputs=%d adapters=%d", len(c.outputs), len(c.devices))
+	case "dxgi-partial":
+		diag.Printf("capture=dxgi-partial dxgi=%d gdi=%d adapters=%d", c.dxgiOutputCount(), len(c.outputs)-c.dxgiOutputCount(), len(c.devices))
+	default:
+		diag.Printf("capture=gdi-fallback reason=%v", err)
 	}
-	diag.Printf("capture=gdi-fallback reason=%v", err)
 }
 
 func (c *dxgiCapturer) initLocked() error {
@@ -124,33 +168,25 @@ func (c *dxgiCapturer) initLocked() error {
 		}
 	}
 	c.releaseDXGI()
-	device, context, err := createD3DDevice()
-	if err != nil {
-		return err
-	}
-	c.device, c.context = device, context
-	outputs, err := duplicateAllOutputs(device)
+	outputs, devices, err := duplicateOutputsOnAllAdapters()
 	if err != nil {
 		c.releaseDXGI()
 		return err
 	}
 	c.outputs = outputs
-	mons := c.fallback.Monitors()
-	if len(mons) > 0 && len(c.outputs) < len(mons) {
+	c.devices = devices
+	if c.dxgiOutputCount() == 0 {
 		c.releaseDXGI()
-		return fmt.Errorf("dxgi duplicated %d of %d monitors", len(outputs), len(mons))
+		return fmt.Errorf("dxgi duplicated 0 of %d monitors", len(c.fallback.Monitors()))
 	}
 	return nil
 }
 
 func (c *dxgiCapturer) captureDXGI(monitorID string) (Frame, error) {
-	if c.device == 0 || c.context == 0 || len(c.outputs) == 0 {
+	if len(c.outputs) == 0 {
 		return Frame{}, fmt.Errorf("dxgi not ready")
 	}
 	mons := c.fallback.Monitors()
-	if len(mons) > 0 && len(c.outputs) < len(mons) {
-		return Frame{}, fmt.Errorf("dxgi monitor count changed")
-	}
 
 	wantAll := monitorID == "" || monitorID == "all"
 	var selected *protocol.Monitor
@@ -168,7 +204,7 @@ func (c *dxgiCapturer) captureDXGI(monitorID string) (Frame, error) {
 
 	firstFrame := false
 	for i := range c.outputs {
-		if !c.outputs[i].filled {
+		if !c.outputs[i].gdi && !c.outputs[i].filled {
 			firstFrame = true
 			break
 		}
@@ -179,8 +215,39 @@ func (c *dxgiCapturer) captureDXGI(monitorID string) (Frame, error) {
 	matched := false
 	for i := range c.outputs {
 		out := &c.outputs[i]
+		if out.gdi {
+			id := monitorIDForRect(mons, out.x, out.y, out.width, out.height)
+			frame, err := c.fallback.Capture(id)
+			if err != nil {
+				return Frame{}, err
+			}
+			item := OutputFrame{X: out.x, Y: out.y, Width: frame.Width, Height: frame.Height, BGRA: frame.BGRA}
+			if wantAll {
+				frames = append(frames, item)
+				continue
+			}
+			if selected != nil && out.x == selected.X && out.y == selected.Y {
+				return Frame{Width: frame.Width, Height: frame.Height, BGRA: c.takeSnap(frame.BGRA), X: out.x, Y: out.y}, nil
+			}
+			continue
+		}
 		if err := c.refreshOutput(out, timeout); err != nil {
-			return Frame{}, err
+			id := monitorIDForRect(mons, out.x, out.y, out.width, out.height)
+			frame, gdiErr := c.fallback.Capture(id)
+			if gdiErr != nil {
+				return Frame{}, err
+			}
+			out.gdi = true
+			c.partial = true
+			item := OutputFrame{X: out.x, Y: out.y, Width: frame.Width, Height: frame.Height, BGRA: frame.BGRA}
+			if wantAll {
+				frames = append(frames, item)
+				continue
+			}
+			if selected != nil && out.x == selected.X && out.y == selected.Y {
+				return Frame{Width: frame.Width, Height: frame.Height, BGRA: c.takeSnap(frame.BGRA), X: out.x, Y: out.y}, nil
+			}
+			continue
 		}
 		if !out.filled || len(out.cache) < out.width*out.height*4 {
 			return Frame{}, fmt.Errorf("dxgi output cache empty")
@@ -196,6 +263,9 @@ func (c *dxgiCapturer) captureDXGI(monitorID string) (Frame, error) {
 		}
 	}
 	if !wantAll && !matched {
+		if selected != nil {
+			return c.fallback.Capture(monitorID)
+		}
 		return Frame{}, fmt.Errorf("dxgi monitor %s not duplicated", monitorID)
 	}
 
@@ -210,6 +280,20 @@ func (c *dxgiCapturer) captureDXGI(monitorID string) (Frame, error) {
 	c.canvas = c.canvas[:need]
 	CompositeBGRA(c.canvas, width, height, minX, minY, frames)
 	return Frame{Width: width, Height: height, BGRA: c.takeSnap(c.canvas), X: minX, Y: minY}, nil
+}
+
+func monitorIDForRect(mons []protocol.Monitor, x, y, w, h int) string {
+	for _, mon := range mons {
+		if mon.X == x && mon.Y == y && mon.Width == w && mon.Height == h {
+			return mon.ID
+		}
+	}
+	for _, mon := range mons {
+		if mon.X == x && mon.Y == y {
+			return mon.ID
+		}
+	}
+	return ""
 }
 
 func (c *dxgiCapturer) takeSnap(src []byte) []byte {
@@ -275,7 +359,7 @@ func (c *dxgiCapturer) refreshOutput(out *dxgiOutput, timeout uintptr) error {
 			release(out.staging)
 			out.staging = 0
 		}
-		staging, err := createStaging(c.device, width, height)
+		staging, err := createStaging(out.device, width, height)
 		if err != nil {
 			return err
 		}
@@ -283,14 +367,14 @@ func (c *dxgiCapturer) refreshOutput(out *dxgiOutput, timeout uintptr) error {
 		out.width, out.height = width, height
 		out.cache = make([]byte, width*height*4)
 	}
-	comCall(c.context, 47, out.staging, tex) // CopyResource
+	comCall(out.context, 47, out.staging, tex) // CopyResource
 
 	var mapped mappedSubresource
-	hr = comCall(c.context, 14, out.staging, 0, 1, 0, uintptr(unsafe.Pointer(&mapped))) // Map READ
+	hr = comCall(out.context, 14, out.staging, 0, 1, 0, uintptr(unsafe.Pointer(&mapped))) // Map READ
 	if hr != 0 || mapped.PData == 0 {
 		return fmt.Errorf("Map failed 0x%x", hr)
 	}
-	defer comCall(c.context, 15, out.staging, 0)
+	defer comCall(out.context, 15, out.staging, 0)
 
 	need := out.width * out.height * 4
 	if cap(out.cache) < need {
@@ -310,11 +394,11 @@ func (c *dxgiCapturer) recreateDuplication(out *dxgiOutput) error {
 		release(out.dup)
 		out.dup = 0
 	}
-	if out.output1 == 0 || c.device == 0 {
+	if out.output1 == 0 || out.device == 0 {
 		return fmt.Errorf("dxgi output unavailable")
 	}
 	var dup uintptr
-	if hr := comCall(out.output1, 22, c.device, uintptr(unsafe.Pointer(&dup))); hr != 0 || dup == 0 {
+	if hr := comCall(out.output1, 22, out.device, uintptr(unsafe.Pointer(&dup))); hr != 0 || dup == 0 {
 		return fmt.Errorf("DuplicateOutput 0x%x", hr)
 	}
 	out.dup = dup
@@ -322,31 +406,20 @@ func (c *dxgiCapturer) recreateDuplication(out *dxgiOutput) error {
 }
 
 func (c *dxgiCapturer) releaseDXGI() {
-	for i := range c.outputs {
-		out := &c.outputs[i]
-		if out.staging != 0 {
-			release(out.staging)
-			out.staging = 0
-		}
-		if out.dup != 0 {
-			release(out.dup)
-			out.dup = 0
-		}
-		if out.output1 != 0 {
-			release(out.output1)
-			out.output1 = 0
-		}
-		out.cache = nil
-	}
+	releaseOutputs(c.outputs)
 	c.outputs = nil
-	if c.context != 0 {
-		release(c.context)
-		c.context = 0
+	for i := range c.devices {
+		if c.devices[i].context != 0 {
+			release(c.devices[i].context)
+		}
+		if c.devices[i].device != 0 {
+			release(c.devices[i].device)
+		}
+		if c.devices[i].adapter != 0 {
+			release(c.devices[i].adapter)
+		}
 	}
-	if c.device != 0 {
-		release(c.device)
-		c.device = 0
-	}
+	c.devices = nil
 }
 
 type dxgiOutduplFrameInfo struct {
@@ -383,9 +456,10 @@ type texture2DDesc struct {
 }
 
 var (
-	iidDXGIDevice  = guid(0x54ec77fa, 0x1377, 0x44e6, 0x8c, 0x32, 0x88, 0xfd, 0x5f, 0x44, 0xc8, 0x4c)
-	iidDXGIOutput1 = guid(0x00cddea8, 0x939b, 0x4b83, 0xa3, 0x40, 0xa6, 0x85, 0x22, 0x66, 0x66, 0xcc)
-	iidTexture2D   = guid(0x6f15aaf2, 0xd208, 0x4e89, 0x9a, 0xb4, 0x48, 0x95, 0x35, 0xd3, 0x4f, 0x9c)
+	iidDXGIDevice   = guid(0x54ec77fa, 0x1377, 0x44e6, 0x8c, 0x32, 0x88, 0xfd, 0x5f, 0x44, 0xc8, 0x4c)
+	iidDXGIOutput1  = guid(0x00cddea8, 0x939b, 0x4b83, 0xa3, 0x40, 0xa6, 0x85, 0x22, 0x66, 0x66, 0xcc)
+	iidDXGIFactory1 = guid(0x770aae78, 0xf26f, 0x4dba, 0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87)
+	iidTexture2D    = guid(0x6f15aaf2, 0xd208, 0x4e89, 0x9a, 0xb4, 0x48, 0x95, 0x35, 0xd3, 0x4f, 0x9c)
 )
 
 func guid(d1 uint32, d2, d3 uint16, b ...byte) windows.GUID {
@@ -395,17 +469,21 @@ func guid(d1 uint32, d2, d3 uint16, b ...byte) windows.GUID {
 	return g
 }
 
-func createD3DDevice() (uintptr, uintptr, error) {
+func createD3DDeviceOnAdapter(adapter uintptr) (uintptr, uintptr, error) {
 	d3d := windows.NewLazySystemDLL("d3d11.dll")
 	create := d3d.NewProc("D3D11CreateDevice")
 	if err := create.Find(); err != nil {
 		return 0, 0, err
 	}
+	driver := uintptr(d3dDriverTypeHardware)
+	if adapter != 0 {
+		driver = d3dDriverTypeUnknown
+	}
 	var device, context uintptr
 	var level uint32
 	hr, _, _ := create.Call(
-		0,
-		1, // hardware
+		adapter,
+		driver,
 		0,
 		0x20, // BGRA support
 		0,
@@ -421,8 +499,108 @@ func createD3DDevice() (uintptr, uintptr, error) {
 	return device, context, nil
 }
 
-func duplicateAllOutputs(device uintptr) ([]dxgiOutput, error) {
-	dxgiDev, err := queryInterface(device, &iidDXGIDevice)
+func createDXGIFactory1() (uintptr, error) {
+	dxgi := windows.NewLazySystemDLL("dxgi.dll")
+	create := dxgi.NewProc("CreateDXGIFactory1")
+	if err := create.Find(); err != nil {
+		return 0, err
+	}
+	var factory uintptr
+	hr, _, _ := create.Call(uintptr(unsafe.Pointer(&iidDXGIFactory1)), uintptr(unsafe.Pointer(&factory)))
+	if hr != 0 || factory == 0 {
+		return 0, fmt.Errorf("CreateDXGIFactory1 0x%x", hr)
+	}
+	return factory, nil
+}
+
+type dxgiAdapterDesc1 struct {
+	Description           [128]uint16
+	VendorID              uint32
+	DeviceID              uint32
+	SubSysID              uint32
+	Revision              uint32
+	DedicatedVideoMemory  uintptr
+	DedicatedSystemMemory uintptr
+	SharedSystemMemory    uintptr
+	AdapterLuidLow        uint32
+	AdapterLuidHigh       int32
+	Flags                 uint32
+}
+
+func duplicateOutputsOnAllAdapters() ([]dxgiOutput, []dxgiDevice, error) {
+	factory, err := createDXGIFactory1()
+	if err != nil {
+		return duplicateOutputsDefaultAdapter()
+	}
+	defer release(factory)
+
+	var devices []dxgiDevice
+	var outputs []dxgiOutput
+	seen := map[[2]int]bool{}
+	for index := 0; ; index++ {
+		var adapter uintptr
+		hr := comCall(factory, 12, uintptr(index), uintptr(unsafe.Pointer(&adapter))) // EnumAdapters1
+		if uint32(hr) == dxgiErrorNotFound || adapter == 0 {
+			break
+		}
+		if hr != 0 {
+			if adapter != 0 {
+				release(adapter)
+			}
+			break
+		}
+		var desc dxgiAdapterDesc1
+		comCall(adapter, 10, uintptr(unsafe.Pointer(&desc))) // GetDesc1
+		if desc.Flags&dxgiAdapterSoftware != 0 {
+			release(adapter)
+			continue
+		}
+		device, context, err := createD3DDeviceOnAdapter(adapter)
+		if err != nil {
+			release(adapter)
+			continue
+		}
+		owned := dxgiDevice{adapter: adapter, device: device, context: context}
+		adapterOutputs, err := duplicateAdapterOutputs(owned, seen)
+		if err != nil {
+			diag.Printf("dxgi adapter %d duplicate failed: %v", index, err)
+		}
+		if len(adapterOutputs) == 0 {
+			release(context)
+			release(device)
+			release(adapter)
+			continue
+		}
+		devices = append(devices, owned)
+		outputs = append(outputs, adapterOutputs...)
+	}
+	if len(outputs) == 0 {
+		releaseDevices(devices)
+		return duplicateOutputsDefaultAdapter()
+	}
+	return outputs, devices, nil
+}
+
+func duplicateOutputsDefaultAdapter() ([]dxgiOutput, []dxgiDevice, error) {
+	device, context, err := createD3DDeviceOnAdapter(0)
+	if err != nil {
+		return nil, nil, err
+	}
+	owned := dxgiDevice{device: device, context: context}
+	outputs, err := duplicateAdapterOutputs(owned, map[[2]int]bool{})
+	if err != nil || len(outputs) == 0 {
+		release(context)
+		release(device)
+		if err != nil {
+			return nil, nil, err
+		}
+		return nil, nil, fmt.Errorf("no dxgi outputs")
+	}
+	return outputs, []dxgiDevice{owned}, nil
+}
+
+func duplicateAdapterOutputs(dev dxgiDevice, seen map[[2]int]bool) ([]dxgiOutput, error) {
+	dxgiDev, err := queryInterface(dev.device, &iidDXGIDevice)
 	if err != nil {
 		return nil, err
 	}
@@ -450,49 +628,61 @@ func duplicateAllOutputs(device uintptr) ([]dxgiOutput, error) {
 			release(output)
 			continue
 		}
-		if desc.Rotation > 1 {
+		key := [2]int{int(desc.Desktop.Left), int(desc.Desktop.Top)}
+		if seen[key] {
 			release(output)
-			releaseOutputs(outputs)
-			return nil, fmt.Errorf("rotated dxgi output")
-		}
-		output1, err := queryInterface(output, &iidDXGIOutput1)
-		release(output)
-		if err != nil {
-			releaseOutputs(outputs)
-			return nil, err
+			continue
 		}
 		width := int(desc.Desktop.Right - desc.Desktop.Left)
 		height := int(desc.Desktop.Bottom - desc.Desktop.Top)
-		if width <= 0 || height <= 0 {
-			release(output1)
-			releaseOutputs(outputs)
-			return nil, fmt.Errorf("invalid dxgi output size")
-		}
 		item := dxgiOutput{
-			output1: output1,
+			device:  dev.device,
+			context: dev.context,
 			width:   width,
 			height:  height,
 			x:       int(desc.Desktop.Left),
 			y:       int(desc.Desktop.Top),
 		}
-		if err := duplicateOutput(device, &item); err != nil {
-			release(output1)
-			releaseOutputs(outputs)
-			return nil, err
+		if desc.Rotation > 1 || width <= 0 || height <= 0 {
+			release(output)
+			item.gdi = true
+			outputs = append(outputs, item)
+			seen[key] = true
+			continue
 		}
-		staging, err := createStaging(device, width, height)
+		output1, err := queryInterface(output, &iidDXGIOutput1)
+		release(output)
+		if err != nil {
+			item.gdi = true
+			outputs = append(outputs, item)
+			seen[key] = true
+			continue
+		}
+		item.output1 = output1
+		if err := duplicateOutput(dev.device, &item); err != nil {
+			release(output1)
+			item.output1 = 0
+			item.gdi = true
+			outputs = append(outputs, item)
+			seen[key] = true
+			diag.Printf("dxgi DuplicateOutput fallback monitor=%d,%d: %v", item.x, item.y, err)
+			continue
+		}
+		staging, err := createStaging(dev.device, width, height)
 		if err != nil {
 			release(item.dup)
 			release(output1)
-			releaseOutputs(outputs)
-			return nil, err
+			item.dup = 0
+			item.output1 = 0
+			item.gdi = true
+			outputs = append(outputs, item)
+			seen[key] = true
+			continue
 		}
 		item.staging = staging
 		item.cache = make([]byte, width*height*4)
 		outputs = append(outputs, item)
-	}
-	if len(outputs) == 0 {
-		return nil, fmt.Errorf("no dxgi outputs")
+		seen[key] = true
 	}
 	return outputs, nil
 }
@@ -516,6 +706,20 @@ func releaseOutputs(outputs []dxgiOutput) {
 		}
 		if outputs[i].output1 != 0 {
 			release(outputs[i].output1)
+		}
+	}
+}
+
+func releaseDevices(devices []dxgiDevice) {
+	for i := range devices {
+		if devices[i].context != 0 {
+			release(devices[i].context)
+		}
+		if devices[i].device != 0 {
+			release(devices[i].device)
+		}
+		if devices[i].adapter != 0 {
+			release(devices[i].adapter)
 		}
 	}
 }

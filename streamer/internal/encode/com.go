@@ -1,6 +1,6 @@
 package encode
 
-const mfENoEventsAvailableHR = 0xC00D3E8C
+const mfENoEventsAvailableHR = 0xC00D3E80
 
 // COMInitOK reports whether CoInitializeEx succeeded (S_OK or S_FALSE).
 func COMInitOK(hr uintptr) bool {

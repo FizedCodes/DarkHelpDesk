@@ -22,10 +22,9 @@ var (
 	procEnumDisplayMons  = user32.NewProc("EnumDisplayMonitors")
 	procGetMonitorInfo   = user32.NewProc("GetMonitorInfoW")
 	procCreateCompatDC   = gdi32.NewProc("CreateCompatibleDC")
-	procCreateCompatBmp  = gdi32.NewProc("CreateCompatibleBitmap")
+	procCreateDIBSection = gdi32.NewProc("CreateDIBSection")
 	procSelectObject     = gdi32.NewProc("SelectObject")
 	procBitBlt           = gdi32.NewProc("BitBlt")
-	procGetDIBits        = gdi32.NewProc("GetDIBits")
 	procDeleteObject     = gdi32.NewProc("DeleteObject")
 	procDeleteDC         = gdi32.NewProc("DeleteDC")
 )
@@ -36,6 +35,7 @@ const (
 	smCXVirtualScreen = 78
 	smCYVirtualScreen = 79
 	srccopy           = 0x00CC0020
+	captureblt        = 0x40000000
 	dibRGBColors      = 0
 )
 
@@ -49,12 +49,32 @@ type monitorInfo struct {
 	Device  [32]uint16
 }
 
+type bitmapInfoHeader struct {
+	Size          uint32
+	Width         int32
+	Height        int32
+	Planes        uint16
+	BitCount      uint16
+	Compression   uint32
+	SizeImage     uint32
+	XPelsPerMeter int32
+	YPelsPerMeter int32
+	ClrUsed       uint32
+	ClrImportant  uint32
+}
+
+type bitmapInfo struct {
+	Header bitmapInfoHeader
+	Colors [1]uint32
+}
+
 type gdiCapturer struct {
 	monitors   []protocol.Monitor
 	monitorsAt time.Time
 	hdc        uintptr
 	mem        uintptr
 	bmp        uintptr
+	bits       uintptr
 	width      int
 	height     int
 	bgra       []byte
@@ -71,7 +91,10 @@ var (
 func enumDisplayMonitorsProc(hmon, hdc, lprc, data uintptr) uintptr {
 	var info monitorInfo
 	info.Size = uint32(unsafe.Sizeof(info))
-	procGetMonitorInfo.Call(hmon, uintptr(unsafe.Pointer(&info)))
+	ok, _, _ := procGetMonitorInfo.Call(hmon, uintptr(unsafe.Pointer(&info)))
+	if ok == 0 {
+		return 1
+	}
 	monitorEnumFound = append(monitorEnumFound, protocol.Monitor{
 		ID:      fmt.Sprintf("monitor-%d", len(monitorEnumFound)+1),
 		Name:    windows.UTF16ToString(info.Device[:]),
@@ -126,11 +149,16 @@ func (c *gdiCapturer) Capture(monitorID string) (Frame, error) {
 	c.refreshMonitors(false)
 	x, y, w, h := virtualBounds(c.monitors)
 	if monitorID != "" && monitorID != "all" {
+		found := false
 		for _, mon := range c.monitors {
 			if mon.ID == monitorID {
 				x, y, w, h = mon.X, mon.Y, mon.Width, mon.Height
+				found = true
 				break
 			}
+		}
+		if !found {
+			return Frame{}, fmt.Errorf("unknown monitor %s", monitorID)
 		}
 	}
 	if w <= 0 || h <= 0 {
@@ -153,10 +181,16 @@ func (c *gdiCapturer) Capture(monitorID string) (Frame, error) {
 		c.refreshMonitors(true)
 		return Frame{}, err
 	}
-	blit, _, _ := procBitBlt.Call(c.mem, 0, 0, uintptr(w), uintptr(h), c.hdc, uintptr(x), uintptr(y), srccopy)
+	blit, _, blitErr := procBitBlt.Call(c.mem, 0, 0, uintptr(w), uintptr(h), c.hdc, uintptr(x), uintptr(y), srccopy|captureblt)
 	if blit == 0 {
 		c.refreshMonitors(true)
+		if blitErr != nil {
+			return Frame{}, fmt.Errorf("BitBlt failed: %v", blitErr)
+		}
 		return Frame{}, fmt.Errorf("BitBlt failed")
+	}
+	if c.bits == 0 {
+		return Frame{}, fmt.Errorf("DIB bits unavailable")
 	}
 
 	need := w * h * 4
@@ -164,21 +198,8 @@ func (c *gdiCapturer) Capture(monitorID string) (Frame, error) {
 		c.bgra = make([]byte, need)
 	}
 	bgra := c.bgra[:need]
-	type bitmapInfoHeader struct {
-		Size          uint32
-		Width         int32
-		Height        int32
-		Planes        uint16
-		BitCount      uint16
-		Compression   uint32
-		SizeImage     uint32
-		XPelsPerMeter int32
-		YPelsPerMeter int32
-		ClrUsed       uint32
-		ClrImportant  uint32
-	}
-	hdr := bitmapInfoHeader{Size: 40, Width: int32(w), Height: -int32(h), Planes: 1, BitCount: 32}
-	procGetDIBits.Call(c.mem, c.bmp, 0, uintptr(h), uintptr(unsafe.Pointer(&bgra[0])), uintptr(unsafe.Pointer(&hdr)), dibRGBColors)
+	src := unsafe.Slice((*byte)(unsafe.Pointer(c.bits)), need)
+	copy(bgra, src)
 	i := c.snapI
 	c.snapI ^= 1
 	if cap(c.snaps[i]) < need {
@@ -190,27 +211,35 @@ func (c *gdiCapturer) Capture(monitorID string) (Frame, error) {
 }
 
 func (c *gdiCapturer) ensureSurface(w, h int) error {
-	if c.hdc != 0 && c.mem != 0 && c.bmp != 0 && c.width == w && c.height == h {
+	if c.hdc != 0 && c.mem != 0 && c.bmp != 0 && c.bits != 0 && c.width == w && c.height == h {
 		return nil
 	}
 	c.releaseSurface()
-	hdc, _, _ := procGetDC.Call(0)
+	hdc, _, err := procGetDC.Call(0)
 	if hdc == 0 {
-		return fmt.Errorf("GetDC failed")
+		return fmt.Errorf("GetDC failed: %v", err)
 	}
-	mem, _, _ := procCreateCompatDC.Call(hdc)
+	mem, _, err := procCreateCompatDC.Call(hdc)
 	if mem == 0 {
 		procReleaseDC.Call(0, hdc)
-		return fmt.Errorf("CreateCompatibleDC failed")
+		return fmt.Errorf("CreateCompatibleDC failed: %v", err)
 	}
-	bmp, _, _ := procCreateCompatBmp.Call(hdc, uintptr(w), uintptr(h))
-	if bmp == 0 {
+	info := bitmapInfo{Header: bitmapInfoHeader{Size: 40, Width: int32(w), Height: -int32(h), Planes: 1, BitCount: 32}}
+	var bits uintptr
+	bmp, _, err := procCreateDIBSection.Call(hdc, uintptr(unsafe.Pointer(&info)), dibRGBColors, uintptr(unsafe.Pointer(&bits)), 0, 0)
+	if bmp == 0 || bits == 0 {
 		procDeleteDC.Call(mem)
 		procReleaseDC.Call(0, hdc)
-		return fmt.Errorf("CreateCompatibleBitmap failed")
+		return fmt.Errorf("CreateDIBSection failed: %v", err)
 	}
-	procSelectObject.Call(mem, bmp)
-	c.hdc, c.mem, c.bmp, c.width, c.height = hdc, mem, bmp, w, h
+	prev, _, err := procSelectObject.Call(mem, bmp)
+	if prev == 0 {
+		procDeleteObject.Call(bmp)
+		procDeleteDC.Call(mem)
+		procReleaseDC.Call(0, hdc)
+		return fmt.Errorf("SelectObject failed: %v", err)
+	}
+	c.hdc, c.mem, c.bmp, c.bits, c.width, c.height = hdc, mem, bmp, bits, w, h
 	return nil
 }
 
@@ -219,6 +248,7 @@ func (c *gdiCapturer) releaseSurface() {
 		procDeleteObject.Call(c.bmp)
 		c.bmp = 0
 	}
+	c.bits = 0
 	if c.mem != 0 {
 		procDeleteDC.Call(c.mem)
 		c.mem = 0

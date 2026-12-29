@@ -27,11 +27,14 @@ func TestCOMInitAcceptsSOKAndSFalse(t *testing.T) {
 }
 
 func TestMfNoEventsAvailableMasksHRESULT(t *testing.T) {
-	if !MfNoEventsAvailable(0xC00D3E8C) {
+	if !MfNoEventsAvailable(0xC00D3E80) {
 		t.Fatal("zero-extended MF_E_NO_EVENTS_AVAILABLE must be treated as a normal empty poll")
 	}
-	if !MfNoEventsAvailable(uintptr(0xFFFFFFFFC00D3E8C)) {
+	if !MfNoEventsAvailable(uintptr(0xFFFFFFFFC00D3E80)) {
 		t.Fatal("sign-extended MF_E_NO_EVENTS_AVAILABLE must be treated as a normal empty poll")
+	}
+	if MfNoEventsAvailable(0xC00D3E8C) {
+		t.Fatal("the old incorrect MF_E_NO_EVENTS_AVAILABLE constant must not match")
 	}
 	if MfNoEventsAvailable(0x80004005) {
 		t.Fatal("unexpected HRESULTs must still be reported")

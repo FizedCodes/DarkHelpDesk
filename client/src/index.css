@@ -440,8 +440,32 @@ select {
   top: 4rem;
   width: min(380px, calc(100vw - 32px));
   max-height: calc(100vh - 5rem);
-  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   padding: 14px;
+}
+
+.mixer-drawer-pin {
+  flex: 0 0 auto;
+}
+
+.mixer-drawer-scroll {
+  min-height: 0;
+  overflow-y: auto;
+}
+
+@media (min-width: 1024px) {
+  .rd-mixer-docked {
+    padding-right: min(404px, 42vw);
+  }
+}
+
+.rd-status-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
 }
 
 .engine-toggle {
@@ -1231,10 +1255,14 @@ select {
 
   .mixer-drawer {
     max-height: 85dvh;
-    overflow-y: auto;
+    overflow: hidden;
     overscroll-behavior: contain;
     -webkit-overflow-scrolling: touch;
     padding-bottom: calc(1rem + env(safe-area-inset-bottom));
+  }
+
+  .rd-mixer-docked {
+    padding-right: 0;
   }
 }
 

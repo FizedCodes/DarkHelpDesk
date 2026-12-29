@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LiveLog } from "../server/src/logs/live.js";
-import { DEVICE_JSON_MARKER, DEVICE_QUERY_SCRIPT, parseDeviceOutput } from "../server/src/hosts/device.js";
+import { DEVICE_JSON_MARKER, DEVICE_QUERY_SCRIPT, parseDeviceOutput, sessionLockedFromSignals } from "../server/src/hosts/device.js";
 import { monitorOrphanSweepScript } from "../server/src/remote/vnc.js";
 import { webrtcOrphanCleanupScript } from "../server/src/remote/webrtc.js";
 import {
@@ -62,7 +62,7 @@ describe("audit leak and reliability fixes", () => {
 
   it("parses lock and lid fields from the device query", () => {
     expect(DEVICE_QUERY_SCRIPT).toContain("LogonUI");
-    expect(DEVICE_QUERY_SCRIPT).toContain("LockApp");
+    expect(DEVICE_QUERY_SCRIPT).not.toContain("LockApp");
     const parsed = parseDeviceOutput(
       `${DEVICE_JSON_MARKER}${JSON.stringify({
         kind: "Laptop",
@@ -77,6 +77,14 @@ describe("audit leak and reliability fixes", () => {
     expect(parsed.locked).toBe(true);
     expect(parsed.lidClosed).toBe(true);
     expect(parsed.displayOff).toBe(true);
+  });
+
+  it("does not treat a dormant LockApp.exe without LogonUI as locked", () => {
+    expect(sessionLockedFromSignals({ lockApp: true, logonUI: false })).toBe(false);
+    expect(sessionLockedFromSignals({ lockApp: true, logonUI: true })).toBe(true);
+    expect(sessionLockedFromSignals({ lockApp: false, logonUI: false, sessionLocked: false })).toBe(false);
+    expect(DEVICE_QUERY_SCRIPT).toContain("LogonUI");
+    expect(DEVICE_QUERY_SCRIPT).not.toMatch(/Get-Process -Name LogonUI,LockApp/);
   });
 
   it("covers the remaining UI, proxy, streamer, and encoder guards", async () => {

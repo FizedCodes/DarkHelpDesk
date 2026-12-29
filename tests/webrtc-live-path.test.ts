@@ -194,7 +194,7 @@ describe("live H.264, 48 kHz audio, outputs, and canvas alignment", () => {
     expect(session).toContain("onMixerError");
     expect(session).toContain('kind === "mixer-warning"');
     const page = await readFile(path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "client/src/pages/DesktopPage.tsx"), "utf8");
-    expect(page).toContain("mixerDeltaMessages(mixer, next)");
+    expect(page).toContain("mixerDeltaMessages(prev, next)");
     expect(page).toContain("onMixerError:");
     expect(page).not.toContain('send({ type: "mixer-output", outputDevice: next.outputDevice })');
   });

@@ -59,7 +59,10 @@ if ($battery) {
   } catch {}
 }
 $locked = $null
-try { $locked = [bool](@(Get-Process -Name LogonUI,LockApp -ErrorAction SilentlyContinue).Count) } catch { $locked = $null }
+try {
+  $logonUi = @(Get-Process -Name LogonUI -ErrorAction SilentlyContinue)
+  $locked = [bool]($logonUi.Count -gt 0)
+} catch { $locked = $null }
 $lidClosed = $null
 $displayOff = $null
 try {
@@ -135,4 +138,15 @@ function numberOrNull(value: unknown): number | null {
 
 function boolOrNull(value: unknown): boolean | null {
   return typeof value === "boolean" ? value : null;
+}
+
+/** Dormant LockApp.exe alone is not a lock. Prefer LogonUI or a real session lock flag. */
+export function sessionLockedFromSignals(signals: {
+  logonUI?: boolean;
+  lockApp?: boolean;
+  sessionLocked?: boolean | null;
+}): boolean {
+  if (signals.sessionLocked === true) return true;
+  if (signals.sessionLocked === false) return false;
+  return Boolean(signals.logonUI);
 }

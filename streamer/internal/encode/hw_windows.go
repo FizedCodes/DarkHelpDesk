@@ -26,7 +26,7 @@ const (
 	mftOutputStreamProvidesSamples = 0x00000100
 	mfETransformNeedMoreInput      = 0xC00D6D72
 	mfETransformStreamChange       = 0xC00D6D61
-	mfENoEventsAvailable           = 0xC00D3E8C
+	mfENoEventsAvailable           = 0xC00D3E80
 	clsctxInprocServer             = 0x1
 	// IMFMediaEventGenerator: IUnknown 0-2, GetEvent=3, BeginGetEvent=4, EndGetEvent=5, QueueEvent=6.
 	imfMediaEventGeneratorGetEvent = 3

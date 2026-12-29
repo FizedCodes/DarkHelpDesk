@@ -79,6 +79,7 @@ export async function attachWebrtcViewer(options: {
   onDisconnect: () => void;
   onMixer: (payload: unknown) => void;
   onMixerError?: (message: string) => void;
+  onStatus?: (payload: { type?: string; locked?: boolean; captureWarning?: string; monitors?: DesktopMonitorRect[] }) => void;
   onError: (message: string) => void;
   onTransport?: (mode: "webrtc" | "ws") => void;
   onStats?: (stats: { fps: number; mbps: number; codec: string }) => void;
@@ -158,8 +159,11 @@ export async function attachWebrtcViewer(options: {
     }, ICE_GRACE_MS);
   };
 
-  const handleJson = (payload: { type?: string; codec?: string; reason?: string; error?: string }) => {
+  const handleJson = (payload: { type?: string; codec?: string; reason?: string; error?: string; locked?: boolean; captureWarning?: string; monitors?: DesktopMonitorRect[] }) => {
     const kind = classifyWebrtcJson(payload);
+    if (payload.type === "ready" || payload.type === "pong" || payload.type === "status" || payload.locked != null || payload.captureWarning) {
+      options.onStatus?.(payload);
+    }
     if (kind === "mixer" || kind === "mixer-warning") {
       options.onMixer(payload);
       const warning = mixerWarningText(payload);
@@ -450,7 +454,7 @@ export async function attachWebrtcViewer(options: {
     if (!frame) return;
     if (frame.kind === MediaKind.json) {
       try {
-        handleJson(JSON.parse(new TextDecoder().decode(frame.payload)) as { type?: string; codec?: string; reason?: string; error?: string });
+        handleJson(JSON.parse(new TextDecoder().decode(frame.payload)) as { type?: string; codec?: string; reason?: string; error?: string; locked?: boolean; captureWarning?: string; monitors?: DesktopMonitorRect[] });
       } catch {
         // Ignore malformed mixer payloads.
       }
@@ -549,7 +553,7 @@ export async function attachWebrtcViewer(options: {
   channel.onmessage = (msg) => {
     if (typeof msg.data === "string") {
       try {
-        handleJson(JSON.parse(msg.data) as { type?: string; codec?: string; reason?: string; error?: string });
+        handleJson(JSON.parse(msg.data) as { type?: string; codec?: string; reason?: string; error?: string; locked?: boolean; captureWarning?: string; monitors?: DesktopMonitorRect[] });
       } catch {
         // ignore
       }

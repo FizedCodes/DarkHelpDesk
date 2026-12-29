@@ -1,0 +1,205 @@
+package audio
+
+import "math"
+
+const (
+	voiceTargetRMS   = 0.12
+	voiceMinAGC      = 1.0
+	voiceMaxAGC      = 8.0
+	voiceGateRMS     = 0.008
+	voiceCompressThr = 0.45
+	voiceCompressRat = 3.0
+	duckAmount       = 0.38
+	duckAttack       = 0.35
+	duckRelease      = 0.08
+	speechRMS        = 0.02
+)
+
+// VoiceProcessor applies lightweight mic AGC, compression, gating, and desktop ducking.
+type VoiceProcessor struct {
+	agcGain   float64
+	gate      float64
+	duck      float64
+	speaking  bool
+	desktopPk int
+	micPk     int
+}
+
+func NewVoiceProcessor() *VoiceProcessor {
+	return &VoiceProcessor{agcGain: 1, gate: 1, duck: 1}
+}
+
+func (p *VoiceProcessor) Peaks() (desktop, mic int) {
+	if p == nil {
+		return 0, 0
+	}
+	return p.desktopPk, p.micPk
+}
+
+// BalanceSingleSidedStereo copies a one-sided stereo mic onto both ears.
+func BalanceSingleSidedStereo(samples []int16) []int16 {
+	if len(samples) < 4 {
+		return samples
+	}
+	var left, right float64
+	frames := len(samples) / 2
+	for i := 0; i < frames; i++ {
+		l := float64(samples[i*2])
+		r := float64(samples[i*2+1])
+		left += l * l
+		right += r * r
+	}
+	left = math.Sqrt(left / float64(frames))
+	right = math.Sqrt(right / float64(frames))
+	out := append([]int16(nil), samples...)
+	switch {
+	case left > 80 && left > right*8:
+		for i := 0; i < frames; i++ {
+			out[i*2+1] = out[i*2]
+		}
+	case right > 80 && right > left*8:
+		for i := 0; i < frames; i++ {
+			out[i*2] = out[i*2+1]
+		}
+	}
+	return out
+}
+
+func rmsStereo(samples []int16) float64 {
+	if len(samples) == 0 {
+		return 0
+	}
+	var sum float64
+	for _, sample := range samples {
+		v := float64(sample) / 32768
+		sum += v * v
+	}
+	return math.Sqrt(sum / float64(len(samples)))
+}
+
+func peakAbs(samples []int16) int {
+	peak := 0
+	for _, sample := range samples {
+		v := int(sample)
+		if v < 0 {
+			v = -v
+		}
+		if v > peak {
+			peak = v
+		}
+	}
+	return peak
+}
+
+// ProcessMic balances, gates, compresses, and optionally AGCs the capture mic.
+func (p *VoiceProcessor) ProcessMic(mic []int16, volume int, boost bool, enabled bool) []int16 {
+	if p == nil {
+		p = NewVoiceProcessor()
+	}
+	balanced := BalanceSingleSidedStereo(mic)
+	gain := float64(MicGain(volume, boost || volume > 100))
+	if !enabled {
+		out := make([]int16, len(balanced))
+		for i, sample := range balanced {
+			out[i] = softClipKnee(float64(sample) * gain)
+		}
+		p.micPk = peakAbs(out)
+		p.speaking = rmsStereo(out) >= speechRMS
+		return out
+	}
+	level := rmsStereo(balanced)
+	if level < voiceGateRMS {
+		p.gate += (0.08 - p.gate) * 0.35
+	} else {
+		p.gate += (1 - p.gate) * 0.45
+	}
+	if level > 0.0008 {
+		want := voiceTargetRMS / level
+		if want < voiceMinAGC {
+			want = voiceMinAGC
+		}
+		if want > voiceMaxAGC {
+			want = voiceMaxAGC
+		}
+		coeff := 0.12
+		if want < p.agcGain {
+			coeff = 0.28
+		}
+		p.agcGain += (want - p.agcGain) * coeff
+	}
+	out := make([]int16, len(balanced))
+	for i, sample := range balanced {
+		x := float64(sample) / 32768 * p.agcGain * p.gate * gain
+		ax := math.Abs(x)
+		if ax > voiceCompressThr {
+			over := ax - voiceCompressThr
+			ax = voiceCompressThr + over/voiceCompressRat
+			if x < 0 {
+				x = -ax
+			} else {
+				x = ax
+			}
+		}
+		out[i] = softClipKnee(x * 32767)
+	}
+	p.micPk = peakAbs(out)
+	p.speaking = rmsStereo(out) >= speechRMS
+	return out
+}
+
+// DuckDesktop lowers desktop audio smoothly while mic speech is present.
+func (p *VoiceProcessor) DuckDesktop(desktop []int16, enabled bool) []int16 {
+	if p == nil {
+		p = NewVoiceProcessor()
+	}
+	p.desktopPk = peakAbs(desktop)
+	target := 1.0
+	if enabled && p.speaking {
+		target = duckAmount
+	}
+	coeff := duckRelease
+	if target < p.duck {
+		coeff = duckAttack
+	}
+	p.duck += (target - p.duck) * coeff
+	if math.Abs(p.duck-1) < 0.01 && target == 1 {
+		p.duck = 1
+		return desktop
+	}
+	out := make([]int16, len(desktop))
+	for i, sample := range desktop {
+		out[i] = int16(float64(sample) * p.duck)
+	}
+	p.desktopPk = peakAbs(out)
+	return out
+}
+
+// MixVoiceAndDesktop sums processed desktop and mic audio through a soft limiter.
+func MixVoiceAndDesktop(desktop, mic []int16) []int16 {
+	n := len(desktop)
+	if len(mic) > n {
+		n = len(mic)
+	}
+	n -= n % 2
+	out := make([]int16, n)
+	for i := 0; i < n; i++ {
+		var d, m float64
+		if i < len(desktop) {
+			d = float64(desktop[i])
+		}
+		if i < len(mic) {
+			m = float64(mic[i])
+		}
+		out[i] = softClipKnee(d + m)
+	}
+	return out
+}
+
+// MicGainDb converts mixer percent into a display dB value.
+func MicGainDb(volume int, boost bool) float64 {
+	gain := float64(MicGain(volume, boost || volume > 100))
+	if gain <= 0 {
+		return -60
+	}
+	return 20 * math.Log10(gain)
+}

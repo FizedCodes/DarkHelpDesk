@@ -72,6 +72,8 @@ export interface MixerDeltaState {
   captureMic: boolean;
   micVolume: number;
   micBoost?: boolean;
+  micAgc?: boolean;
+  autoDuck?: boolean;
   micDevice: string;
   outputDevice: string;
   sessions: MixerDeltaSession[];
@@ -86,7 +88,9 @@ export function mixerDeltaMessages(prev: MixerDeltaState, next: MixerDeltaState)
     next.captureMic !== prev.captureMic ||
     next.micVolume !== prev.micVolume ||
     next.micDevice !== prev.micDevice ||
-    Boolean(next.micBoost) !== Boolean(prev.micBoost)
+    Boolean(next.micBoost) !== Boolean(prev.micBoost) ||
+    Boolean(next.micAgc) !== Boolean(prev.micAgc) ||
+    Boolean(next.autoDuck) !== Boolean(prev.autoDuck)
   ) {
     messages.push({
       type: "mixer-mic",
@@ -94,6 +98,8 @@ export function mixerDeltaMessages(prev: MixerDeltaState, next: MixerDeltaState)
       micVolume: next.micVolume,
       micDevice: next.micDevice,
       micBoost: Boolean(next.micBoost),
+      micAgc: next.micAgc !== false,
+      autoDuck: next.autoDuck !== false,
     });
   }
   if (next.outputDevice !== prev.outputDevice) {
@@ -118,6 +124,21 @@ export function classifyWebrtcJson(payload: { type?: string; error?: string }): 
   if (payload.type === "replaced") return "replaced";
   if (payload.type === "pong" || payload.type === "codec") return payload.type === "codec" ? "codec" : "heartbeat";
   return "other";
+}
+
+export const MIXER_SLIDER_DEBOUNCE_MS = 70;
+
+export function mixerSliderOnlyChange(prev: MixerDeltaState, next: MixerDeltaState): boolean {
+  return (
+    next.captureMic === prev.captureMic &&
+    next.micDevice === prev.micDevice &&
+    Boolean(next.micBoost) === Boolean(prev.micBoost) &&
+    Boolean(next.micAgc) === Boolean(prev.micAgc) &&
+    Boolean(next.autoDuck) === Boolean(prev.autoDuck) &&
+    next.outputDevice === prev.outputDevice &&
+    JSON.stringify(next.sessions) === JSON.stringify(prev.sessions) &&
+    (next.master !== prev.master || next.muted !== prev.muted || next.micVolume !== prev.micVolume)
+  );
 }
 
 export const CLICK_TO_TRACK_KEY = "dhd.clickToTrack";

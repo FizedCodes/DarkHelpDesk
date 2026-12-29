@@ -4,10 +4,10 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import type { Client } from "ssh2";
 import type { FriendHost } from "../types.js";
-import { execCommand, isTransientSshError, powershellCommand, powershellWatchdogMs, SshGateway } from "../ssh/client.js";
+import { execCommand, isTransientSshError, openLoopbackForward, powershellCommand, powershellWatchdogMs, SshGateway } from "../ssh/client.js";
 import { queryRemoteMonitors } from "./vnc.js";
 import { withSftp, sftpWriteFile } from "./sftp.js";
-import { WEBRTC_PORT } from "./webrtc-protocol.js";
+import { PacketReader, PacketType, WEBRTC_PORT, type StreamerMessage } from "./webrtc-protocol.js";
 import type { MonitorBounds } from "./monitors.js";
 
 const REMOTE_DIR_NAME = "DarkHelpDesk-WebRTC";
@@ -163,7 +163,7 @@ export class WebrtcSessionManager {
           hostId: host.id,
           host,
           taskName,
-          monitors: await queryRemoteMonitors(resolved.conn, { host, ssh: this.ssh }).catch(() => []),
+          monitors: await queryWebrtcMonitors(resolved.conn, { host, ssh: this.ssh }).catch(() => []),
           conn: resolved.conn,
           startedAt: new Date().toISOString(),
           attached: false,
@@ -288,6 +288,93 @@ export class WebrtcSessionManager {
       }
     }
   }
+}
+
+function withTimeout<T>(work: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+    work.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
+export async function queryStreamerMonitors(conn: Client, timeoutMs = 4000): Promise<MonitorBounds[]> {
+  const stream = await withTimeout(openLoopbackForward(conn, WEBRTC_PORT), timeoutMs, "Streamer monitor tunnel timed out");
+  try {
+    return await new Promise<MonitorBounds[]>((resolve, reject) => {
+      const reader = new PacketReader();
+      const timer = setTimeout(() => {
+        cleanup();
+        reject(new Error("Streamer monitor query timed out"));
+      }, timeoutMs);
+      const cleanup = () => {
+        clearTimeout(timer);
+        stream.off("data", onData);
+        stream.off("error", onError);
+        stream.off("close", onClose);
+      };
+      const onError = (err: Error) => {
+        cleanup();
+        reject(err);
+      };
+      const onClose = () => {
+        cleanup();
+        reject(new Error("Streamer closed before reporting monitors"));
+      };
+      const onData = (chunk: Buffer) => {
+        try {
+          for (const packet of reader.push(chunk)) {
+            if (packet.kind !== PacketType.json) continue;
+            const msg = JSON.parse(packet.payload.toString("utf8")) as StreamerMessage;
+            if (msg.type === "ready" && Array.isArray(msg.monitors) && msg.monitors.length > 0) {
+              cleanup();
+              resolve(
+                msg.monitors.map((item, index) => ({
+                  id: item.id || `monitor-${index + 1}`,
+                  name: item.name || `Monitor ${index + 1}`,
+                  x: item.x,
+                  y: item.y,
+                  width: item.width,
+                  height: item.height,
+                  primary: Boolean(item.primary),
+                })),
+              );
+              return;
+            }
+          }
+        } catch (err) {
+          cleanup();
+          reject(err instanceof Error ? err : new Error(String(err)));
+        }
+      };
+      stream.on("data", onData);
+      stream.on("error", onError);
+      stream.on("close", onClose);
+    });
+  } finally {
+    stream.close();
+  }
+}
+
+export async function queryWebrtcMonitors(
+  conn: Client,
+  retry?: { host: FriendHost; ssh: SshGateway },
+): Promise<MonitorBounds[]> {
+  try {
+    const reported = await queryStreamerMonitors(conn);
+    if (reported.length > 0) return reported;
+  } catch {
+    // Fall back to the interactive PowerShell query when the streamer is not reporting yet.
+  }
+  return queryRemoteMonitors(conn, retry);
 }
 
 function psQuote(value: string): string {
