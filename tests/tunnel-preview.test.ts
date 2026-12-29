@@ -151,6 +151,8 @@ describe("LAN tunnel TLS and same-origin preview rewrites", () => {
       touchById: () => undefined,
       beginForward: () => true,
       endForward: () => undefined,
+      ensureConn: async () => ({}),
+      reconnect: async () => ({}),
     } as unknown as TunnelManager;
 
     const preview = http.createServer((req, res) => {

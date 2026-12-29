@@ -181,7 +181,11 @@ export class VncSessionManager {
     if (!tools.ready || !tools.binary || !tools.kind) {
       throw Object.assign(new Error(tools.hint), { status: 409, tools });
     }
-    await this.stopHost(host.id);
+    const existing = [...this.sessions.values()].find((session) => session.hostId === host.id);
+    if (existing) {
+      onStage?.("viewer", { label: "Reusing the live VNC session" });
+      return existing;
+    }
 
     onStage?.("connect");
     let lastError: unknown;
@@ -488,12 +492,12 @@ export function vncCleanupScript(serviceName: string | null): string {
 $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 $remoteDir = ${REMOTE_DIR_PS}
-$names = @(Get-CimInstance Win32_Service -Filter "${svcFilter}" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name)
+$names = @(Get-CimInstance -ClassName Win32_Service -Filter "${svcFilter}" -OperationTimeoutSec 5 -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name)
 ${serviceName ? `if ($names -notcontains '${psQuote(serviceName)}') { $names += '${psQuote(serviceName)}' }` : ""}
 foreach ($n in $names) { sc.exe stop $n 2>$null | Out-Null }
 $stopDeadline = (Get-Date).AddSeconds(6)
 while ((Get-Date) -lt $stopDeadline) {
-  $running = @(Get-CimInstance Win32_Service -Filter "${svcFilter}" -ErrorAction SilentlyContinue | Where-Object { $_.State -ne 'Stopped' })
+  $running = @(Get-CimInstance -ClassName Win32_Service -Filter "${svcFilter}" -OperationTimeoutSec 5 -ErrorAction SilentlyContinue | Where-Object { $_.State -ne 'Stopped' })
   if ($running.Count -eq 0) { break }
   Start-Sleep -Milliseconds 300
 }
@@ -502,7 +506,7 @@ Get-ScheduledTask -TaskName '${serviceName ? psQuote(serviceName) : `${SERVICE_P
   Stop-ScheduledTask -TaskName $_.TaskName -ErrorAction SilentlyContinue
   Unregister-ScheduledTask -TaskName $_.TaskName -Confirm:$false -ErrorAction SilentlyContinue
 }
-Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+Get-CimInstance -ClassName Win32_Process -OperationTimeoutSec 5 -ErrorAction SilentlyContinue |
   Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($remoteDir, [StringComparison]::OrdinalIgnoreCase) } |
   ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 Get-NetFirewallRule -DisplayName '${FIREWALL_PREFIX}-${serviceName ? psQuote(serviceName) : "*"}' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
@@ -525,7 +529,7 @@ Get-ChildItem -Path $remoteDir -Force -ErrorAction SilentlyContinue |
   Where-Object { $_.Name -like 'tightvnc-backup-*' -or $_.Name -like 'tightvnc-created-*' -or $_.Name -eq 'ultravnc.ini' } |
   Remove-Item -Force -ErrorAction SilentlyContinue
 $left = @()
-if (Get-CimInstance Win32_Service -Filter "${svcFilter}" -ErrorAction SilentlyContinue | Where-Object { $_.State -ne 'Stopped' }) { $left += 'service' }
+if (Get-CimInstance -ClassName Win32_Service -Filter "${svcFilter}" -OperationTimeoutSec 5 -ErrorAction SilentlyContinue | Where-Object { $_.State -ne 'Stopped' }) { $left += 'service' }
 if ($left.Count -gt 0) { Write-Output ('VNC_CLEANUP_LEFTOVER=' + ($left -join ',')) } else { Write-Output 'VNC_CLEANUP_OK' }
 `.trim();
 }

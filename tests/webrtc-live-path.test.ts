@@ -124,7 +124,7 @@ describe("live H.264, 48 kHz audio, outputs, and canvas alignment", () => {
     };
     expect(DEFAULT_MIXER.outputDevice).toBe("auto");
     expect(DEFAULT_MIXER.micDevice).toBe("auto");
-    expect(DEFAULT_MIXER.captureMic).toBe(false);
+    expect(DEFAULT_MIXER.captureMic).toBe(true);
     expect(next.outputs.map((item) => item.name)).toContain("SteelSeries Sonar - Media");
     expect(next.outputDevice).toBe("sonar-media");
   });
@@ -178,7 +178,7 @@ describe("live H.264, 48 kHz audio, outputs, and canvas alignment", () => {
       ...DEFAULT_MIXER,
       sessions: [{ pid: 44, name: "Discord", volume: 80, muted: false }],
     };
-    const micOnly = mixerDeltaMessages(prev, { ...prev, captureMic: true, micDevice: "headset" });
+    const micOnly = mixerDeltaMessages(prev, { ...prev, captureMic: false, micDevice: "headset" });
     expect(micOnly.map((item) => item.type)).toEqual(["mixer-mic"]);
     expect(micOnly.some((item) => item.type === "mixer-output")).toBe(false);
 
@@ -202,7 +202,7 @@ describe("live H.264, 48 kHz audio, outputs, and canvas alignment", () => {
 
   it("aligns single-monitor WebRTC frames at the top without VNC crop padding", () => {
     expect(webrtcViewerUsesCrop("webrtc")).toBe(false);
-    expect(webrtcViewerUsesCrop("vnc")).toBe(true);
+    expect(webrtcViewerUsesCrop("vnc")).toBe(false);
     expect(VIEWER_CANVAS_CLASS).toContain("object-contain");
     expect(VIEWER_CANVAS_CLASS).toContain("max-h-full");
   });

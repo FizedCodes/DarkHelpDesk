@@ -35,6 +35,7 @@ export interface StreamerMessage {
   muted?: boolean;
   locked?: boolean;
   captureWarning?: string;
+  body?: string;
   desktopPeak?: number;
   micPeak?: number;
   micGainDb?: number;
@@ -94,5 +95,5 @@ export class PacketReader {
 }
 
 export function defaultMicCapture(): boolean {
-  return false;
+  return true;
 }

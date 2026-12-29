@@ -5,7 +5,7 @@ export const RECONNECT_DEBOUNCE_MS = 250;
 export type ReconnectReason = "stall" | "disconnect" | "error" | "session-gone";
 export const VIEWER_REPLACED_CODE = 4009;
 export const VIEWER_REPLACED_REASON = "replaced by another viewer";
-export const VIEWER_REPLACED_MESSAGE = "Taken over by another viewer";
+export const VIEWER_REPLACED_MESSAGE = "Another viewer took over this session";
 
 export function isViewerReplaced(options: { type?: string; code?: number }): boolean {
   return options.type === "replaced" || options.code === VIEWER_REPLACED_CODE;

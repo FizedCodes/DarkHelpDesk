@@ -31,7 +31,7 @@ export function createWebrtcWss(): WebSocketServer {
 
 export const VIEWER_REPLACED_CODE = 4009;
 export const VIEWER_REPLACED_REASON = "replaced by another viewer";
-export const VIEWER_REPLACED_MESSAGE = "Taken over by another viewer";
+export const VIEWER_REPLACED_MESSAGE = "Another viewer took over this session";
 
 const activeViewers = new Map<string, { videoWs: WebSocket; audioWs: WebSocket | null }>();
 const pendingAudio = new Map<string, WebSocket>();
@@ -162,6 +162,7 @@ async function handleWebrtc(
 
   sessions.markAttached(session.id);
   replaceActiveViewer(sessionId, socket);
+  // Ask the streamer for an IDR as soon as this viewer is attached.
   const bridgeId = nextBridgeId++;
   const pc = new RTCPeerConnection({ iceServers: [] });
   const reader = new PacketReader();
@@ -265,11 +266,14 @@ async function handleWebrtc(
         if (decision.drop) return;
       }
     }
+    if (!(dataChannelOpen && channel?.readyState === "open")) {
+      enableWsRelay();
+    }
     const chunks = chunkMessage(kind, payload, nextMessageId++);
     for (const chunk of chunks) {
       if (dataChannelOpen && channel?.readyState === "open") {
         channel.send(chunk);
-      } else if (wsRelay && socket.readyState === socket.OPEN) {
+      } else if (socket.readyState === socket.OPEN) {
         socket.send(chunk, () => maybeResumeStream());
       }
     }
@@ -435,7 +439,8 @@ async function handleWebrtc(
   });
   stream.on("error", (err: Error) => close(`tunnel error: ${err.message}`));
 
-  sendBrowser({ type: "hello", sessionId, engine: "webrtc", micDefault: false });
+  writeStreamer({ type: "keyframe" });
+  sendBrowser({ type: "hello", sessionId, engine: "webrtc", micDefault: true });
 }
 
 async function handleSignal(

@@ -7,8 +7,10 @@ import { pathLabel } from "../ssh/routes.js";
 import { isProtectedProcess } from "./guard.js";
 import { parseKillOutput, parseProcessOutput, ProcessParseError } from "./parse.js";
 import { killProcessScript, LOAD_QUERY_SCRIPT, parseLoadOutput, PROCESS_QUERY_SCRIPT } from "./script.js";
+import { queryStreamerControl } from "../remote/webrtc.js";
+import { parseProcessOutput as parseProcesses } from "./parse.js";
 
-const QUERY_TIMEOUT_MS = 45_000;
+const QUERY_TIMEOUT_MS = 20_000;
 const KILL_TIMEOUT_MS = 30_000;
 
 const killSchema = z.object({
@@ -29,6 +31,8 @@ export function registerProcessRoutes(app: Express, ctx: AppContext): void {
               .withSsh(
                 host,
                 async (conn) => {
+                  const streamed = await loadFromStreamer(ctx, host.id, conn);
+                  if (streamed) return streamed;
                   const output = await execCommand(conn, powershellCommand(LOAD_QUERY_SCRIPT), { timeoutMs: 20_000 });
                   return parseLoadOrPartial(`${output.stdout}\n${output.stderr}`);
                 },
@@ -42,7 +46,11 @@ export function registerProcessRoutes(app: Express, ctx: AppContext): void {
           })();
       res.json({ load });
     } catch (err) {
-      next(err);
+      if (err && typeof err === "object" && "status" in err && (err as { status?: number }).status === 404) {
+        next(err);
+        return;
+      }
+      res.json({ load: emptyLoad(), error: err instanceof Error ? err.message : "Load query failed" });
     }
   });
 
@@ -58,6 +66,8 @@ export function registerProcessRoutes(app: Express, ctx: AppContext): void {
               .withSsh(
                 host,
                 async (conn, route) => {
+                  const streamed = await processesFromStreamer(ctx, host.id, conn);
+                  if (streamed) return { snapshot: streamed, route };
                   const output = await execCommand(conn, powershellCommand(PROCESS_QUERY_SCRIPT), { timeoutMs: QUERY_TIMEOUT_MS });
                   return { snapshot: parseProcessOutput(output.stdout), route };
                 },
@@ -71,11 +81,21 @@ export function registerProcessRoutes(app: Express, ctx: AppContext): void {
           })();
       res.json({ ...result.snapshot, route: result.route, routeLabel: pathLabel(ctx.dashboard.getSocks5().enabled) });
     } catch (err) {
-      if (err instanceof ProcessParseError) {
-        res.status(502).json({ error: err.message });
+      if (err && typeof err === "object" && "status" in err && (err as { status?: number }).status === 404) {
+        next(err);
         return;
       }
-      next(err);
+      if (err instanceof ProcessParseError) {
+        res.status(502).json({ error: err.message, processes: [], partial: true });
+        return;
+      }
+      res.status(502).json({
+        error: err instanceof Error ? err.message : "Process query failed",
+        processes: [],
+        cores: 1,
+        gpuAvailable: false,
+        partial: true,
+      });
     }
   });
 
@@ -153,6 +173,49 @@ function parseLoadOrPartial(raw: string): SystemLoad {
       return emptyLoad();
     }
   }
+}
+
+async function loadFromStreamer(ctx: AppContext, hostId: string, conn: Parameters<typeof execCommand>[0]): Promise<SystemLoad | null> {
+  if (!ctx.remote.webrtc.sessionForHost(hostId)) return null;
+  try {
+    const payload = await queryStreamerControl(conn, "stats");
+    return {
+      cpuPercent: numberField(payload.cpuPercent),
+      ramUsedGb: numberField(payload.ramUsedGb),
+      ramTotalGb: numberField(payload.ramTotalGb),
+      ramPercent: numberField(payload.ramPercent),
+      gpuPercent: numberField(payload.gpuPercent),
+      gpuTempC: numberField(payload.gpuTempC),
+      vramUsedMb: numberField(payload.vramUsedMb),
+      vramTotalMb: numberField(payload.vramTotalMb),
+      sampledAt: typeof payload.sampledAt === "string" ? payload.sampledAt : new Date().toISOString(),
+      batteryPercent: numberField(payload.batteryPercent),
+      batteryCharging: typeof payload.batteryCharging === "boolean" ? payload.batteryCharging : null,
+      batteryPluggedIn: typeof payload.batteryPluggedIn === "boolean" ? payload.batteryPluggedIn : null,
+      deviceKind: payload.deviceKind === "Laptop" || payload.deviceKind === "Desktop" ? payload.deviceKind : "Unknown",
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function processesFromStreamer(
+  ctx: AppContext,
+  hostId: string,
+  conn: Parameters<typeof execCommand>[0],
+): Promise<ReturnType<typeof parseProcesses> | null> {
+  if (!ctx.remote.webrtc.sessionForHost(hostId)) return null;
+  try {
+    const payload = await queryStreamerControl(conn, "processes");
+    const marker = `DHD_PROCESSES=${JSON.stringify(payload)}`;
+    return parseProcesses(marker);
+  } catch {
+    return null;
+  }
+}
+
+function numberField(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
 async function requireHost(ctx: AppContext, id: string) {

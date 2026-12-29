@@ -15,7 +15,7 @@ import { createReconnectController, VIEWER_REPLACED_MESSAGE, type ReconnectContr
 import { remoteDesktopProgressDetail } from "../webrtcTransport";
 import { closeDesktopAudio, desktopAudioState, subscribeDesktopAudioState, unlockDesktopAudio } from "../desktopAudio";
 import { primaryMonitorId, shouldShowUnmutePrompt } from "../desktopInput";
-import { MIXER_SLIDER_DEBOUNCE_MS, VIEWER_CANVAS_CLASS, canRefreshDisplays, formatLiveStats, holdMixerControls, mixerControlHeld, mixerDeltaMessages, mixerSliderOnlyChange, monitorPickerVisible, nativeCanvasHidden, readClickToTrack, sideBySideLayoutVisible, webrtcViewerUsesCrop, writeClickToTrack } from "../desktopUi";
+import { MIXER_SLIDER_DEBOUNCE_MS, VIEWER_CANVAS_CLASS, canRefreshDisplays, formatLiveStats, holdMixerControls, mixerControlHeld, mixerDeltaMessages, mixerSliderOnlyChange, monitorPickerVisible, nativeCanvasHidden, readClickToTrack, sideBySideLayoutVisible, vncLiveStats, webrtcViewerUsesCrop, writeClickToTrack } from "../desktopUi";
 import { withHostParam } from "../hostQuery";
 import {
   formatHotkey,
@@ -104,7 +104,7 @@ export function DesktopPage({
   const [streamerLocked, setStreamerLocked] = useState<boolean | null>(null);
   const [wideViewport, setWideViewport] = useState(() => (typeof window === "undefined" ? true : window.innerWidth >= 1024));
   const [transport, setTransport] = useState<"webrtc" | "ws" | null>(null);
-  const [liveStats, setLiveStats] = useState<{ fps: number; mbps: number; codec?: string } | null>(null);
+  const [liveStats, setLiveStats] = useState<{ fps: number; mbps: number; codec?: string; received?: number; decoded?: number; decodeErrors?: number } | null>(null);
   const [audioSuspended, setAudioSuspended] = useState(false);
   const [localMuted, setLocalMuted] = useState(false);
   const [clipboardOpen, setClipboardOpen] = useState(false);
@@ -346,14 +346,58 @@ export function DesktopPage({
     rfb.scaleViewport = true;
     rfb.viewOnly = viewOnly;
     rfb.qualityLevel = quality;
+    setLiveStats({ fps: 0, mbps: 0, codec: quality <= 3 ? "VNC/JPEG" : "VNC/Tight" });
+    let vncFrames = 0;
+    let vncBytes = 0;
+    let vncStatsAt = Date.now();
+    let sawVncFrame = false;
+    const markVncFrame = () => {
+      if (rfbRef.current !== rfb) return;
+      vncFrames += 1;
+      if (!sawVncFrame) {
+        sawVncFrame = true;
+        liveRef.current = true;
+        setHasFrame(true);
+        setStatus("Live");
+        setConnecting(false);
+        setProgress((prev) => (prev ? { ...prev, percent: 100, label: "Remote Desktop connected" } : prev));
+      }
+      const now = Date.now();
+      if (now - vncStatsAt >= 1000) {
+        setLiveStats(vncLiveStats(vncFrames, vncBytes, now - vncStatsAt, quality));
+        vncFrames = 0;
+        vncBytes = 0;
+        vncStatsAt = now;
+      }
+    };
+    const hooked = rfb as unknown as {
+      _display?: { flip: (...args: unknown[]) => void };
+      _sock?: { _websocket?: { onmessage: ((event: MessageEvent) => void) | null } };
+    };
+    if (hooked._display?.flip) {
+      const origFlip = hooked._display.flip.bind(hooked._display);
+      hooked._display.flip = (...args: unknown[]) => {
+        origFlip(...args);
+        markVncFrame();
+      };
+    }
+    const socket = hooked._sock?._websocket;
+    if (socket) {
+      const prevMessage = socket.onmessage;
+      socket.onmessage = (event: MessageEvent) => {
+        const data = event.data;
+        if (data instanceof ArrayBuffer) vncBytes += data.byteLength;
+        else if (ArrayBuffer.isView(data)) vncBytes += data.byteLength;
+        prevMessage?.call(socket, event);
+      };
+    }
     rfb.addEventListener("connect", () => {
-      setStatus("Live");
-      setConnecting(false);
-      setProgress((prev) => (prev ? { ...prev, percent: 100, label: "Remote Desktop connected" } : prev));
+      setProgress((prev) => (prev ? { ...prev, percent: 98, label: "Waiting for first VNC frame" } : prev));
     });
     rfb.addEventListener("disconnect", () => {
       setStatus("Disconnected");
       setConnecting(false);
+      liveRef.current = false;
     });
     rfb.addEventListener("clipboard", (event) => {
       if (event.detail?.text) setClipboard(event.detail.text);
@@ -372,11 +416,12 @@ export function DesktopPage({
   const restoreLive = (generation: number, frame = false) => {
     if (replacedRef.current) return;
     if (reconnectRef.current && !reconnectRef.current.isCurrent(generation)) return;
+    if (!frame) return;
     reconnectRef.current?.noteLive(generation);
     liveRef.current = true;
-    if (frame) setHasFrame(true);
+    setHasFrame(true);
     setStatus((prev) => (prev === "Live" ? prev : "Live"));
-    if (frame) setConnecting(false);
+    setConnecting(false);
     setSessionError((prev) => (prev == null ? prev : null));
   };
 
@@ -416,7 +461,7 @@ export function DesktopPage({
         setSessionError(null);
         setLiveStats({ fps: 0, mbps: 0, codec: "H.264" });
       },
-      onLive: () => restoreLive(generation, false),
+      onLive: () => restoreLive(generation, true),
       onFrame: () => restoreLive(generation, true),
       onStatus: (payload) => {
         if (!reconnectRef.current?.isCurrent(generation)) return;
@@ -569,6 +614,7 @@ export function DesktopPage({
     if (progress.monitors.length > 0) setMonitors(sortMonitorsByPhysical(progress.monitors));
     setPreview(false);
     setHasFrame(false);
+    setLiveStats({ fps: 0, mbps: 0, codec: "H.264", received: 0, decoded: 0, decodeErrors: 0 });
     setProgress((prev) => (prev ? { ...prev, stage: "viewer", label: "Connecting WebRTC viewer", percent: 100 } : prev));
     const controller = ensureReconnectController();
     const generation = controller.begin();
@@ -620,6 +666,7 @@ export function DesktopPage({
     setReplacedByViewer(false);
     setConnecting(true);
     setHasFrame(false);
+    setLiveStats(null);
     void reloadHosts().catch(() => undefined);
     void detectMonitors();
     setStatus("Connecting");
@@ -1194,7 +1241,7 @@ export function DesktopPage({
                         : "● Disconnected"
                       : "Idle"}
           </span>
-          {(live || status === "Stalled") && liveStats ? <span className="status-pill status-pill-live">{formatLiveStats(liveStats.fps, liveStats.mbps, liveStats.codec ?? "JPEG")}</span> : null}
+          {(live || status === "Stalled") && liveStats ? <span className="status-pill status-pill-live">{formatLiveStats(liveStats.fps, liveStats.mbps, liveStats.codec ?? "JPEG", liveStats)}</span> : null}
           {(streamerLocked ?? device?.locked) || device?.lidClosed || device?.displayOff || captureWarning ? (
             <span className="text-xs text-[var(--muted)]">
               {(streamerLocked ?? device?.locked) ? "This PC is locked. " : ""}

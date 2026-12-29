@@ -9,13 +9,13 @@ import { queryWebrtcMonitors } from "../server/src/remote/webrtc.js";
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 describe("RD capture, lock, mixer, and mic bundle", () => {
-  it("debounces slider-only mixer updates and keeps mic capture off by default", () => {
-    expect(DEFAULT_MIXER.captureMic).toBe(false);
+  it("debounces slider-only mixer updates and keeps mic capture on by default", () => {
+    expect(DEFAULT_MIXER.captureMic).toBe(true);
     expect(DEFAULT_MIXER.micAgc).toBe(true);
     expect(DEFAULT_MIXER.autoDuck).toBe(true);
     expect(DEFAULT_MIXER.voiceIsolation).toBe(true);
     expect(mixerSliderOnlyChange(DEFAULT_MIXER, { ...DEFAULT_MIXER, micVolume: 90 })).toBe(true);
-    expect(mixerSliderOnlyChange(DEFAULT_MIXER, { ...DEFAULT_MIXER, captureMic: true })).toBe(false);
+    expect(mixerSliderOnlyChange(DEFAULT_MIXER, { ...DEFAULT_MIXER, captureMic: false })).toBe(false);
     expect(mixerDeltaMessages(DEFAULT_MIXER, { ...DEFAULT_MIXER, micAgc: false }).map((item) => item.type)).toEqual(["mixer-mic"]);
     expect(mixerDeltaMessages(DEFAULT_MIXER, { ...DEFAULT_MIXER, voiceIsolation: false })[0]).toMatchObject({ type: "mixer-mic", voiceIsolation: false });
   });

@@ -1,21 +1,32 @@
 package session
 
 import (
+	"encoding/json"
 	"net"
 	"os"
 	"runtime"
 	"runtime/debug"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"darkhelpdesk/streamer/internal/audio"
 	"darkhelpdesk/streamer/internal/capture"
 	"darkhelpdesk/streamer/internal/diag"
 	"darkhelpdesk/streamer/internal/encode"
+	"darkhelpdesk/streamer/internal/hoststats"
 	"darkhelpdesk/streamer/internal/input"
 	"darkhelpdesk/streamer/internal/mixer"
 	"darkhelpdesk/streamer/internal/protocol"
 )
+
+type monitorCounters struct {
+	captured uint64
+	encoded  uint64
+	sent     uint64
+	dropped  uint64
+	bytes    uint64
+}
 
 type Options struct {
 	Listen      string
@@ -40,6 +51,8 @@ type Server struct {
 	forceKeys    map[int]bool
 	sentMonitor  map[int]bool
 	activeMon    map[int]bool
+	counters     map[int]*monitorCounters
+	lastCountLog time.Time
 	mu           sync.Mutex
 	writeMu      sync.Mutex
 	running      bool
@@ -77,7 +90,8 @@ func New(opt Options) (*Server, error) {
 	enc := encode.Open()
 	_ = aud.SetOutput("auto")
 	_ = aud.SetMicDevice("auto")
-	diag.Printf("session ready codec=%s output=auto mic=auto captureMic=off", enc.Codec())
+	mix := mixer.New()
+	diag.Printf("session ready codec=%s output=auto mic=auto captureMic=%v", enc.Codec(), mix.Snapshot().CaptureMic)
 	return &Server{
 		opt:      opt,
 		cap:      cap,
@@ -85,11 +99,12 @@ func New(opt Options) (*Server, error) {
 		jpeg:     encode.JPEG(),
 		audio:    aud,
 		input:    input.Open(),
-		mixer:       mixer.New(),
+		mixer:       mix,
 		encoders:    map[int]encode.Encoder{},
 		forceKeys:   map[int]bool{},
 		sentMonitor: map[int]bool{},
 		activeMon:   map[int]bool{},
+		counters:    map[int]*monitorCounters{},
 		idleExit:    func() { os.Exit(0) },
 	}, nil
 }
@@ -115,6 +130,96 @@ func (s *Server) ListenAndServe() error {
 
 func (s *Server) handle(conn net.Conn) {
 	s.disarmIdleWatch()
+	_ = conn.SetReadDeadline(time.Now().Add(250 * time.Millisecond))
+	kind, payload, err := protocol.ReadPacket(conn)
+	_ = conn.SetReadDeadline(time.Time{})
+	if err == nil && kind == protocol.TypeJSON {
+		if msg, decErr := protocol.DecodeJSON(payload); decErr == nil && (msg.Type == "control" || msg.Type == "stats" || msg.Type == "processes") {
+			s.handleControlConn(conn, msg)
+			s.mu.Lock()
+			idle := s.active == nil
+			s.mu.Unlock()
+			if idle {
+				s.armIdleWatch()
+			}
+			return
+		}
+	}
+	s.handleViewer(conn, kind, payload, err == nil)
+}
+
+func (s *Server) handleControlConn(conn net.Conn, first protocol.Message) {
+	defer conn.Close()
+	s.replyControl(conn, first)
+	for {
+		_ = conn.SetReadDeadline(time.Now().Add(8 * time.Second))
+		kind, payload, err := protocol.ReadPacket(conn)
+		if err != nil {
+			return
+		}
+		if kind != protocol.TypeJSON {
+			continue
+		}
+		msg, err := protocol.DecodeJSON(payload)
+		if err != nil {
+			continue
+		}
+		s.replyControl(conn, msg)
+	}
+}
+
+func (s *Server) replyControl(conn net.Conn, msg protocol.Message) {
+	switch msg.Type {
+	case "control":
+		_ = protocol.WriteJSON(conn, protocol.Message{Type: "control", Codec: s.enc.Codec(), Monitors: s.cap.Monitors()})
+	case "stats":
+		body, _ := json.Marshal(hoststats.SampleLoad())
+		_ = protocol.WriteJSON(conn, protocol.Message{Type: "stats", Body: string(body)})
+	case "processes":
+		body, _ := json.Marshal(hoststats.SampleProcesses())
+		_ = protocol.WriteJSON(conn, protocol.Message{Type: "processes", Body: string(body)})
+	}
+}
+
+func (s *Server) counterFor(index int) *monitorCounters {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.counters == nil {
+		s.counters = map[int]*monitorCounters{}
+	}
+	item := s.counters[index]
+	if item == nil {
+		item = &monitorCounters{}
+		s.counters[index] = item
+	}
+	return item
+}
+
+func (s *Server) logCounters() {
+	s.mu.Lock()
+	if time.Since(s.lastCountLog) < 10*time.Second {
+		s.mu.Unlock()
+		return
+	}
+	s.lastCountLog = time.Now()
+	snapshot := make(map[int]monitorCounters, len(s.counters))
+	for index, item := range s.counters {
+		snapshot[index] = monitorCounters{
+			captured: atomic.LoadUint64(&item.captured),
+			encoded:  atomic.LoadUint64(&item.encoded),
+			sent:     atomic.LoadUint64(&item.sent),
+			dropped:  atomic.LoadUint64(&item.dropped),
+			bytes:    atomic.LoadUint64(&item.bytes),
+		}
+	}
+	s.mu.Unlock()
+	for index, item := range snapshot {
+		diag.Printf("video mon=%d captured=%d encoded=%d sent=%d dropped=%d bytes=%d", index, item.captured, item.encoded, item.sent, item.dropped, item.bytes)
+	}
+}
+
+func (s *Server) handleViewer(conn net.Conn, firstKind byte, firstPayload []byte, haveFirst bool) {
+	s.disarmIdleWatch()
 	s.mu.Lock()
 	s.nextConn++
 	connID := s.nextConn
@@ -125,7 +230,7 @@ func (s *Server) handle(conn net.Conn) {
 	s.mu.Unlock()
 	if prev != nil && prev != conn {
 		diag.Printf("viewer replace conn=%d closing previous", connID)
-		replaced := protocol.Message{Type: "replaced", Reason: "Taken over by another viewer"}
+		replaced := protocol.Message{Type: "replaced", Reason: "Another viewer took over this session"}
 		_ = prev.SetWriteDeadline(time.Now().Add(750 * time.Millisecond))
 		if prevWriter != nil {
 			prevWriter.writeJSONNow(replaced)
@@ -174,6 +279,7 @@ func (s *Server) handle(conn net.Conn) {
 		writer.run(done)
 	}()
 	s.writeMixer(writer)
+	s.requestAllKeyframes()
 	go func() {
 		defer diag.Recover("pumpMedia")
 		s.pumpMedia(writer, done)
@@ -191,6 +297,12 @@ func (s *Server) handle(conn net.Conn) {
 		s.pumpHeartbeat(writer, done)
 	}()
 	defer close(done)
+
+	if haveFirst && firstKind == protocol.TypeJSON {
+		if msg, decErr := protocol.DecodeJSON(firstPayload); decErr == nil {
+			s.handleMessage(writer, msg)
+		}
+	}
 
 	const viewerReadIdle = 40 * time.Second
 	for {
@@ -259,6 +371,12 @@ func (s *Server) handleMessage(writer *packetWriter, msg protocol.Message) {
 		s.requestAllKeyframes()
 	case "ping":
 		writer.sendJSON(protocol.Message{Type: "pong"})
+	case "stats":
+		body, _ := json.Marshal(hoststats.SampleLoad())
+		writer.sendJSON(protocol.Message{Type: "stats", Body: string(body)})
+	case "processes":
+		body, _ := json.Marshal(hoststats.SampleProcesses())
+		writer.sendJSON(protocol.Message{Type: "processes", Body: string(body)})
 	case "keyframe":
 		s.requestAllKeyframes()
 	case "fallback-jpeg":
@@ -402,6 +520,12 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 				setter.SetFPS(fps)
 			}
 			frames, err := s.cap.CaptureMonitors(monitor)
+			if err == nil {
+				for _, item := range frames {
+					atomic.AddUint64(&s.counterFor(item.Index).captured, 1)
+				}
+				s.logCounters()
+			}
 			if err != nil {
 				if time.Since(lastCaptureErr) >= 2*time.Second {
 					diag.Errorf("capture failed: %v", err)
@@ -502,8 +626,10 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 				}
 				encoded, err := encoder.Encode(width, height, bgra, quality)
 				if err != nil || encoded.Buffering || len(encoded.Bytes) == 0 {
+					atomic.AddUint64(&s.counterFor(mon.Index).dropped, 1)
 					continue
 				}
+				atomic.AddUint64(&s.counterFor(mon.Index).encoded, 1)
 				kind := protocol.TypeVideo
 				payload := encoded.Bytes
 				if encoded.JPEG {
@@ -518,6 +644,8 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 					payload = protocol.TagMonitorPacket(mon.Index, encoded.Bytes)
 				}
 				writer.sendMonitorVideo(mon.Index, kind, payload)
+				atomic.AddUint64(&s.counterFor(mon.Index).sent, 1)
+				atomic.AddUint64(&s.counterFor(mon.Index).bytes, uint64(len(payload)))
 				s.markMonitorSent(mon.Index, videoPacketIsKeyframe(kind, payload) || encoded.JPEG)
 			}
 		}

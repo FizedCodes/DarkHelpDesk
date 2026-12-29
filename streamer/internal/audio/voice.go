@@ -5,7 +5,8 @@ import "math"
 const (
 	voiceTargetRMS   = 0.12
 	voiceMinAGC      = 1.0
-	voiceMaxAGC      = 8.0
+	voiceMaxAGC      = 4.0
+	voiceNoiseFloor  = 0.012
 	voiceGateRMS     = 0.008
 	voiceCompressThr = 0.45
 	voiceCompressRat = 3.0
@@ -23,6 +24,7 @@ type VoiceProcessor struct {
 	speaking  bool
 	desktopPk int
 	micPk     int
+	noiseRMS  float64
 }
 
 func NewVoiceProcessor() *VoiceProcessor {
@@ -108,12 +110,15 @@ func (p *VoiceProcessor) ProcessMic(mic []int16, volume int, boost bool, enabled
 		return out
 	}
 	level := rmsStereo(balanced)
-	if level < voiceGateRMS {
-		p.gate += (0.08 - p.gate) * 0.35
+	if p.noiseRMS == 0 {
+		p.noiseRMS = level
+	} else if level < p.noiseRMS {
+		p.noiseRMS = 0.8*p.noiseRMS + 0.2*level
 	} else {
-		p.gate += (1 - p.gate) * 0.45
+		p.noiseRMS = 0.98*p.noiseRMS + 0.02*level
 	}
-	if level > 0.0008 {
+	nearNoise := level < 0.01 && level <= math.Max(voiceNoiseFloor*0.6, p.noiseRMS*1.35)
+	if level > 0.0008 && !nearNoise {
 		want := voiceTargetRMS / level
 		if want < voiceMinAGC {
 			want = voiceMinAGC
@@ -129,7 +134,7 @@ func (p *VoiceProcessor) ProcessMic(mic []int16, volume int, boost bool, enabled
 	}
 	out := make([]int16, len(balanced))
 	for i, sample := range balanced {
-		x := float64(sample) / 32768 * p.agcGain * p.gate * gain
+		x := float64(sample) / 32768 * p.agcGain * gain
 		ax := math.Abs(x)
 		if ax > voiceCompressThr {
 			over := ax - voiceCompressThr
@@ -144,6 +149,24 @@ func (p *VoiceProcessor) ProcessMic(mic []int16, volume int, boost bool, enabled
 	}
 	p.micPk = peakAbs(out)
 	p.speaking = rmsStereo(out) >= speechRMS
+	return out
+}
+
+// ApplyGate attenuates residual noise after isolation.
+func (p *VoiceProcessor) ApplyGate(mic []int16) []int16 {
+	if p == nil {
+		p = NewVoiceProcessor()
+	}
+	level := rmsStereo(mic)
+	if level < voiceGateRMS {
+		p.gate += (0.08 - p.gate) * 0.35
+	} else {
+		p.gate += (1 - p.gate) * 0.45
+	}
+	out := make([]int16, len(mic))
+	for i, sample := range mic {
+		out[i] = int16(float64(sample) * p.gate)
+	}
 	return out
 }
 

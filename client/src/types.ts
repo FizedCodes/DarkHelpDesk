@@ -21,6 +21,7 @@ export interface HostStatus {
   routeMode: SshRouteMode;
   locked?: boolean | null;
   lockStateChangedAt?: string;
+  leakWarning?: { owned: number; old: number; at: string } | null;
 }
 
 export interface FriendHost {

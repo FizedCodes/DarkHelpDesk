@@ -229,6 +229,7 @@ export function MobileFleetScreen({
                         {host.status?.online ? `Online${host.status.latencyMs != null ? ` · ${Math.round(host.status.latencyMs)} ms` : ""}` : "Offline"}
                       </span>
                       {host.status?.activeRouteLabel ? <span className="badge">via {host.status.activeRouteLabel}</span> : <span className="badge">via Direct</span>}
+                      {host.status?.leakWarning ? <span className="badge">Process leak</span> : null}
                       <LanExpiryBadge host={host} />
                       {(() => {
                         const locked = host.status?.locked ?? devices[host.id]?.locked;

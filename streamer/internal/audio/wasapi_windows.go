@@ -831,13 +831,15 @@ func (c *wasapiCapturer) ReadPCM(captureMic bool, micDevice string, micVolume in
 	}
 	c.micFIFO.Push(DecodeToCanonical(micRaw, c.micFormat))
 	mic := c.micFIFO.TakeFrames(CanonicalChunkFrames)
-	if c.voiceIsolation {
-		if c.isolator == nil {
-			c.isolator = NewVoiceIsolator()
-		}
-		mic = c.isolator.Process(mic)
+	if c.isolator == nil {
+		c.isolator = NewVoiceIsolator()
 	}
+	mic = c.isolator.Highpass(mic)
 	processed := c.voice.ProcessMic(mic, micVolume, c.micBoost || micVolume > 100, c.micAGC)
+	if c.voiceIsolation {
+		processed = c.isolator.ProcessSpectral(processed)
+	}
+	processed = c.voice.ApplyGate(processed)
 	ducked := c.voice.DuckDesktop(canonical, c.autoDuck)
 	return MixVoiceAndDesktop(ducked, processed), nil
 }

@@ -8,16 +8,16 @@ function Write-Section([string]$Title) {
 
 Write-Section "OS / Hardware"
 try {
-  Get-CimInstance Win32_OperatingSystem |
+  Get-CimInstance -ClassName Win32_OperatingSystem -OperationTimeoutSec 5 |
     Select-Object Caption, Version, BuildNumber, OSArchitecture, InstallDate, LastBootUpTime, TotalVisibleMemorySize, FreePhysicalMemory |
     Format-List | Out-String -Width 200 | Write-Output
-  Get-CimInstance Win32_ComputerSystem |
+  Get-CimInstance -ClassName Win32_ComputerSystem -OperationTimeoutSec 5 |
     Select-Object Manufacturer, Model, SystemType, TotalPhysicalMemory, UserName |
     Format-List | Out-String -Width 200 | Write-Output
-  Get-CimInstance Win32_Processor |
+  Get-CimInstance -ClassName Win32_Processor -OperationTimeoutSec 5 |
     Select-Object Name, NumberOfCores, NumberOfLogicalProcessors, MaxClockSpeed, LoadPercentage |
     Format-List | Out-String -Width 200 | Write-Output
-  Get-CimInstance Win32_BIOS |
+  Get-CimInstance -ClassName Win32_BIOS -OperationTimeoutSec 5 |
     Select-Object Manufacturer, SMBIOSBIOSVersion, ReleaseDate |
     Format-List | Out-String -Width 200 | Write-Output
 } catch {
@@ -26,7 +26,7 @@ try {
 
 Write-Section "Uptime"
 try {
-  $os = Get-CimInstance Win32_OperatingSystem
+  $os = Get-CimInstance -ClassName Win32_OperatingSystem -OperationTimeoutSec 5
   $boot = $os.LastBootUpTime
   $uptime = (Get-Date) - $boot
   Write-Output ("Last boot: " + $boot)
@@ -37,14 +37,14 @@ try {
 
 Write-Section "CPU / RAM / Disk"
 try {
-  $cpu = Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average
+  $cpu = Get-CimInstance -ClassName Win32_Processor -OperationTimeoutSec 5 | Measure-Object -Property LoadPercentage -Average
   Write-Output ("CPU load average: " + [int]$cpu.Average + "%")
-  $os = Get-CimInstance Win32_OperatingSystem
+  $os = Get-CimInstance -ClassName Win32_OperatingSystem -OperationTimeoutSec 5
   $totalMb = [math]::Round($os.TotalVisibleMemorySize / 1024, 1)
   $freeMb = [math]::Round($os.FreePhysicalMemory / 1024, 1)
   $usedMb = [math]::Round($totalMb - $freeMb, 1)
   Write-Output ("RAM: used {0} MB / {1} MB (free {2} MB)" -f $usedMb, $totalMb, $freeMb)
-  Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" | ForEach-Object {
+  Get-CimInstance -ClassName Win32_LogicalDisk -Filter "DriveType=3" -OperationTimeoutSec 5 | ForEach-Object {
     $sizeGb = if ($_.Size) { [math]::Round($_.Size / 1GB, 2) } else { 0 }
     $freeGb = if ($_.FreeSpace) { [math]::Round($_.FreeSpace / 1GB, 2) } else { 0 }
     $usedPct = if ($_.Size) { [math]::Round((($_.Size - $_.FreeSpace) / $_.Size) * 100, 1) } else { 0 }
@@ -56,7 +56,7 @@ try {
 
 Write-Section "GPU / Driver"
 try {
-  Get-CimInstance Win32_VideoController |
+  Get-CimInstance -ClassName Win32_VideoController -OperationTimeoutSec 5 |
     Select-Object Name, DriverVersion, DriverDate, Status, AdapterRAM, VideoModeDescription |
     Format-List | Out-String -Width 200 | Write-Output
 } catch {

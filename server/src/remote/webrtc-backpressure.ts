@@ -7,7 +7,7 @@ export const VIDEO_KEYFRAME_DROP_BYTES = 1024 * 1024;
 export const KEYFRAME_REQUEST_THROTTLE_MS = 500;
 export const VIEWER_REPLACED_CODE = 4009;
 export const VIEWER_REPLACED_REASON = "replaced by another viewer";
-export const VIEWER_REPLACED_MESSAGE = "Taken over by another viewer";
+export const VIEWER_REPLACED_MESSAGE = "Another viewer took over this session";
 
 export interface ViewerSocketLike {
   OPEN?: number;

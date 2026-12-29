@@ -41,7 +41,7 @@ export interface MixerState {
 export const DEFAULT_MIXER: MixerState = {
   master: 100,
   muted: false,
-  captureMic: false,
+  captureMic: true,
   micVolume: 80,
   micBoost: false,
   micAgc: true,

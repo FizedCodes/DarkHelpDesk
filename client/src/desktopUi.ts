@@ -21,12 +21,32 @@ export function writeSidebarCollapsed(collapsed: boolean, storage: Pick<Storage,
   storage?.setItem(SIDEBAR_STORAGE_KEY, collapsed ? "1" : "0");
 }
 
-export function formatLiveStats(fps: number, mbps: number, codec = "JPEG"): string {
-  return `${Math.max(0, Math.round(fps))} FPS · ${mbps.toFixed(1)} Mbps · ${codec}`;
+export function formatLiveStats(
+  fps: number,
+  mbps: number,
+  codec = "JPEG",
+  extra?: { received?: number; decoded?: number; decodeErrors?: number },
+): string {
+  const base = `${Math.max(0, Math.round(fps))} FPS · ${mbps.toFixed(1)} Mbps · ${codec}`;
+  if (extra?.received == null && extra?.decoded == null && extra?.decodeErrors == null) return base;
+  return `${base} · rx ${extra.received ?? 0} · dec ${extra.decoded ?? 0} · err ${extra.decodeErrors ?? 0}`;
 }
 
-export function webrtcViewerUsesCrop(engine: "webrtc" | "vnc"): boolean {
-  return engine === "vnc";
+export function vncCodecLabel(quality = 6): string {
+  return quality <= 3 ? "VNC/JPEG" : "VNC/Tight";
+}
+
+export function vncLiveStats(frames: number, bytes: number, elapsedMs: number, quality = 6): { fps: number; mbps: number; codec: string } {
+  const elapsed = Math.max(0.001, elapsedMs / 1000);
+  return {
+    fps: frames / elapsed,
+    mbps: (bytes * 8) / elapsed / 1_000_000,
+    codec: vncCodecLabel(quality),
+  };
+}
+
+export function webrtcViewerUsesCrop(_engine: "webrtc" | "vnc"): boolean {
+  return false;
 }
 
 export const VIEWER_CANVAS_CLASS = "h-full max-h-full w-full object-contain object-center";

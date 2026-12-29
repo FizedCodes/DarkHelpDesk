@@ -4,19 +4,25 @@ import {
   HostChannelPool,
   ORPHAN_REAPER_SCRIPT,
   POWERSHELL_DIRECT_B64_LIMIT,
-  POWERSHELL_STDIN_LOADER,
-  POWERSHELL_STDIN_WATCHDOG_MS,
   powershellCommand,
+  SSH_LONG_SLOTS,
   SSH_NORMAL_SLOTS,
   SSH_PRIORITY_SLOTS,
+  SSH_QUICK_SLOTS,
+  SSH_QUICK_WAIT_MS,
+  SSH_RECOVERY_SLOTS,
 } from "../server/src/ssh/client.js";
 import { parseReapedCount, shouldTriggerOrphanReaper } from "../server/src/ssh/reaper.js";
+import { ChannelWaitTimeoutError } from "../server/src/ssh/channel-pool.js";
 
-describe("Session-0 PowerShell stdin hang fix", () => {
-  it("runs short scripts with direct -InputFormat None -EncodedCommand and no ReadToEnd", () => {
+describe("Session-0 PowerShell SFTP -File transport", () => {
+  it("runs short scripts with direct -InputFormat None -EncodedCommand and a DHD run marker", () => {
     const remote = powershellCommand("Write-Output 'short'");
     expect(encodePowerShell("Write-Output 'short'").length).toBeLessThanOrEqual(POWERSHELL_DIRECT_B64_LIMIT);
     expect(remote.stdin).toBeUndefined();
+    expect(remote.remoteFile).toBeUndefined();
+    expect(remote.runId).toMatch(/^DHD-/);
+    expect(remote.command).toContain(`title ${remote.runId}`);
     expect(remote.command).toContain("-InputFormat None");
     expect(remote.command).toContain("-NoProfile");
     expect(remote.command).toContain("-NonInteractive");
@@ -24,65 +30,74 @@ describe("Session-0 PowerShell stdin hang fix", () => {
     expect(remote.command).toContain("-OutputFormat Text");
     expect(remote.command).toContain("-EncodedCommand");
     expect(remote.command).not.toContain("ReadToEnd");
-    expect(POWERSHELL_STDIN_LOADER).not.toContain("ReadToEnd()");
   });
 
-  it("sends oversized scripts as one newline-terminated line with a 5s ReadLine timeout", () => {
+  it("uploads oversized scripts as a unique temp .ps1 and launches -File", () => {
     const oversized = `Write-Output '${"Q".repeat(4000)}'`;
     const encoded = encodePowerShell(oversized);
     expect(encoded.length).toBeGreaterThan(POWERSHELL_DIRECT_B64_LIMIT);
     const remote = powershellCommand(oversized);
-    expect(remote.stdin).toBe(`${encoded}\n`);
-    expect(remote.command).toContain("-EncodedCommand");
-    expect(POWERSHELL_STDIN_WATCHDOG_MS).toBe(5000);
-    expect(POWERSHELL_STDIN_LOADER).toContain("[Console]::In.ReadLineAsync()");
-    expect(POWERSHELL_STDIN_LOADER).toContain("Wait(5000)");
-    expect(POWERSHELL_STDIN_LOADER).toContain("exit 124");
-    expect(POWERSHELL_STDIN_LOADER).not.toContain("ReadToEnd()");
+    expect(remote.stdin).toBeUndefined();
+    expect(remote.remoteFile).toBe(true);
+    expect(remote.scriptBody).toBe(oversized);
+    expect(remote.runId).toMatch(/^DHD-/);
+    expect(remote.command).toContain("-File");
+    expect(remote.command).toContain(`${remote.runId}.ps1`);
+    expect(remote.command).toContain("-InputFormat None");
+    expect(remote.command).not.toContain("-EncodedCommand");
   });
 });
 
-describe("4-channel per-host SSH pool", () => {
-  it("caps normal polls at 2 slots and keeps 2 priority slots free for recovery", async () => {
+describe("8-channel per-connection SSH pool", () => {
+  it("caps quick polls at 2 slots, reserves 1 recovery slot, and allows 5 long-lived slots", async () => {
+    expect(SSH_QUICK_SLOTS).toBe(2);
+    expect(SSH_RECOVERY_SLOTS).toBe(1);
+    expect(SSH_LONG_SLOTS).toBe(5);
     expect(SSH_NORMAL_SLOTS).toBe(2);
-    expect(SSH_PRIORITY_SLOTS).toBe(2);
+    expect(SSH_PRIORITY_SLOTS).toBe(5);
     const pool = new HostChannelPool();
-    const releaseA = await pool.acquire("pc-1", "normal");
-    const releaseB = await pool.acquire("pc-1", "normal");
-    expect(pool.snapshot("pc-1")).toMatchObject({ normal: 2, priority: 0 });
+    const releaseA = await pool.acquire("ssh-1", "quick");
+    const releaseB = await pool.acquire("ssh-1", "quick");
+    expect(pool.snapshot("ssh-1")).toMatchObject({ quick: 2, recovery: 0, long: 0 });
 
-    let thirdNormalStarted = false;
-    const thirdNormal = pool.acquire("pc-1", "normal").then((release) => {
-      thirdNormalStarted = true;
-      return release;
-    });
+    let thirdQuickStarted = false;
+    const thirdQuick = pool.acquire("ssh-1", "quick", 40).then(
+      (release) => {
+        thirdQuickStarted = true;
+        return release;
+      },
+      (err: unknown) => err,
+    );
     await Promise.resolve();
-    expect(thirdNormalStarted).toBe(false);
-    expect(pool.snapshot("pc-1").waiting).toBe(1);
+    expect(thirdQuickStarted).toBe(false);
+    expect(pool.snapshot("ssh-1").waiting).toBe(1);
 
-    const releasePriority = await pool.acquire("pc-1", "priority");
-    const releaseReaper = await pool.acquire("pc-1", "priority");
-    expect(pool.snapshot("pc-1")).toMatchObject({ normal: 2, priority: 2 });
-    expect(thirdNormalStarted).toBe(false);
+    const releaseRecovery = await pool.acquire("ssh-1", "recovery");
+    const longReleases = [];
+    for (let i = 0; i < 5; i += 1) longReleases.push(await pool.acquire("ssh-1", "long"));
+    expect(pool.snapshot("ssh-1")).toMatchObject({ quick: 2, recovery: 1, long: 5, total: 8 });
+    expect(pool.hasCapacity("ssh-1", "long")).toBe(false);
 
-    let thirdPriorityStarted = false;
-    const thirdPriority = pool.acquire("pc-1", "priority").then((release) => {
-      thirdPriorityStarted = true;
-      return release;
-    });
-    await Promise.resolve();
-    expect(thirdPriorityStarted).toBe(false);
+    const timedOut = await thirdQuick;
+    expect(timedOut).toBeInstanceOf(ChannelWaitTimeoutError);
+    expect(thirdQuickStarted).toBe(false);
 
     releaseA();
-    const releaseC = await thirdNormal;
-    expect(thirdNormalStarted).toBe(true);
+    const releaseC = await pool.acquire("ssh-1", "quick");
     releaseB();
     releaseC();
-    releasePriority();
-    const releaseLast = await thirdPriority;
-    expect(thirdPriorityStarted).toBe(true);
-    releaseReaper();
-    releaseLast();
+    releaseRecovery();
+    for (const release of longReleases) release();
+    pool.close();
+  });
+
+  it("times out long-lived waiters instead of hanging forever", async () => {
+    const pool = new HostChannelPool();
+    const held = [];
+    for (let i = 0; i < SSH_LONG_SLOTS; i += 1) held.push(await pool.acquire("ssh-2", "long"));
+    await expect(pool.acquire("ssh-2", "long", 30)).rejects.toBeInstanceOf(ChannelWaitTimeoutError);
+    expect(SSH_QUICK_WAIT_MS).toBe(15_000);
+    for (const release of held) release();
     pool.close();
   });
 });
@@ -94,11 +109,15 @@ describe("Session-0 orphan PowerShell reaper", () => {
     expect(ORPHAN_REAPER_SCRIPT).toContain("AddMinutes(-3)");
     expect(ORPHAN_REAPER_SCRIPT).toContain("-OutputFormat");
     expect(ORPHAN_REAPER_SCRIPT).toContain("-EncodedCommand");
-    expect(ORPHAN_REAPER_SCRIPT).toContain("Console");
-    expect(ORPHAN_REAPER_SCRIPT).toContain("ReadToEnd");
+    expect(ORPHAN_REAPER_SCRIPT).toContain("-File");
+    expect(ORPHAN_REAPER_SCRIPT).toContain("DHD-");
     expect(ORPHAN_REAPER_SCRIPT).toContain("cmd.exe");
     expect(ORPHAN_REAPER_SCRIPT).toContain("dhd-webrtc");
+    expect(ORPHAN_REAPER_SCRIPT).toContain("tvnserver");
     expect(ORPHAN_REAPER_SCRIPT).toContain("DHD_REAPED=");
+    expect(ORPHAN_REAPER_SCRIPT).toContain("DHD_OWNED=");
+    expect(ORPHAN_REAPER_SCRIPT).toContain("OperationTimeoutSec");
+    expect(ORPHAN_REAPER_SCRIPT).toContain("DHD-*.ps1");
     expect(ORPHAN_REAPER_SCRIPT).not.toMatch(/SessionId -eq 1/);
     expect(parseReapedCount("noise\nDHD_REAPED=4\n")).toBe(4);
     expect(parseReapedCount("DHD_REAPED=0")).toBe(0);

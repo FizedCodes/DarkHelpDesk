@@ -56,7 +56,7 @@ func TestVoiceIsolationHighpassAttenuatesFanRumble(t *testing.T) {
 	inRMS := rmsTail(rumble, CanonicalRate/5)
 	outRMS := rmsTail(out, CanonicalRate/5)
 	if outRMS > inRMS*0.45 {
-		t.Fatalf("100 Hz high-pass should cut 50 Hz rumble, in=%.1f out=%.1f", inRMS, outRMS)
+		t.Fatalf("150 Hz high-pass should cut 50 Hz rumble, in=%.1f out=%.1f", inRMS, outRMS)
 	}
 }
 

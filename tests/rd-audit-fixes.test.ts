@@ -8,11 +8,7 @@ import { LiveLog } from "../server/src/logs/live.js";
 import { DEVICE_JSON_MARKER, DEVICE_QUERY_SCRIPT, parseDeviceOutput, sessionLockedFromSignals } from "../server/src/hosts/device.js";
 import { monitorOrphanSweepScript } from "../server/src/remote/vnc.js";
 import { webrtcOrphanCleanupScript } from "../server/src/remote/webrtc.js";
-import {
-  POWERSHELL_STDIN_LOADER,
-  POWERSHELL_STDIN_WATCHDOG_MS,
-  powershellWatchdogMs,
-} from "../server/src/ssh/client.js";
+import { powershellCommand, powershellWatchdogMs } from "../server/src/ssh/client.js";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -21,14 +17,12 @@ describe("audit leak and reliability fixes", () => {
     vi.restoreAllMocks();
   });
 
-  it("reads oversized stdin with a 5s timeout and no PowerShell timer ScriptBlock", () => {
-    expect(POWERSHELL_STDIN_WATCHDOG_MS).toBe(5_000);
-    expect(POWERSHELL_STDIN_LOADER).toContain("$ProgressPreference = 'SilentlyContinue'");
-    expect(POWERSHELL_STDIN_LOADER).toContain("ReadLineAsync()");
-    expect(POWERSHELL_STDIN_LOADER).toContain("Wait(5000)");
-    expect(POWERSHELL_STDIN_LOADER).not.toContain("ReadToEnd()");
-    expect(POWERSHELL_STDIN_LOADER).not.toContain("System.Threading.Timer");
-    expect(POWERSHELL_STDIN_LOADER).not.toContain("Register-ObjectEvent");
+  it("uploads oversized scripts over SFTP instead of a stdin loader", () => {
+    const remote = powershellCommand(`Write-Output '${"Q".repeat(4000)}'`);
+    expect(remote.remoteFile).toBe(true);
+    expect(remote.command).toContain("-File");
+    expect(remote.command).not.toContain("ReadLineAsync");
+    expect(remote.stdin).toBeUndefined();
   });
 
   it("extends PowerShell watchdogs past long SSH timeouts", () => {

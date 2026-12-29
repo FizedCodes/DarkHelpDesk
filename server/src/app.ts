@@ -338,7 +338,10 @@ export function createApp(ctx: AppContext): express.Express {
       res.json({
         hosts: hosts.map((host) => ({
           ...host,
-          status: ctx.probes.getStatus(host.id),
+          status: {
+            ...ctx.probes.getStatus(host.id),
+            leakWarning: ctx.ssh.leakWarning(host.id) ?? null,
+          },
         })),
       });
     } catch (err) {

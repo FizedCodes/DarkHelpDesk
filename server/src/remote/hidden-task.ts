@@ -41,7 +41,7 @@ $ErrorActionPreference = 'Continue'
 Stop-ScheduledTask -TaskName '${taskName}' -ErrorAction SilentlyContinue
 Unregister-ScheduledTask -TaskName '${taskName}' -Confirm:$false -ErrorAction SilentlyContinue
 schtasks.exe /Delete /TN '${taskName}' /F 2>$null | Out-Null
-Get-CimInstance Win32_Process -Filter "Name='powershell.exe' OR Name='wscript.exe' OR Name='conhost.exe'" -ErrorAction SilentlyContinue |
+Get-CimInstance -ClassName Win32_Process -Filter "Name='powershell.exe' OR Name='wscript.exe' OR Name='conhost.exe'" -OperationTimeoutSec 5 -ErrorAction SilentlyContinue |
   Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf('${workDir}', [StringComparison]::OrdinalIgnoreCase) -ge 0 } |
   ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 for ($i = 0; $i -lt 5 -and (Test-Path '${workDir}'); $i++) {

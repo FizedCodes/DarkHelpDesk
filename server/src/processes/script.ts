@@ -247,7 +247,7 @@ function Get-NormName([string]$n) {
   if ($n.EndsWith('.exe')) { $n = $n.Substring(0, $n.Length - 4) }
   return $n
 }
-$all = @(Get-CimInstance -ClassName Win32_Process -Property ProcessId, ParentProcessId, Name, CreationDate)
+$all = @(Get-CimInstance -ClassName Win32_Process -Property ProcessId, ParentProcessId, Name, CreationDate -OperationTimeoutSec 5)
 $byId = @{}
 foreach ($p in $all) { $byId[[int]$p.ProcessId] = $p }
 $target = $byId[$targetPid]

@@ -59,6 +59,7 @@ type Message struct {
 	Key            string          `json:"key,omitempty"`
 	Down           bool            `json:"down,omitempty"`
 	Text           string          `json:"text,omitempty"`
+	Body           string          `json:"body,omitempty"`
 	Error          string          `json:"error,omitempty"`
 	Codec          string          `json:"codec,omitempty"`
 	Reason         string          `json:"reason,omitempty"`
@@ -175,4 +176,4 @@ func IsMediaPacket(kind byte) bool {
 	return IsVideoPacket(kind) || IsJPEGPacket(kind)
 }
 
-func DefaultMicEnabled() bool { return false }
+func DefaultMicEnabled() bool { return true }

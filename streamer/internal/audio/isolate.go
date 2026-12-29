@@ -6,13 +6,13 @@ const (
 	isolateSampleRate = 48000
 	isolateFFTSize    = 512
 	isolateHop        = 256
-	isolateHPHz       = 100.0
-	isolateFloor      = 0.08
-	isolateOverSub    = 1.15
-	isolateNoiseWin   = 24
+	isolateHPHz       = 150.0
+	isolateFloor      = 0.02
+	isolateOverSub    = 2.2
+	isolateNoiseWin   = 16
 )
 
-// VoiceIsolator is a pure-Go mic processor: 100 Hz Butterworth high-pass plus
+// VoiceIsolator is a pure-Go mic processor: 150 Hz Butterworth high-pass plus
 // STFT spectral suppression of steady fan / AC noise. Latency is one hop (~5–11 ms)
 // plus the 20 ms capture chunk, staying inside the requested 10–20 ms budget.
 type VoiceIsolator struct {
@@ -105,8 +105,29 @@ func (f *biquad) process(x float64) float64 {
 	return y
 }
 
-// Process applies isolation to interleaved 48 kHz stereo PCM.
+// Highpass applies the 150 Hz rumble filter only.
+func (v *VoiceIsolator) Highpass(samples []int16) []int16 {
+	if v == nil {
+		v = NewVoiceIsolator()
+	}
+	if len(samples) < 2 {
+		return samples
+	}
+	out := make([]int16, len(samples)-len(samples)%2)
+	for i := 0; i < len(out)/2; i++ {
+		out[i*2] = clip16(v.hpL.process(float64(samples[i*2])/32768) * 32767)
+		out[i*2+1] = clip16(v.hpR.process(float64(samples[i*2+1])/32768) * 32767)
+	}
+	return out
+}
+
+// Process applies high-pass plus spectral isolation to interleaved 48 kHz stereo PCM.
 func (v *VoiceIsolator) Process(samples []int16) []int16 {
+	return v.ProcessSpectral(v.Highpass(samples))
+}
+
+// ProcessSpectral applies STFT suppression without another high-pass pass.
+func (v *VoiceIsolator) ProcessSpectral(samples []int16) []int16 {
 	if v == nil {
 		v = NewVoiceIsolator()
 	}
@@ -116,8 +137,8 @@ func (v *VoiceIsolator) Process(samples []int16) []int16 {
 	frames := len(samples) / 2
 	out := make([]int16, frames*2)
 	for i := 0; i < frames; i++ {
-		l := v.hpL.process(float64(samples[i*2]) / 32768)
-		r := v.hpR.process(float64(samples[i*2+1]) / 32768)
+		l := float64(samples[i*2]) / 32768
+		r := float64(samples[i*2+1]) / 32768
 		v.pushIn(0.5 * (l + r))
 		if v.inN >= isolateFFTSize {
 			v.suppressFrame()
@@ -208,7 +229,7 @@ func (v *VoiceIsolator) suppressFrame() {
 		if v.noise[k] == 0 {
 			v.noise[k] = min
 		} else if !speechLike {
-			v.noise[k] = 0.9*v.noise[k] + 0.1*min
+			v.noise[k] = 0.75*v.noise[k] + 0.25*min
 		}
 		noise := v.noise[k] * isolateOverSub
 		sub := power - noise

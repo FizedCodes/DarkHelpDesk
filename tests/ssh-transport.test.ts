@@ -1,4 +1,7 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import net from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import { Server, utils, type Connection } from "ssh2";
@@ -14,7 +17,6 @@ import { captureCleanupScript, captureOrchestratorScript } from "../server/src/s
 import {
   CMD_EXE_MAX_COMMAND_LINE,
   connectSsh,
-  decodePowerShellStdin,
   decodeRemotePowerShell,
   encodePowerShell,
   execCommand,
@@ -22,7 +24,6 @@ import {
   MAX_REMOTE_COMMAND_LENGTH,
   openForward,
   POWERSHELL_DIRECT_B64_LIMIT,
-  POWERSHELL_STDIN_LOADER,
   powershellCommand,
   wrapPowerShellWatchdog,
   DEFAULT_POWERSHELL_WATCHDOG_MS,
@@ -91,12 +92,13 @@ describe("remote PowerShell transport vs cmd.exe's 8,191-character limit", () =>
     } else {
       expect(remote.command.length).toBeLessThan(1500);
       expect(remote.command).not.toContain(encoded);
-      expect(remote.stdin).toBe(`${encoded}\n`);
-      expect(decodePowerShellStdin(remote.stdin ?? "")).toContain(script);
+      expect(remote.remoteFile).toBe(true);
+      expect(remote.scriptBody).toContain(script);
+      expect(remote.command).toContain("-File");
     }
   });
 
-  it("sends oversized scripts over the timeout-guarded stdin loader", () => {
+  it("uploads oversized scripts over SFTP and launches them with -File", () => {
     const huge = `$x = @'\n${"A".repeat(50_000)}\n'@\nWrite-Output $x.Length`;
     const small = powershellCommand("Write-Output 1");
     const big = powershellCommand(huge);
@@ -104,34 +106,32 @@ describe("remote PowerShell transport vs cmd.exe's 8,191-character limit", () =>
     expect(small.command).toContain("-InputFormat None");
     expect(big.command).not.toBe(small.command);
     expect(big.command.length).toBeLessThan(CMD_EXE_MAX_COMMAND_LINE);
-    expect(decodePowerShellStdin(big.stdin ?? "")).toContain(huge);
-    expect(scanCommand(huge).command).toBe(big.command);
+    expect(big.remoteFile).toBe(true);
+    expect(big.scriptBody).toContain(huge);
+    expect(scanCommand(huge).remoteFile).toBe(true);
   });
 
-  it("uses a loader that is safe under cmd.exe and PowerShell default shells and never opens a window", () => {
+  it("tags short commands with a DHD run id and never uses the stdin loader", () => {
     const short = powershellCommand("Write-Output 1");
     expect(short.command).toMatch(
-      /^powershell\.exe -InputFormat None -NoProfile -NonInteractive -ExecutionPolicy Bypass -OutputFormat Text -EncodedCommand [A-Za-z0-9+/=]+$/,
+      /^cmd\.exe \/c "title DHD-[A-Za-z0-9]+&& powershell\.exe -InputFormat None -NoProfile -NonInteractive -ExecutionPolicy Bypass -OutputFormat Text -EncodedCommand [A-Za-z0-9+/=]+"$/,
     );
-    expect(short.command).not.toMatch(/["'%^&|<>$`]/);
-    expect(short.command).not.toMatch(/-File|\.ps1|-WindowStyle/i);
+    expect(short.command).not.toMatch(/-WindowStyle/i);
     const huge = powershellCommand(`Write-Output '${"Z".repeat(4000)}'`);
-    expect(huge.command).toMatch(/^powershell\.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -OutputFormat Text -EncodedCommand [A-Za-z0-9+/=]+$/);
-    expect(POWERSHELL_STDIN_LOADER).toContain("$ProgressPreference = 'SilentlyContinue'");
-    expect(POWERSHELL_STDIN_LOADER).toContain("ReadLineAsync()");
-    expect(POWERSHELL_STDIN_LOADER).toContain("Wait(5000)");
-    expect(POWERSHELL_STDIN_LOADER).not.toContain("ReadToEnd()");
-    expect(POWERSHELL_STDIN_LOADER).not.toContain("System.Threading.Timer");
+    expect(huge.command).toMatch(
+      /^powershell\.exe -NoProfile -NonInteractive -InputFormat None -ExecutionPolicy Bypass -File %TEMP%\\dhd\\DHD-[A-Za-z0-9]+\.ps1$/,
+    );
+    expect(huge.stdin).toBeUndefined();
   });
 
-  it("execCommand pipes oversized scripts on stdin then EOF, and refuses an over-long command line before sending it", async () => {
+  it("execCommand uploads oversized scripts over SFTP, deletes the temp file, and refuses an over-long command line", async () => {
     const conn = createFakeConn((script) => ({ stdout: script.includes("hello") ? "ok" : "?" }));
     const result = await execCommand(conn, powershellCommand(`Write-Output 'hello'\n${"# pad\n".repeat(5000)}`));
     expect(result).toMatchObject({ stdout: "ok", code: 0 });
-    expect(conn.commands[0].length).toBeLessThan(1500);
+    expect(conn.commands.some((command) => command.includes("-File") && command.length < 1500)).toBe(true);
+    expect([...conn.files.keys()].some((key) => key.includes("DHD-") && key.endsWith(".ps1"))).toBe(false);
 
     await expect(execCommand(conn, `echo ${"x".repeat(MAX_REMOTE_COMMAND_LENGTH)}`)).rejects.toThrow(/cmd\.exe allows 8191/);
-    expect(conn.commands).toHaveLength(1);
   });
 
   it("execStream also sends EOF so plain commands do not hang waiting on stdin", async () => {
@@ -140,18 +140,28 @@ describe("remote PowerShell transport vs cmd.exe's 8,191-character limit", () =>
     const { code } = await execStream(conn, powershellCommand(DIAGNOSTIC_SCRIPT), (line) => lines.push(line));
     expect(code).toBe(3);
     expect(lines).toEqual(["a", "b"]);
-    expect(conn.scripts[0]).toContain(DIAGNOSTIC_SCRIPT);
-    expect(conn.scripts[0]).not.toContain("System.Threading.Timer");
+    expect(conn.scripts.some((script) => script.includes(DIAGNOSTIC_SCRIPT))).toBe(true);
+    expect(conn.scripts.every((script) => !script.includes("System.Threading.Timer"))).toBe(true);
   });
 });
 
 const pwsh = ["pwsh", "/tmp/pwsh/pwsh"].find((bin) => spawnSync(bin, ["-NoProfile", "-Command", "exit 0"]).status === 0);
 
-describe.skipIf(!pwsh)("stdin loader against a real PowerShell", () => {
+describe.skipIf(!pwsh)("SFTP -File transport against a real PowerShell", () => {
   const run = (script: string) => {
     const remote = powershellCommand(script);
-    const args = remote.command.split(" ").slice(1);
-    return spawnSync(pwsh as string, args, { input: remote.stdin, encoding: "utf8" });
+    if (remote.remoteFile && remote.scriptBody) {
+      const dir = mkdtempSync(path.join(os.tmpdir(), "dhd-ps-"));
+      const file = path.join(dir, `${remote.runId}.ps1`);
+      writeFileSync(file, remote.scriptBody, "utf8");
+      return spawnSync(pwsh as string, ["-NoProfile", "-NonInteractive", "-InputFormat", "None", "-ExecutionPolicy", "Bypass", "-File", file], {
+        encoding: "utf8",
+      });
+    }
+    const encoded = remote.command.match(/-EncodedCommand ([A-Za-z0-9+/=]+)/)?.[1];
+    return spawnSync(pwsh as string, ["-NoProfile", "-NonInteractive", "-InputFormat", "None", "-EncodedCommand", encoded ?? ""], {
+      encoding: "utf8",
+    });
   };
 
   it("runs multi-line scripts (here-strings, else on its own line, unicode) and preserves exit codes", () => {
@@ -164,13 +174,6 @@ describe.skipIf(!pwsh)("stdin loader against a real PowerShell", () => {
     expect(thrown.stdout.trim()).toBe("before");
     expect(thrown.stderr).not.toContain("CLIXML");
     expect(run(`$x='${"B".repeat(60_000)}'\nWrite-Output $x.Length`).stdout.trim()).toBe("60000");
-  });
-
-  it("the loader text parses as a single statement", () => {
-    const out = execFileSync(pwsh as string, ["-NoProfile", "-Command", `[ScriptBlock]::Create(@'\n${POWERSHELL_STDIN_LOADER}\n'@) | Out-Null; 'parsed'`], {
-      encoding: "utf8",
-    });
-    expect(out.trim()).toBe("parsed");
   });
 });
 

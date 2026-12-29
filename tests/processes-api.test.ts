@@ -47,7 +47,7 @@ describe("processes API", () => {
     expect(res.body.routeLabel).toBe("Direct");
     expect(res.body.gpuAvailable).toBe(false);
     expect(res.body.processes[0]).toMatchObject({ pid: 321, cpuPercent: 2.3, ramMb: 10, gpuPercent: null, folder: "C:\\Windows" });
-    expect(scripts[0]).toContain("Win32_Process");
+    expect(scripts.some((script) => script.includes("Win32_Process"))).toBe(true);
   });
 
   it("returns 502 when the remote output cannot be parsed", async () => {
@@ -94,9 +94,9 @@ describe("processes API", () => {
     const ok = await request(app).post(`/api/hosts/${id}/processes/kill`).send({ pid: 5000, name: "chrome.exe", tree: true });
     expect(ok.status).toBe(200);
     expect(ok.body).toMatchObject({ ok: true, killed: 3, tree: true });
-    expect(scripts[0]).toContain("$targetPid = 5000");
-    expect(scripts[0]).toContain("$tree = $true");
-    expect(scripts[0]).toContain("$expected = 'chrome'");
+    const killScript = scripts.find((script) => script.includes("$targetPid = 5000"));
+    expect(killScript).toContain("$tree = $true");
+    expect(killScript).toContain("$expected = 'chrome'");
 
     reply = "DHD_KILL=BLOCKED|sshd.exe (child of chrome.exe)";
     expect((await request(app).post(`/api/hosts/${id}/processes/kill`).send({ pid: 5000, name: "chrome.exe", tree: true })).status).toBe(403);

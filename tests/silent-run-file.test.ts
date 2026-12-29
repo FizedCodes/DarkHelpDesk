@@ -242,6 +242,8 @@ describe("LAN tunnel preview Duplex sockets without setTimeout", () => {
       touchById: () => undefined,
       beginForward: () => true,
       endForward: () => undefined,
+      ensureConn: async () => ({}),
+      reconnect: async () => ({}),
     } as unknown as TunnelManager;
 
     const preview = http.createServer((req, res) => {

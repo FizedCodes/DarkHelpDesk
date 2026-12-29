@@ -60,7 +60,7 @@ type Snapshot struct {
 }
 
 func New() *State {
-	return &State{Master: 100, MicVolume: 80, CaptureMic: false, MicAGC: true, AutoDuck: true, VoiceIsolation: true, MicDevice: "auto", OutputDevice: "auto"}
+	return &State{Master: 100, MicVolume: 80, CaptureMic: true, MicAGC: true, AutoDuck: true, VoiceIsolation: true, MicDevice: "auto", OutputDevice: "auto"}
 }
 
 func (s *State) Snapshot() Snapshot {

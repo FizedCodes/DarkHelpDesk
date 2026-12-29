@@ -83,7 +83,7 @@ export async function attachWebrtcViewer(options: {
   onStatus?: (payload: { type?: string; locked?: boolean; captureWarning?: string; monitors?: DesktopMonitorRect[] }) => void;
   onError: (message: string) => void;
   onTransport?: (mode: "webrtc" | "ws") => void;
-  onStats?: (stats: { fps: number; mbps: number; codec: string }) => void;
+  onStats?: (stats: { fps: number; mbps: number; codec: string; received?: number; decoded?: number; decodeErrors?: number }) => void;
   onStall?: () => void;
   onFrame?: () => void;
   onSessionGone?: () => void;
@@ -114,6 +114,9 @@ export async function attachWebrtcViewer(options: {
   let localMuted = false;
   let frames = 0;
   let bytes = 0;
+  let received = 0;
+  let decoded = 0;
+  let decodeErrors = 0;
   let statsAt = Date.now();
   let live = false;
   let closed = false;
@@ -250,7 +253,7 @@ export async function attachWebrtcViewer(options: {
     const now = Date.now();
     if (now - statsAt >= 1000) {
       const elapsed = (now - statsAt) / 1000;
-      options.onStats?.({ fps: frames / elapsed, mbps: (bytes * 8) / elapsed / 1_000_000, codec });
+      options.onStats?.({ fps: frames / elapsed, mbps: (bytes * 8) / elapsed / 1_000_000, codec, received, decoded, decodeErrors });
       frames = 0;
       bytes = 0;
       statsAt = now;
@@ -312,6 +315,7 @@ export async function attachWebrtcViewer(options: {
 
   const drawVideoFrame = (monitorIndex: number, frame: VideoFrame) => {
     decodeFailures = h264DecodeFailureCount(decodeFailures, "decoded");
+    decoded += 1;
     const canvas = canvasForMonitor(monitorIndex);
     canvas.width = frame.displayWidth || frame.codedWidth;
     canvas.height = frame.displayHeight || frame.codedHeight;
@@ -369,6 +373,7 @@ export async function attachWebrtcViewer(options: {
   };
 
   const failDecode = (monitorIndex: number, reason: string) => {
+    decodeErrors += 1;
     const next = nextH264DecodeFailure(decodeFailures, reason);
     decodeFailures = next.consecutive;
     resetDecoder(monitorIndex);
@@ -455,7 +460,7 @@ export async function attachWebrtcViewer(options: {
       const now = Date.now();
       if (now - statsAt >= 1000) {
         const elapsed = (now - statsAt) / 1000;
-        options.onStats?.({ fps: frames / elapsed, mbps: (bytes * 8) / elapsed / 1_000_000, codec });
+        options.onStats?.({ fps: frames / elapsed, mbps: (bytes * 8) / elapsed / 1_000_000, codec, received, decoded, decodeErrors });
         frames = 0;
         bytes = 0;
         statsAt = now;
@@ -515,6 +520,7 @@ export async function attachWebrtcViewer(options: {
       return;
     }
     if (target === "h264") {
+      received += 1;
       const media = unwrapMonitorMedia(frame.kind, frame.payload);
       drawH264(media.payload, media.monitorIndex);
       return;
@@ -592,7 +598,9 @@ export async function attachWebrtcViewer(options: {
   };
   openAudioSocket();
 
-  channel.onopen = () => markLive("webrtc");
+  channel.onopen = () => {
+    sendControl({ type: "keyframe" });
+  };
   channel.onclose = () => {
     if (closed) return;
     if (live) {
@@ -632,7 +640,7 @@ export async function attachWebrtcViewer(options: {
     if (iceStateFailed(pc.iceConnectionState)) options.onStall?.();
   };
   pc.onconnectionstatechange = () => {
-    if (pc.connectionState === "connected" && channel.readyState === "open") markLive("webrtc");
+    if (pc.connectionState === "connected" && channel.readyState === "open") sendControl({ type: "keyframe" });
     if ((pc.connectionState === "failed" || pc.connectionState === "disconnected") && !live) {
       enableWsFallback();
       return;
@@ -728,9 +736,14 @@ export async function attachWebrtcViewer(options: {
       enableWsFallback();
     }
   }, WS_FALLBACK_MS);
+  const firstFrameKeyframeTimer = window.setTimeout(() => {
+    if (closed || live) return;
+    sendControl({ type: "keyframe" });
+    enableWsFallback();
+  }, 8000);
   const viewerTimer = window.setTimeout(() => {
     if (viewerConnectTimedOut({ live, elapsedMs: Date.now() - startedAt })) {
-      options.onError("WebRTC viewer timed out before video started. Retry or fall back to VNC.");
+      options.onError("WebRTC connected but no video frame arrived. Retry, request a keyframe, or fall back to VNC.");
     }
   }, VIEWER_TIMEOUT_MS);
 
@@ -911,6 +924,7 @@ export async function attachWebrtcViewer(options: {
       closed = true;
       window.clearInterval(pingTimer);
       window.clearTimeout(fallbackTimer);
+      window.clearTimeout(firstFrameKeyframeTimer);
       window.clearTimeout(viewerTimer);
       clearIceGrace();
       player?.close();

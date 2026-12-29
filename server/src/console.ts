@@ -95,8 +95,8 @@ async function handleConsole(
       send(socket, { type: "status", message: "SSH connection lost" });
       socket.close();
     });
-    send(socket, { type: "progress", stage: 4, total: 4, id: "shell", label: "Shell ready", percent: 92 });
-    send(socket, { type: "status", message: "Stage 4/4: Shell ready" });
+    send(socket, { type: "progress", stage: 4, total: 4, id: "shell", label: "Waiting for channel", percent: 88 });
+    send(socket, { type: "status", message: "Stage 4/4: Waiting for channel" });
     const stream = await openShell(resolved.conn, 120, 32);
     connCleanup.push(() => stream.close());
     if (closed) {

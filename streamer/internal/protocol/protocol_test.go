@@ -44,13 +44,9 @@ func TestMixerErrorRoundTrip(t *testing.T) {
 	}
 }
 
-func TestMicCaptureDefaultsOff(t *testing.T) {
-	if DefaultMicEnabled() {
-		t.Fatal("mic capture must default off")
-	}
-	msg := Message{Type: "mixer"}
-	if msg.CaptureMic {
-		t.Fatal("zero-value mixer message must leave mic capture off")
+func TestMicCaptureDefaultsOn(t *testing.T) {
+	if !DefaultMicEnabled() {
+		t.Fatal("mic capture must default on")
 	}
 }
 

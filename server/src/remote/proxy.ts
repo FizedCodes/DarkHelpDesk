@@ -4,7 +4,7 @@ import tls from "node:tls";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 import type { ClientChannel } from "ssh2";
-import { openForward } from "../ssh/client.js";
+import { openForward, SshError } from "../ssh/client.js";
 import type { LiveTunnel, TunnelManager } from "./tunnels.js";
 
 const HOP_BY_HOP = new Set([
@@ -117,7 +117,18 @@ export async function proxyRootHttp(
   };
 
   try {
-    stream = await openForward(live.conn, live.targetIp, live.targetPort);
+    const openOnce = async () => {
+      const conn = await withTimeout(tunnels.ensureConn(tunnelId), 20_000, "Timed out waiting for the tunnel SSH connection");
+      return withTimeout(openForward(conn, live.targetIp, live.targetPort), 20_000, "Timed out waiting for a tunnel channel");
+    };
+    try {
+      stream = await openOnce();
+    } catch (first) {
+      const message = first instanceof Error ? first.message : String(first);
+      if (!/Not connected|ECONNRESET|connection closed/i.test(message)) throw first;
+      await tunnels.reconnect(tunnelId);
+      stream = await openOnce();
+    }
     const socket = useTls ? (tlsSocket = await wrapTls(stream, live.targetIp)) : stream;
 
     await new Promise<void>((resolve, reject) => {
@@ -196,9 +207,36 @@ export async function proxyRootHttp(
       res.on("close", abort);
       req.pipe(upstream);
     }).catch(() => undefined);
+  } catch (err) {
+    if (!res.headersSent) {
+      res.statusCode = 502;
+      res.setHeader("content-type", "text/html; charset=utf-8");
+      res.end(tunnelErrorPage(err instanceof Error ? err.message : "Tunnel forward failed"));
+    }
   } finally {
     cleanup();
   }
+}
+
+function withTimeout<T>(work: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new SshError(message)), timeoutMs);
+    work.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
+export function tunnelErrorPage(message: string): string {
+  const safe = message.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  return `<!doctype html><html><head><meta charset="utf-8"><title>Tunnel unavailable</title></head><body style="font-family:sans-serif;background:#111;color:#eee;padding:24px"><h1>Tunnel preview unavailable</h1><p>${safe}</p><p>The SSH forward could not be opened. Retry in a moment; the host connection will be restored automatically.</p></body></html>`;
 }
 
 export async function proxyRootUpgrade(
@@ -234,7 +272,8 @@ export async function proxyRootUpgrade(
     tunnels.endForward(tunnelId);
   };
   try {
-    stream = await openForward(live.conn, live.targetIp, live.targetPort);
+    const conn = await tunnels.ensureConn(tunnelId);
+    stream = await openForward(conn, live.targetIp, live.targetPort);
     const useTls = live.targetPort === 443 || live.targetPort === 8443;
     upstream = useTls ? await wrapTls(stream, live.targetIp) : stream;
     const targetPath = req.url && req.url.startsWith("/") ? req.url : `/${req.url ?? ""}`;

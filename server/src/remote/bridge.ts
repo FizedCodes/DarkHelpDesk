@@ -5,10 +5,13 @@ import type { ClientChannel } from "ssh2";
 import type { AuthService } from "../auth.js";
 import { openLoopbackForward } from "../ssh/client.js";
 import { VNC_PORT, type VncSessionManager } from "./vnc.js";
+import { VIEWER_REPLACED_CODE, VIEWER_REPLACED_MESSAGE, VIEWER_REPLACED_REASON } from "./webrtc-backpressure.js";
 
 export function createVncWss(): WebSocketServer {
   return new WebSocketServer({ noServer: true });
 }
+
+const activeVncViewers = new Map<string, WebSocket>();
 
 export function attachVncBridge(wss: WebSocketServer, auth: AuthService, sessions: VncSessionManager): void {
   wss.on("connection", (socket, req) => {
@@ -44,17 +47,22 @@ async function handleVnc(
     return;
   }
 
+  const previous = activeVncViewers.get(sessionId);
+  if (previous && previous !== socket && previous.readyState === previous.OPEN) {
+    previous.send(JSON.stringify({ type: "replaced", reason: VIEWER_REPLACED_MESSAGE }));
+    previous.close(VIEWER_REPLACED_CODE, VIEWER_REPLACED_REASON);
+  }
+  activeVncViewers.set(sessionId, socket);
+
   let stream: ClientChannel;
   try {
     stream = await openLoopbackForward(session.conn, VNC_PORT);
   } catch (err) {
     socket.close(1011, truncateReason(err instanceof Error ? err.message : "Unable to open VNC tunnel"));
-    await sessions.stop(session.id).catch(() => undefined);
     return;
   }
   if (socket.readyState !== socket.OPEN) {
     stream.close();
-    await sessions.stop(session.id).catch(() => undefined);
     return;
   }
   sessions.markAttached(session.id);
@@ -76,11 +84,15 @@ async function handleVnc(
   };
   const close = () => {
     closeStream();
+    if (activeVncViewers.get(sessionId) === socket) activeVncViewers.delete(sessionId);
     if (socket.readyState === socket.OPEN) socket.close();
   };
   socket.on("close", () => {
     closeStream();
-    void sessions.stop(session.id).catch(() => undefined);
+    if (activeVncViewers.get(sessionId) === socket) {
+      activeVncViewers.delete(sessionId);
+      void sessions.stop(session.id).catch(() => undefined);
+    }
   });
   stream.on("close", close);
   socket.on("error", close);

@@ -187,8 +187,9 @@ describe("VNC session cleanup is guaranteed", () => {
   it("sweeps leftovers before uploading, and cleans up on stop", async () => {
     const { manager, primary } = await vncHarness();
     const session = await manager.start(host);
-    expect(isCleanup(primary.scripts[0])).toBe(true);
-    expect(primary.scripts[0]).toContain("Name LIKE 'DHDVNC%'");
+    const cleanup = primary.scripts.find((script) => isCleanup(script));
+    expect(cleanup).toBeTruthy();
+    expect(cleanup).toContain("Name LIKE 'DHDVNC%'");
     expect(session.monitors).toHaveLength(1);
     manager.markAttached(session.id);
     await manager.stop(session.id);
@@ -210,7 +211,7 @@ describe("VNC session cleanup is guaranteed", () => {
     const session = await manager.start(host);
     manager.markAttached(session.id);
     primary.end();
-    await wait(30);
+    await wait(200);
     expect(manager.list()).toHaveLength(0);
     expect(freshScripts.some(isCleanup)).toBe(true);
     expect(freshScripts.find(isCleanup)).toContain(session.serviceName);

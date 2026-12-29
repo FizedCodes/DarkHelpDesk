@@ -374,6 +374,11 @@ export function FleetPage() {
                       {host.status?.online ? `Online${host.status.latencyMs != null ? ` · ${Math.round(host.status.latencyMs)} ms` : ""}` : "Offline"}
                     </span>
                     {host.status?.activeRouteLabel ? <span className="badge">via {host.status.activeRouteLabel}</span> : null}
+                    {host.status?.leakWarning ? (
+                      <span className="badge" title={`DarkHelpDesk still owns ${host.status.leakWarning.owned} Session-0 process(es)`}>
+                        Process leak
+                      </span>
+                    ) : null}
                     <LanExpiryBadge host={host} />
                     {(() => {
                       const locked = host.status?.locked ?? devices[host.id]?.locked;

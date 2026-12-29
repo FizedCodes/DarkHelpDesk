@@ -51,6 +51,52 @@ func TestDesktopDucksWhileMicSpeechIsPresent(t *testing.T) {
 	}
 }
 
+func TestAGCDoesNotBoostNearNoiseFloor(t *testing.T) {
+	proc := NewVoiceProcessor()
+	noise := make([]int16, CanonicalChunkFrames*2)
+	for i := range noise {
+		noise[i] = 80
+	}
+	var processed []int16
+	for i := 0; i < 20; i++ {
+		processed = proc.ProcessMic(noise, 80, false, true)
+	}
+	if proc.agcGain > 1.6 {
+		t.Fatalf("AGC should freeze near the noise floor, gain=%.2f peak=%d", proc.agcGain, peakAbs(processed))
+	}
+}
+
+func TestDSPOrderHighpassThenAGCThenIsolation(t *testing.T) {
+	iso := NewVoiceIsolator()
+	proc := NewVoiceProcessor()
+	noise := noiseStereo(CanonicalChunkFrames*30, 2500, 11)
+	tone := isolateSineStereo(1000, CanonicalChunkFrames*30, 6000)
+	mixed := make([]int16, len(tone))
+	for i := range mixed {
+		sum := int(tone[i]) + int(noise[i])/2
+		if sum > 32767 {
+			sum = 32767
+		}
+		if sum < -32768 {
+			sum = -32768
+		}
+		mixed[i] = int16(sum)
+	}
+	hp := iso.Highpass(mixed)
+	agc := proc.ProcessMic(hp, 80, false, true)
+	out := iso.ProcessSpectral(agc)
+	gated := proc.ApplyGate(out)
+	if peakAbs(gated) == 0 {
+		t.Fatal("ordered DSP silenced the tone")
+	}
+	if isolateHPHz != 150 || isolateFloor != 0.02 || isolateOverSub < 2.0 || isolateOverSub > 2.5 {
+		t.Fatalf("unexpected isolation params hp=%.1f floor=%.3f over=%.2f", isolateHPHz, isolateFloor, isolateOverSub)
+	}
+	if voiceMaxAGC != 4 {
+		t.Fatalf("AGC max gain should be 4x, got %.1f", voiceMaxAGC)
+	}
+}
+
 func TestMicGainDbMatchesPercent(t *testing.T) {
 	if MicGainDb(100, false) != 0 {
 		t.Fatalf("100%% should be 0 dB, got %v", MicGainDb(100, false))
