@@ -250,8 +250,13 @@ func clampSlider(slider int) int {
 
 // BitrateForQuality maps the Remote Desktop 1-9 slider onto an H.264 target bitrate.
 // width is the encoded frame width after viewport scaling; composites wider than
-// 1920px get 1.5x headroom for dual-monitor motion.
+// 1920px get modest dual-monitor headroom without WAN-choking peaks.
 func BitrateForQuality(slider int, lowData bool, width int) int {
+	return BitrateForQualityScaled(slider, lowData, width, 1)
+}
+
+// BitrateForQualityScaled applies congestion backpressure on top of the quality slider.
+func BitrateForQualityScaled(slider int, lowData bool, width int, scale float64) int {
 	slider = clampSlider(slider)
 	bitrate := 4_500_000
 	switch slider {
@@ -275,9 +280,12 @@ func BitrateForQuality(slider int, lowData bool, width int) int {
 		bitrate = 16_000_000
 	}
 	if width > 1920 {
-		bitrate = bitrate * 3 / 2
+		bitrate = bitrate * 5 / 4
 	}
-	cap := 24_000_000
+	cap := 16_000_000
+	if width > 1920 && cap > 12_000_000 {
+		cap = 12_000_000
+	}
 	if lowData {
 		cap = 1_800_000
 		if width > 1920 {
@@ -286,6 +294,19 @@ func BitrateForQuality(slider int, lowData bool, width int) int {
 	}
 	if bitrate > cap {
 		bitrate = cap
+	}
+	if scale <= 0 {
+		scale = 1
+	}
+	if scale < 1 {
+		bitrate = int(float64(bitrate) * scale)
+	}
+	floor := 700_000
+	if lowData {
+		floor = 400_000
+	}
+	if bitrate < floor {
+		bitrate = floor
 	}
 	return bitrate
 }
@@ -328,9 +349,9 @@ func FrameDurationHNS(fps int) int64 {
 
 // MaxBitRateForTarget returns the PeakConstrainedVBR peak bitrate.
 func MaxBitRateForTarget(bitrate int) int {
-	peak := bitrate * 2
-	if peak > 32_000_000 {
-		return 32_000_000
+	peak := bitrate * 3 / 2
+	if peak > 16_000_000 {
+		return 16_000_000
 	}
 	if peak < 1 {
 		return 1
@@ -338,20 +359,51 @@ func MaxBitRateForTarget(bitrate int) int {
 	return peak
 }
 
-// ViewportMaxWidth keeps low-quality All views near 1920px and lets high quality
+// ViewportMaxWidth keeps low-quality All views readable and lets higher quality
 // keep more of a dual-monitor composite, still even and within H.264 limits.
 func ViewportMaxWidth(quality int, lowData bool) int {
+	return ViewportMaxWidthSharp(quality, lowData, false)
+}
+
+// ViewportMaxWidthSharp raises the All-displays cap when Sharp Text is enabled.
+func ViewportMaxWidthSharp(quality int, lowData bool, sharp bool) int {
 	if lowData {
 		return 1920
 	}
 	quality = clampSlider(quality)
+	width := 3840
 	switch {
-	case quality <= 3:
-		return 1920
+	case quality <= 2:
+		width = 1920
+	case quality <= 4:
+		width = 2560
 	case quality <= 6:
+		width = 3072
+	}
+	if sharp {
+		switch {
+		case width < 2560:
+			width = 2560
+		case width < 3072:
+			width = 3072
+		default:
+			width = 3840
+		}
+	}
+	return width
+}
+
+// NextH264MaxWidth steps a failed dual-monitor encode down before JPEG fallback.
+func NextH264MaxWidth(width int) int {
+	switch {
+	case width > 3072:
+		return 3072
+	case width > 2560:
 		return 2560
+	case width > 1920:
+		return 1920
 	default:
-		return 3840
+		return width
 	}
 }
 

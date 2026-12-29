@@ -13,9 +13,11 @@ describe("RD capture, lock, mixer, and mic bundle", () => {
     expect(DEFAULT_MIXER.captureMic).toBe(false);
     expect(DEFAULT_MIXER.micAgc).toBe(true);
     expect(DEFAULT_MIXER.autoDuck).toBe(true);
+    expect(DEFAULT_MIXER.voiceIsolation).toBe(true);
     expect(mixerSliderOnlyChange(DEFAULT_MIXER, { ...DEFAULT_MIXER, micVolume: 90 })).toBe(true);
     expect(mixerSliderOnlyChange(DEFAULT_MIXER, { ...DEFAULT_MIXER, captureMic: true })).toBe(false);
     expect(mixerDeltaMessages(DEFAULT_MIXER, { ...DEFAULT_MIXER, micAgc: false }).map((item) => item.type)).toEqual(["mixer-mic"]);
+    expect(mixerDeltaMessages(DEFAULT_MIXER, { ...DEFAULT_MIXER, voiceIsolation: false })[0]).toMatchObject({ type: "mixer-mic", voiceIsolation: false });
   });
 
   it("queries streamer monitors first and keeps a PowerShell fallback", async () => {
@@ -41,6 +43,8 @@ describe("RD capture, lock, mixer, and mic bundle", () => {
     expect(mixer).toContain("These sliders adjust app volumes on the remote PC.");
     expect(mixer).toContain("Boost mic (up to 300%) extends the slider range above 100%.");
     expect(mixer).toContain("Auto-duck desktop while speaking");
+    expect(mixer).toContain("Voice isolation (fan filter)");
     expect(mixer).not.toContain("friend PC");
+    expect(page).toContain("Sharp Text");
   });
 });

@@ -24,6 +24,7 @@ export interface MixerState {
   micBoost: boolean;
   micAgc: boolean;
   autoDuck: boolean;
+  voiceIsolation: boolean;
   micDevice: string;
   detectedMic?: string;
   outputDevice: string;
@@ -45,6 +46,7 @@ export const DEFAULT_MIXER: MixerState = {
   micBoost: false,
   micAgc: true,
   autoDuck: true,
+  voiceIsolation: true,
   micDevice: "auto",
   outputDevice: "auto",
   sessions: [],
@@ -196,6 +198,16 @@ export function AudioMixer({
           />
           Voice AGC / compressor
         </label>
+        <label className="mb-2 flex items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            checked={state.voiceIsolation}
+            disabled={!state.captureMic}
+            onChange={(e) => onChange({ ...state, voiceIsolation: e.target.checked })}
+          />
+          Voice isolation (fan filter)
+        </label>
+        <p className="mb-3 text-xs text-[var(--muted)]">On by default with Capture Mic. Strips steady laptop and desk fan noise without reopening the microphone.</p>
         <label className="mb-3 flex items-center gap-2 text-sm">
           <input
             type="checkbox"

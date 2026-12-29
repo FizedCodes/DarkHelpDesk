@@ -67,6 +67,7 @@ type mfEncoder struct {
 	d3dAttached       bool
 	outBuf            []byte
 	annexBuf          []byte
+	bitrateScale      float64
 }
 
 func (e *mfEncoder) SetLowData(lowData bool) {
@@ -79,6 +80,15 @@ func (e *mfEncoder) SetFPS(fps int) {
 	e.mu.Lock()
 	fps = ClampFPS(fps)
 	e.fps = fps
+	e.mu.Unlock()
+}
+
+func (e *mfEncoder) SetBitrateScale(scale float64) {
+	if scale <= 0 {
+		scale = 1
+	}
+	e.mu.Lock()
+	e.bitrateScale = scale
 	e.mu.Unlock()
 }
 
@@ -207,7 +217,11 @@ func (e *mfEncoder) Encode(width, height int, bgra []byte, quality int) (Encoded
 	if slider > 9 {
 		slider = 6
 	}
-	bitrate := BitrateForQuality(slider, e.lowData, width)
+	scale := e.bitrateScale
+	if scale <= 0 {
+		scale = 1
+	}
+	bitrate := BitrateForQualityScaled(slider, e.lowData, width, scale)
 	qualityVsSpeed := QualityVsSpeed(slider)
 	if e.transform == 0 || e.width != width || e.height != height || e.bitrate != bitrate || e.qualityVsSpeed != qualityVsSpeed || e.configuredFPS != e.frameRate() {
 		if err := e.configure(width, height, bitrate, qualityVsSpeed); err != nil {

@@ -23,6 +23,7 @@ func (s *stubCapturer) CloseMic()                   {}
 func (s *stubCapturer) SetApp(int, int, bool) error { return nil }
 func (s *stubCapturer) SetMicBoost(bool)            {}
 func (s *stubCapturer) SetVoiceFX(bool, bool)       {}
+func (s *stubCapturer) SetVoiceIsolation(bool)      {}
 func (s *stubCapturer) Peaks() (int, int)           { return 800, 0 }
 func (s *stubCapturer) DetectedMic() string         { return "Default Microphone" }
 

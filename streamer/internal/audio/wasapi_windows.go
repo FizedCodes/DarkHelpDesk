@@ -19,32 +19,34 @@ import (
 )
 
 type wasapiCapturer struct {
-	mu           sync.Mutex
-	enumerator   *wca.IMMDeviceEnumerator
-	loopback     *wca.IAudioClient
-	capture      *wca.IAudioCaptureClient
-	loopFormat   Format
-	outputID     string
-	micClient    *wca.IAudioClient
-	micCapture   *wca.IAudioCaptureClient
-	micFormat    Format
-	micOpen      bool
-	micDevice    string
-	loopFIFO     SampleFIFO
-	micFIFO      SampleFIFO
-	autoMix      []*loopClient
-	notify       *wca.IMMNotificationClient
-	devicesDirty bool
-	lastMicID    string
-	lastOutID    string
-	detectedMic  string
-	micBoost     bool
-	micAGC       bool
-	autoDuck     bool
-	voice        *VoiceProcessor
-	lastMeterAt  int64
-	micDetect    MicDetectState
-	autoMicLock  bool
+	mu             sync.Mutex
+	enumerator     *wca.IMMDeviceEnumerator
+	loopback       *wca.IAudioClient
+	capture        *wca.IAudioCaptureClient
+	loopFormat     Format
+	outputID       string
+	micClient      *wca.IAudioClient
+	micCapture     *wca.IAudioCaptureClient
+	micFormat      Format
+	micOpen        bool
+	micDevice      string
+	loopFIFO       SampleFIFO
+	micFIFO        SampleFIFO
+	autoMix        []*loopClient
+	notify         *wca.IMMNotificationClient
+	devicesDirty   bool
+	lastMicID      string
+	lastOutID      string
+	detectedMic    string
+	micBoost       bool
+	micAGC         bool
+	autoDuck       bool
+	voiceIsolation bool
+	voice          *VoiceProcessor
+	isolator       *VoiceIsolator
+	lastMeterAt    int64
+	micDetect      MicDetectState
+	autoMicLock    bool
 }
 
 type silentCapturer struct{}
@@ -61,6 +63,7 @@ func (silentCapturer) CloseMic()                   {}
 func (silentCapturer) SetApp(int, int, bool) error { return nil }
 func (silentCapturer) SetMicBoost(bool)            {}
 func (silentCapturer) SetVoiceFX(bool, bool)       {}
+func (silentCapturer) SetVoiceIsolation(bool)      {}
 func (silentCapturer) Peaks() (int, int)           { return 0, 0 }
 func (silentCapturer) DetectedMic() string         { return "" }
 func (silentCapturer) ReadPCM(bool, string, int, int, bool) ([]int16, error) {
@@ -69,7 +72,7 @@ func (silentCapturer) ReadPCM(bool, string, int, int, bool) ([]int16, error) {
 func (silentCapturer) Close() {}
 
 func openWASAPI() (*wasapiCapturer, error) {
-	c := &wasapiCapturer{outputID: "auto", micDevice: "auto", micAGC: true, autoDuck: true, voice: NewVoiceProcessor()}
+	c := &wasapiCapturer{outputID: "auto", micDevice: "auto", micAGC: true, autoDuck: true, voiceIsolation: true, voice: NewVoiceProcessor(), isolator: NewVoiceIsolator()}
 	if err := wca.CoCreateInstance(wca.CLSID_MMDeviceEnumerator, 0, wca.CLSCTX_ALL, wca.IID_IMMDeviceEnumerator, &c.enumerator); err != nil {
 		return nil, err
 	}
@@ -759,6 +762,15 @@ func (c *wasapiCapturer) SetVoiceFX(agc bool, duck bool) {
 	c.mu.Unlock()
 }
 
+func (c *wasapiCapturer) SetVoiceIsolation(enabled bool) {
+	c.mu.Lock()
+	c.voiceIsolation = enabled
+	if c.isolator == nil {
+		c.isolator = NewVoiceIsolator()
+	}
+	c.mu.Unlock()
+}
+
 func (c *wasapiCapturer) Peaks() (int, int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -819,6 +831,12 @@ func (c *wasapiCapturer) ReadPCM(captureMic bool, micDevice string, micVolume in
 	}
 	c.micFIFO.Push(DecodeToCanonical(micRaw, c.micFormat))
 	mic := c.micFIFO.TakeFrames(CanonicalChunkFrames)
+	if c.voiceIsolation {
+		if c.isolator == nil {
+			c.isolator = NewVoiceIsolator()
+		}
+		mic = c.isolator.Process(mic)
+	}
 	processed := c.voice.ProcessMic(mic, micVolume, c.micBoost || micVolume > 100, c.micAGC)
 	ducked := c.voice.DuckDesktop(canonical, c.autoDuck)
 	return MixVoiceAndDesktop(ducked, processed), nil

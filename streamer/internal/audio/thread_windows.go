@@ -169,6 +169,14 @@ func (t *threadCapturer) SetVoiceFX(agc bool, duck bool) {
 	})
 }
 
+func (t *threadCapturer) SetVoiceIsolation(enabled bool) {
+	t.dispatch(t.other, func() {
+		if t.inner != nil {
+			t.inner.SetVoiceIsolation(enabled)
+		}
+	})
+}
+
 func (t *threadCapturer) Peaks() (int, int) {
 	var desktop, mic int
 	t.dispatch(t.other, func() {

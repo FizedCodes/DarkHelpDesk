@@ -74,6 +74,7 @@ export interface MixerDeltaState {
   micBoost?: boolean;
   micAgc?: boolean;
   autoDuck?: boolean;
+  voiceIsolation?: boolean;
   micDevice: string;
   outputDevice: string;
   sessions: MixerDeltaSession[];
@@ -90,7 +91,8 @@ export function mixerDeltaMessages(prev: MixerDeltaState, next: MixerDeltaState)
     next.micDevice !== prev.micDevice ||
     Boolean(next.micBoost) !== Boolean(prev.micBoost) ||
     Boolean(next.micAgc) !== Boolean(prev.micAgc) ||
-    Boolean(next.autoDuck) !== Boolean(prev.autoDuck)
+    Boolean(next.autoDuck) !== Boolean(prev.autoDuck) ||
+    Boolean(next.voiceIsolation) !== Boolean(prev.voiceIsolation)
   ) {
     messages.push({
       type: "mixer-mic",
@@ -100,6 +102,7 @@ export function mixerDeltaMessages(prev: MixerDeltaState, next: MixerDeltaState)
       micBoost: Boolean(next.micBoost),
       micAgc: next.micAgc !== false,
       autoDuck: next.autoDuck !== false,
+      voiceIsolation: next.voiceIsolation !== false,
     });
   }
   if (next.outputDevice !== prev.outputDevice) {
@@ -135,6 +138,7 @@ export function mixerSliderOnlyChange(prev: MixerDeltaState, next: MixerDeltaSta
     Boolean(next.micBoost) === Boolean(prev.micBoost) &&
     Boolean(next.micAgc) === Boolean(prev.micAgc) &&
     Boolean(next.autoDuck) === Boolean(prev.autoDuck) &&
+    Boolean(next.voiceIsolation) === Boolean(prev.voiceIsolation) &&
     next.outputDevice === prev.outputDevice &&
     JSON.stringify(next.sessions) === JSON.stringify(prev.sessions) &&
     (next.master !== prev.master || next.muted !== prev.muted || next.micVolume !== prev.micVolume)

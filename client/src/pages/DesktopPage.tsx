@@ -120,6 +120,7 @@ export function DesktopPage({
   const [clickToTrack, setClickToTrack] = useState(() => readClickToTrack());
   const [replacedByViewer, setReplacedByViewer] = useState(false);
   const [quality, setQuality] = useState(relayEnabled ? 4 : 6);
+  const [sharpText, setSharpText] = useState(true);
   const [fps, setFps] = useState(30);
   const [monitors, setMonitors] = useState<MonitorBounds[]>([]);
   const [monitor, setMonitor] = useState("all");
@@ -152,12 +153,14 @@ export function DesktopPage({
   const clickToTrackRef = useRef(clickToTrack);
   const replacedRef = useRef(false);
   const qualityRef = useRef(quality);
+  const sharpTextRef = useRef(sharpText);
   const fpsRef = useRef(fps);
   const monitorRef = useRef(monitor);
   const mixerRef = useRef(mixer);
   viewOnlyRef.current = viewOnly;
   clickToTrackRef.current = clickToTrack;
   qualityRef.current = quality;
+  sharpTextRef.current = sharpText;
   fpsRef.current = fps;
   monitorRef.current = monitor;
   mixerRef.current = mixer;
@@ -217,9 +220,9 @@ export function DesktopPage({
 
   useEffect(() => {
     if (!liveRef.current) return;
-    webrtcRef.current?.send({ type: "config", monitor, quality, fps, lowData: relayEnabled });
+    webrtcRef.current?.send({ type: "config", monitor, quality, fps, lowData: relayEnabled, sharpText });
     webrtcRef.current?.send({ type: "keyframe" });
-  }, [monitor, quality, fps, relayEnabled]);
+  }, [monitor, quality, fps, relayEnabled, sharpText]);
 
   const detectMonitors = async () => {
     if (!selected) return;
@@ -455,6 +458,7 @@ export function DesktopPage({
       },
       quality: qualityRef.current,
       fps: fpsRef.current,
+      sharpText: sharpTextRef.current,
       monitor: monitorRef.current,
       master: mixerRef.current.master,
       muted: mixerRef.current.muted,
@@ -695,6 +699,7 @@ export function DesktopPage({
       micBoost?: boolean;
       micAgc?: boolean;
       autoDuck?: boolean;
+      voiceIsolation?: boolean;
       detectedMic?: string;
       outputDevice?: string;
       master?: number;
@@ -718,6 +723,7 @@ export function DesktopPage({
         micBoost: mixerControlHeld(holds, "micBoost", now) ? prev.micBoost : (payloadMixer.micBoost ?? prev.micBoost),
         micAgc: mixerControlHeld(holds, "micAgc", now) ? prev.micAgc : (payloadMixer.micAgc ?? prev.micAgc),
         autoDuck: mixerControlHeld(holds, "autoDuck", now) ? prev.autoDuck : (payloadMixer.autoDuck ?? prev.autoDuck),
+        voiceIsolation: mixerControlHeld(holds, "voiceIsolation", now) ? prev.voiceIsolation : (payloadMixer.voiceIsolation ?? prev.voiceIsolation),
         detectedMic: payloadMixer.detectedMic ?? prev.detectedMic,
         outputDevice: mixerControlHeld(holds, "outputDevice", now) ? prev.outputDevice : (payloadMixer.outputDevice ?? prev.outputDevice),
         master: mixerControlHeld(holds, "master", now) ? prev.master : (payloadMixer.master ?? prev.master),
@@ -748,6 +754,7 @@ export function DesktopPage({
     if (next.micBoost !== mixer.micBoost) keys.push("micBoost");
     if (next.micAgc !== mixer.micAgc) keys.push("micAgc");
     if (next.autoDuck !== mixer.autoDuck) keys.push("autoDuck");
+    if (next.voiceIsolation !== mixer.voiceIsolation) keys.push("voiceIsolation");
     if (next.micDevice !== mixer.micDevice) keys.push("micDevice");
     if (next.outputDevice !== mixer.outputDevice) keys.push("outputDevice");
     if (JSON.stringify(next.sessions) !== JSON.stringify(mixer.sessions)) keys.push("sessions");
@@ -1137,6 +1144,14 @@ export function DesktopPage({
             ))}
           </select>
         </label>
+        <label className="flex items-center gap-2 text-sm text-[var(--muted)]" title="Keep dual-monitor text sharper without dropping to JPEG">
+          <input
+            type="checkbox"
+            checked={sharpText}
+            onChange={(e) => setSharpText(e.target.checked)}
+          />
+          Sharp Text
+        </label>
         <label className="text-sm text-[var(--muted)]">
           FPS
           <select
@@ -1301,6 +1316,10 @@ export function DesktopPage({
                 ))}
               </select>
             </label>
+            <label className="flex items-center gap-2 text-sm">
+              <input type="checkbox" checked={sharpText} onChange={(e) => setSharpText(e.target.checked)} />
+              Sharp Text
+            </label>
             <label className="flex items-center justify-between gap-2 text-sm">
               FPS
               <select
@@ -1463,7 +1482,11 @@ export function DesktopPage({
                     {live ? `Live ${engine === "webrtc" ? "WebRTC" : "VNC"} Connected` : status === "Stalled" ? "Stalled · Reconnecting..." : "Disconnected — last frame"} · {item.width}×{item.height}
                     {item.primary ? " · Primary" : ""}
                   </div>
-                  <ZoomViewport enabled={viewOnly} className="h-full w-full">
+                  <ZoomViewport
+                    enabled={viewOnly}
+                    className="h-full w-full"
+                    onZoomChange={() => webrtcRef.current?.send({ type: "keyframe" })}
+                  >
                     <MonitorTile source={screenRef} canvas={canvasRef} engine={engine} monitor={item} virtual={virtual} />
                   </ZoomViewport>
                 </div>
@@ -1475,7 +1498,11 @@ export function DesktopPage({
           className={`flex h-full w-full items-start justify-center overflow-hidden ${hideNativeCanvas ? "hidden" : ""} ${frozen && !sideBySide ? "opacity-50" : ""}`}
           style={sideBySide || !webrtcViewerUsesCrop(engine) ? undefined : cropStyle}
         >
-          <ZoomViewport enabled={viewOnly} className="h-full w-full">
+          <ZoomViewport
+            enabled={viewOnly}
+            className="h-full w-full"
+            onZoomChange={() => webrtcRef.current?.send({ type: "keyframe" })}
+          >
             <div ref={screenRef} className={`h-full w-full ${engine === "webrtc" ? "hidden" : ""}`} />
             <canvas ref={canvasRef} className={`${VIEWER_CANVAS_CLASS} ${engine === "webrtc" ? "" : "hidden"}`} />
           </ZoomViewport>

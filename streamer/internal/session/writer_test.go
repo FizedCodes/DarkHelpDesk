@@ -43,6 +43,53 @@ func TestPacketWriterRequestsKeyframeWhenVideoDrops(t *testing.T) {
 	}
 }
 
+type delayConn struct {
+	net.Conn
+	delay time.Duration
+	min   int
+}
+
+func (d delayConn) Write(p []byte) (int, error) {
+	if len(p) >= d.min {
+		time.Sleep(d.delay)
+	}
+	return d.Conn.Write(p)
+}
+
+func TestPacketWriterSlowVideoWritePrioritizesAudioAndThrottles(t *testing.T) {
+	client, server := net.Pipe()
+	defer client.Close()
+	defer server.Close()
+	writer := newPacketWriter(delayConn{Conn: server, delay: 25 * time.Millisecond, min: 40})
+	done := make(chan struct{})
+	defer close(done)
+
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			_ = client.SetReadDeadline(time.Now().Add(2 * time.Second))
+			if _, err := client.Read(buf); err != nil {
+				return
+			}
+		}
+	}()
+	go writer.run(done)
+
+	writer.sendVideo(protocol.TypeVideo, append([]byte{1}, make([]byte, 64)...))
+	time.Sleep(5 * time.Millisecond)
+	writer.sendAudio([]byte("aud-priority"))
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		scale, congested, _, write, _ := writer.congest.snapshot()
+		if congested && scale < 1 && write >= 15*time.Millisecond {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	scale, congested, dropped, write, wait := writer.congest.snapshot()
+	t.Fatalf("slow writes should congest and throttle: congested=%v scale=%v dropped=%d write=%s wait=%s", congested, scale, dropped, write, wait)
+}
+
 func TestPacketWriterClosesOnFatalWriteError(t *testing.T) {
 	client, server := net.Pipe()
 	writer := newPacketWriter(server)

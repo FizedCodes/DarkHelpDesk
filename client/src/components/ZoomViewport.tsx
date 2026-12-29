@@ -5,20 +5,30 @@ export function ZoomViewport({
   enabled,
   className,
   children,
+  onZoomChange,
 }: {
   enabled: boolean;
   className?: string;
   children: ReactNode;
+  onZoomChange?: (zoom: number) => void;
 }) {
   const rootRef = useRef<HTMLDivElement>(null);
   const panRef = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
   const [view, setView] = useState<ZoomPanState>(() => resetZoomPan());
   const viewRef = useRef(view);
   viewRef.current = view;
+  const lastZoom = useRef(view.zoom);
 
   useEffect(() => {
     if (!enabled) setView(resetZoomPan());
   }, [enabled]);
+
+  useEffect(() => {
+    if (lastZoom.current !== view.zoom) {
+      lastZoom.current = view.zoom;
+      onZoomChange?.(view.zoom);
+    }
+  }, [view.zoom, onZoomChange]);
 
   useEffect(() => {
     const node = rootRef.current;

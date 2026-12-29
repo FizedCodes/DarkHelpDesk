@@ -92,6 +92,7 @@ export async function attachWebrtcViewer(options: {
   quality?: number;
   fps?: number;
   monitor?: string;
+  sharpText?: boolean;
   master?: number;
   muted?: boolean;
 }): Promise<WebrtcViewerHandle> {
@@ -618,7 +619,7 @@ export async function attachWebrtcViewer(options: {
       reason?: string;
     };
     if (msg.type === "hello") {
-      sendControl({ type: "config", monitor: options.monitor ?? "all", quality: options.quality ?? 6, fps: options.fps === 60 ? 60 : 30 });
+      sendControl({ type: "config", monitor: options.monitor ?? "all", quality: options.quality ?? 6, fps: options.fps === 60 ? 60 : 30, sharpText: options.sharpText !== false });
       sendControl({ type: "keyframe" });
       if (!canUseWebCodecs()) sendControl({ type: "fallback-jpeg", reason: "WebCodecs VideoDecoder unavailable" });
       const offer = await pc.createOffer();

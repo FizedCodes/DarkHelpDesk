@@ -136,7 +136,7 @@ describe("audit leak and reliability fixes", () => {
     expect(session).toContain("debug.FreeOSMemory()");
     expect(session).toContain("msg.LowData != nil");
     expect(writer).toContain("SetWriteDeadline");
-    expect(protocol).toContain("LowData      *bool");
+    expect(protocol).toContain('json:"lowData,omitempty"');
     expect(hw).toContain("needInputCount");
     expect(hw).toContain("haveOutputCount");
     expect(hw).toContain("release(buf.Events)");

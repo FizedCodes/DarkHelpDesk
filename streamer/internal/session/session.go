@@ -23,6 +23,7 @@ type Options struct {
 	FPS         int
 	Quality     int
 	LowData     bool
+	SharpText   bool
 	IdleTimeout time.Duration
 }
 
@@ -59,6 +60,7 @@ func New(opt Options) (*Server, error) {
 	if opt.LowData && opt.FPS > 12 {
 		opt.FPS = 12
 	}
+	opt.SharpText = true
 	cap, err := capture.Open()
 	if err != nil {
 		return nil, err
@@ -206,19 +208,45 @@ func (s *Server) handleMessage(writer *packetWriter, msg protocol.Message) {
 		return
 	case "config":
 		s.mu.Lock()
-		if msg.Monitor != "" {
+		changed := false
+		if msg.Monitor != "" && msg.Monitor != s.opt.Monitor {
+			s.opt.Monitor = msg.Monitor
+			changed = true
+		} else if msg.Monitor != "" {
 			s.opt.Monitor = msg.Monitor
 		}
 		if msg.FPS > 0 {
-			s.opt.FPS = encode.ClampFPS(msg.FPS)
+			fps := encode.ClampFPS(msg.FPS)
+			if fps != s.opt.FPS {
+				changed = true
+			}
+			s.opt.FPS = fps
 		}
 		if msg.Quality > 0 {
+			if msg.Quality != s.opt.Quality {
+				changed = true
+			}
 			s.opt.Quality = msg.Quality
 		}
 		if msg.LowData != nil {
+			if *msg.LowData != s.opt.LowData {
+				changed = true
+			}
 			s.opt.LowData = *msg.LowData
 		}
+		if msg.SharpText != nil {
+			if *msg.SharpText != s.opt.SharpText {
+				changed = true
+			}
+			s.opt.SharpText = *msg.SharpText
+		}
 		s.mu.Unlock()
+		if changed {
+			encode.ResetFallback(s.enc)
+			s.mu.Lock()
+			s.forceJPEG = false
+			s.mu.Unlock()
+		}
 		s.enc.RequestKeyframe()
 	case "ping":
 		writer.sendJSON(protocol.Message{Type: "pong"})
@@ -309,9 +337,13 @@ func (s *Server) handleMessage(writer *packetWriter, msg protocol.Message) {
 			}
 			s.mixer.SetVoiceFX(agc, duck)
 		}
+		if msg.VoiceIsolation != nil {
+			s.mixer.SetVoiceIsolation(*msg.VoiceIsolation)
+		}
 		s.audio.SetMicBoost(msg.MicBoost)
 		snap := s.mixer.Snapshot()
 		s.audio.SetVoiceFX(snap.MicAGC, snap.AutoDuck)
+		s.audio.SetVoiceIsolation(snap.VoiceIsolation)
 	case "mixer-refresh":
 		s.refreshMixer()
 		s.writeMixer(writer)
@@ -323,6 +355,7 @@ type capturedFrame struct {
 	monitor string
 	quality int
 	lowData bool
+	sharp   bool
 	fps     int
 }
 
@@ -359,6 +392,7 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 			monitor := s.opt.Monitor
 			low := s.opt.LowData
 			slider := s.opt.Quality
+			sharp := s.opt.SharpText
 			s.mu.Unlock()
 			fps = encode.ClampFPS(fps)
 			if low && fps > 12 {
@@ -387,7 +421,7 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 				} else {
 					blackSince = time.Time{}
 				}
-				item := capturedFrame{frame: frame, monitor: monitor, quality: slider, lowData: low, fps: fps}
+				item := capturedFrame{frame: frame, monitor: monitor, quality: slider, lowData: low, sharp: sharp, fps: fps}
 				select {
 				case <-latestCap:
 				default:
@@ -424,7 +458,7 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 				if item.lowData && quality > 3 {
 					quality = 3
 				}
-				width, height, bgra, nextBuf := encode.ScaleForViewportInto(scaleBuf, item.frame.Width, item.frame.Height, item.frame.BGRA, item.monitor, quality, item.lowData)
+				width, height, bgra, nextBuf := encode.ScaleForViewportSharpInto(scaleBuf, item.frame.Width, item.frame.Height, item.frame.BGRA, item.monitor, quality, item.lowData, item.sharp)
 				scaleBuf = nextBuf
 				s.mu.Lock()
 				forceJPEG := s.forceJPEG
@@ -439,6 +473,7 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 				if setter, ok := encoder.(interface{ SetFPS(int) }); ok {
 					setter.SetFPS(item.fps)
 				}
+				encode.SetBitrateScale(encoder, writer.BitrateScale())
 				encoded, err := encoder.Encode(width, height, bgra, quality)
 				if err != nil || encoded.Buffering || len(encoded.Bytes) == 0 {
 					continue
@@ -491,6 +526,7 @@ func (s *Server) pumpAudio(writer *packetWriter, done <-chan struct{}) {
 			snap := s.mixer.Snapshot()
 			s.audio.SetMicBoost(snap.MicBoost)
 			s.audio.SetVoiceFX(snap.MicAGC, snap.AutoDuck)
+			s.audio.SetVoiceIsolation(snap.VoiceIsolation)
 			pcm, err := s.audio.ReadPCM(snap.CaptureMic, snap.MicDevice, snap.MicVolume, snap.Master, snap.Muted)
 			if err != nil {
 				pcm = nil
@@ -609,25 +645,27 @@ func (s *Server) writeMixer(writer *packetWriter) {
 	muted := snap.Muted
 	agc := snap.MicAGC
 	duck := snap.AutoDuck
+	iso := snap.VoiceIsolation
 	writer.sendJSON(protocol.Message{
-		Type:         "mixer",
-		Sessions:     sessions,
-		Mics:         mics,
-		Outputs:      outputs,
-		CaptureMic:   snap.CaptureMic,
-		MicVolume:    snap.MicVolume,
-		MicDevice:    snap.MicDevice,
-		MicBoost:     snap.MicBoost,
-		MicAGC:       &agc,
-		AutoDuck:     &duck,
-		DetectedMic:  snap.DetectedMic,
-		OutputDevice: snap.OutputDevice,
-		Master:       &master,
-		Muted:        &muted,
-		DesktopPeak:  snap.DesktopPeak,
-		MicPeak:      snap.MicPeak,
-		MicGainDb:    audio.MicGainDb(snap.MicVolume, snap.MicBoost),
-		Error:        snap.Error,
+		Type:           "mixer",
+		Sessions:       sessions,
+		Mics:           mics,
+		Outputs:        outputs,
+		CaptureMic:     snap.CaptureMic,
+		MicVolume:      snap.MicVolume,
+		MicDevice:      snap.MicDevice,
+		MicBoost:       snap.MicBoost,
+		MicAGC:         &agc,
+		AutoDuck:       &duck,
+		VoiceIsolation: &iso,
+		DetectedMic:    snap.DetectedMic,
+		OutputDevice:   snap.OutputDevice,
+		Master:         &master,
+		Muted:          &muted,
+		DesktopPeak:    snap.DesktopPeak,
+		MicPeak:        snap.MicPeak,
+		MicGainDb:      audio.MicGainDb(snap.MicVolume, snap.MicBoost),
+		Error:          snap.Error,
 	})
 }
 

@@ -18,6 +18,7 @@ export interface StreamerMessage {
   fps?: number;
   bitrate?: number;
   lowData?: boolean;
+  sharpText?: boolean;
   viewOnly?: boolean;
   captureMic?: boolean;
   micDevice?: string;
@@ -25,6 +26,7 @@ export interface StreamerMessage {
   micBoost?: boolean;
   micAgc?: boolean;
   autoDuck?: boolean;
+  voiceIsolation?: boolean;
   detectedMic?: string;
   outputDevice?: string;
   master?: number;

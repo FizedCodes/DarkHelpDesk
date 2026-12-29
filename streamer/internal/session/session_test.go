@@ -29,6 +29,7 @@ func (f failMixerAudio) CloseMic()                   {}
 func (f failMixerAudio) SetApp(int, int, bool) error { return nil }
 func (f failMixerAudio) SetMicBoost(bool)            {}
 func (f failMixerAudio) SetVoiceFX(bool, bool)       {}
+func (f failMixerAudio) SetVoiceIsolation(bool)      {}
 func (f failMixerAudio) Peaks() (int, int)           { return 0, 0 }
 func (f failMixerAudio) DetectedMic() string         { return "" }
 func (f failMixerAudio) ReadPCM(bool, string, int, int, bool) ([]int16, error) {
@@ -237,6 +238,56 @@ func TestClampFPSAndDefaultSessionRate(t *testing.T) {
 	if srv.opt.FPS != 60 {
 		t.Fatalf("session fps=%d want 60", srv.opt.FPS)
 	}
+}
+
+func TestVoiceIsolationToggleDoesNotReopenMic(t *testing.T) {
+	srv, err := New(Options{Listen: "127.0.0.1:0", FPS: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	audio := &micOrderAudio{}
+	srv.audio = audio
+
+	client, server := net.Pipe()
+	defer client.Close()
+	defer server.Close()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		srv.handle(server)
+	}()
+
+	_ = client.SetDeadline(time.Now().Add(3 * time.Second))
+	if err := drainUntil(client, "ready"); err != nil {
+		t.Fatal(err)
+	}
+	on := true
+	if err := protocol.WriteJSON(client, protocol.Message{Type: "mixer-mic", MicDevice: "headset", CaptureMic: true, MicVolume: 80, VoiceIsolation: &on}); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if calls := audio.snapshot(); len(calls) >= 1 && calls[0] == "set" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	off := false
+	if err := protocol.WriteJSON(client, protocol.Message{Type: "mixer-mic", MicDevice: "headset", CaptureMic: true, MicVolume: 80, VoiceIsolation: &off}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(150 * time.Millisecond)
+	calls := audio.snapshot()
+	if len(calls) != 1 || calls[0] != "set" {
+		t.Fatalf("toggling voice isolation must not reopen the mic, calls=%v", calls)
+	}
+	if srv.mixer.Snapshot().VoiceIsolation {
+		t.Fatal("voice isolation should follow the live toggle")
+	}
+	_ = client.Close()
+	_ = server.Close()
+	<-done
 }
 
 func TestDefaultOptionsKeepMicOff(t *testing.T) {

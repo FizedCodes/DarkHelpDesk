@@ -16,72 +16,75 @@ type Mic struct {
 }
 
 type State struct {
-	mu            sync.Mutex
-	Master        int
-	Muted         bool
-	CaptureMic    bool
-	MicVolume     int
-	MicDevice     string
-	MicBoost      bool
-	MicAGC        bool
-	AutoDuck      bool
-	MasterTouched bool
-	DetectedMic   string
-	OutputDevice  string
-	Sessions      []Session
-	Mics          []Mic
-	Outputs       []Mic
-	Error         string
-	DesktopPeak   int
-	MicPeak       int
+	mu             sync.Mutex
+	Master         int
+	Muted          bool
+	CaptureMic     bool
+	MicVolume      int
+	MicDevice      string
+	MicBoost       bool
+	MicAGC         bool
+	AutoDuck       bool
+	VoiceIsolation bool
+	MasterTouched  bool
+	DetectedMic    string
+	OutputDevice   string
+	Sessions       []Session
+	Mics           []Mic
+	Outputs        []Mic
+	Error          string
+	DesktopPeak    int
+	MicPeak        int
 }
 
 // Snapshot is a lock-free copy of mixer state for broadcasts and fingerprints.
 type Snapshot struct {
-	Master        int
-	Muted         bool
-	CaptureMic    bool
-	MicVolume     int
-	MicDevice     string
-	MicBoost      bool
-	MicAGC        bool
-	AutoDuck      bool
-	MasterTouched bool
-	DetectedMic   string
-	OutputDevice  string
-	Sessions      []Session
-	Mics          []Mic
-	Outputs       []Mic
-	Error         string
-	DesktopPeak   int
-	MicPeak       int
+	Master         int
+	Muted          bool
+	CaptureMic     bool
+	MicVolume      int
+	MicDevice      string
+	MicBoost       bool
+	MicAGC         bool
+	AutoDuck       bool
+	VoiceIsolation bool
+	MasterTouched  bool
+	DetectedMic    string
+	OutputDevice   string
+	Sessions       []Session
+	Mics           []Mic
+	Outputs        []Mic
+	Error          string
+	DesktopPeak    int
+	MicPeak        int
 }
 
 func New() *State {
-	return &State{Master: 100, MicVolume: 80, CaptureMic: false, MicAGC: true, AutoDuck: true, MicDevice: "auto", OutputDevice: "auto"}
+	return &State{Master: 100, MicVolume: 80, CaptureMic: false, MicAGC: true, AutoDuck: true, VoiceIsolation: true, MicDevice: "auto", OutputDevice: "auto"}
 }
 
 func (s *State) Snapshot() Snapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return Snapshot{
-		Master:        s.Master,
-		Muted:         s.Muted,
-		CaptureMic:    s.CaptureMic,
-		MicVolume:     s.MicVolume,
-		MicDevice:     s.MicDevice,
-		MicBoost:      s.MicBoost,
-		MicAGC:        s.MicAGC,
-		AutoDuck:      s.AutoDuck,
-		MasterTouched: s.MasterTouched,
-		DetectedMic:   s.DetectedMic,
-		OutputDevice:  s.OutputDevice,
-		Sessions:      append([]Session(nil), s.Sessions...),
-		Mics:          append([]Mic(nil), s.Mics...),
-		Outputs:       append([]Mic(nil), s.Outputs...),
-		Error:         s.Error,
-		DesktopPeak:   s.DesktopPeak,
-		MicPeak:       s.MicPeak,
+		Master:         s.Master,
+		Muted:          s.Muted,
+		CaptureMic:     s.CaptureMic,
+		MicVolume:      s.MicVolume,
+		MicDevice:      s.MicDevice,
+		MicBoost:       s.MicBoost,
+		MicAGC:         s.MicAGC,
+		AutoDuck:       s.AutoDuck,
+		VoiceIsolation: s.VoiceIsolation,
+		MasterTouched:  s.MasterTouched,
+		DetectedMic:    s.DetectedMic,
+		OutputDevice:   s.OutputDevice,
+		Sessions:       append([]Session(nil), s.Sessions...),
+		Mics:           append([]Mic(nil), s.Mics...),
+		Outputs:        append([]Mic(nil), s.Outputs...),
+		Error:          s.Error,
+		DesktopPeak:    s.DesktopPeak,
+		MicPeak:        s.MicPeak,
 	}
 }
 
@@ -112,6 +115,12 @@ func (s *State) SetVoiceFX(agc, duck bool) {
 	defer s.mu.Unlock()
 	s.MicAGC = agc
 	s.AutoDuck = duck
+}
+
+func (s *State) SetVoiceIsolation(enabled bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.VoiceIsolation = enabled
 }
 
 func (s *State) SetMic(enabled bool, volume int, device string) {

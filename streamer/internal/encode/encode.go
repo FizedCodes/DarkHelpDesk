@@ -35,6 +35,14 @@ type fpsSetter interface {
 	SetFPS(int)
 }
 
+type bitrateScaleSetter interface {
+	SetBitrateScale(float64)
+}
+
+type fallbackResetter interface {
+	ResetFallback()
+}
+
 func setEncoderLowData(enc Encoder, lowData bool) {
 	if setter, ok := enc.(lowDataSetter); ok {
 		setter.SetLowData(lowData)
@@ -44,6 +52,18 @@ func setEncoderLowData(enc Encoder, lowData bool) {
 func setEncoderFPS(enc Encoder, fps int) {
 	if setter, ok := enc.(fpsSetter); ok {
 		setter.SetFPS(fps)
+	}
+}
+
+func SetBitrateScale(enc Encoder, scale float64) {
+	if setter, ok := enc.(bitrateScaleSetter); ok {
+		setter.SetBitrateScale(scale)
+	}
+}
+
+func ResetFallback(enc Encoder) {
+	if resetter, ok := enc.(fallbackResetter); ok {
+		resetter.ResetFallback()
 	}
 }
 
@@ -84,6 +104,9 @@ type fallbackEncoder struct {
 	usingJPEG     bool
 	lowData       bool
 	fps           int
+	bitrateScale  float64
+	h264MaxWidth  int
+	scaleBuf      []byte
 }
 
 func (e *fallbackEncoder) SetLowData(lowData bool) {
@@ -103,6 +126,57 @@ func (e *fallbackEncoder) SetFPS(fps int) {
 	setEncoderFPS(e.softwareH264, fps)
 }
 
+func (e *fallbackEncoder) SetBitrateScale(scale float64) {
+	if scale <= 0 {
+		scale = 1
+	}
+	e.mu.Lock()
+	e.bitrateScale = scale
+	e.mu.Unlock()
+	setEncoderBitrateScale(e.hardware, scale)
+	setEncoderBitrateScale(e.softwareH264, scale)
+}
+
+func (e *fallbackEncoder) ResetFallback() {
+	e.mu.Lock()
+	e.usingJPEG = false
+	e.fails = 0
+	e.reason = ""
+	e.h264MaxWidth = 0
+	e.mu.Unlock()
+	if e.hardware != nil {
+		e.hardware.RequestKeyframe()
+	}
+	if e.softwareH264 != nil {
+		e.softwareH264.RequestKeyframe()
+	}
+}
+
+func setEncoderBitrateScale(enc Encoder, scale float64) {
+	if setter, ok := enc.(bitrateScaleSetter); ok {
+		setter.SetBitrateScale(scale)
+	}
+}
+
+func (e *fallbackEncoder) capH264Frame(width, height int, bgra []byte) (int, int, []byte) {
+	maxW := e.h264MaxWidth
+	if maxW <= 0 || width <= maxW || width <= 0 || height <= 0 {
+		return width, height, bgra
+	}
+	dstW := maxW
+	dstH := height * dstW / width
+	dstW &^= 1
+	dstH &^= 1
+	if dstW < 2 {
+		dstW = 2
+	}
+	if dstH < 2 {
+		dstH = 2
+	}
+	e.scaleBuf = ScaleBGRAInto(e.scaleBuf, width, height, dstW, dstH, bgra)
+	return dstW, dstH, e.scaleBuf
+}
+
 func (e *fallbackEncoder) activeH264() Encoder {
 	if e.usingSoftware && e.softwareH264 != nil {
 		return e.softwareH264
@@ -115,48 +189,70 @@ func (e *fallbackEncoder) Encode(width, height int, bgra []byte, quality int) (E
 	defer e.mu.Unlock()
 	encoder := e.activeH264()
 	if encoder != nil && !e.usingJPEG {
-		setEncoderLowData(encoder, e.lowData)
-		if e.fps > 0 {
-			setEncoderFPS(encoder, e.fps)
-		}
-		out, err := encoder.Encode(width, height, bgra, quality)
-		if err == nil && out.Buffering {
-			e.fails = 0
-			return out, nil
-		}
-		if err == errNeedMoreInput {
-			e.fails = 0
-			return Encoded{Codec: "h264", Buffering: true, Width: width, Height: height}, nil
-		}
-		if err == nil && len(out.Bytes) > 0 {
-			e.fails = 0
-			e.reason = ""
-			return out, nil
-		}
-		e.fails++
-		if err != nil {
-			e.reason = err.Error()
-		} else {
-			e.reason = "h264 encoder returned an empty frame"
-		}
-		diag.Errorf("h264 encode failed consecutive=%d: %s", e.fails, e.reason)
-		if !e.usingSoftware && e.softwareH264 != nil && ConsecutiveHardwareFallback(e.fails, hardwareFallbackAfter) {
-			diag.Errorf("encoder=sw-h264 falling back from hardware H.264 to software H.264: %s", e.reason)
-			e.usingSoftware = true
-			e.fails = 0
-			e.softwareH264.RequestKeyframe()
-			setEncoderLowData(e.softwareH264, e.lowData)
-			if e.fps > 0 {
-				setEncoderFPS(e.softwareH264, e.fps)
-			}
-			return e.softwareH264.Encode(width, height, bgra, quality)
-		}
-		if !ConsecutiveJPEGFallback(e.fails, jpegFallbackAfter) {
-			return Encoded{Codec: encoder.Codec(), Buffering: true, Width: width, Height: height}, nil
-		}
-		e.usingJPEG = true
-		diag.Errorf("encoder=jpeg falling back after %d consecutive H.264 failures: %s", e.fails, e.reason)
+		return e.encodeH264Locked(encoder, width, height, bgra, quality, true)
 	}
+	return e.software.Encode(width, height, bgra, quality)
+}
+
+func (e *fallbackEncoder) encodeH264Locked(encoder Encoder, srcW, srcH int, src []byte, quality int, allowStepDown bool) (Encoded, error) {
+	width, height, bgra := e.capH264Frame(srcW, srcH, src)
+	setEncoderLowData(encoder, e.lowData)
+	if e.fps > 0 {
+		setEncoderFPS(encoder, e.fps)
+	}
+	if e.bitrateScale > 0 {
+		setEncoderBitrateScale(encoder, e.bitrateScale)
+	}
+	out, err := encoder.Encode(width, height, bgra, quality)
+	if err == nil && out.Buffering {
+		e.fails = 0
+		return out, nil
+	}
+	if err == errNeedMoreInput {
+		e.fails = 0
+		return Encoded{Codec: "h264", Buffering: true, Width: width, Height: height}, nil
+	}
+	if err == nil && len(out.Bytes) > 0 {
+		e.fails = 0
+		e.reason = ""
+		return out, nil
+	}
+	e.fails++
+	if err != nil {
+		e.reason = err.Error()
+	} else {
+		e.reason = "h264 encoder returned an empty frame"
+	}
+	diag.Errorf("h264 encode failed consecutive=%d: %s", e.fails, e.reason)
+	if allowStepDown && width > 1920 {
+		next := NextH264MaxWidth(width)
+		if next < width {
+			diag.Errorf("h264 step-down width %d -> %d after encode failure: %s", width, next, e.reason)
+			e.h264MaxWidth = next
+			e.fails = 0
+			encoder.RequestKeyframe()
+			return e.encodeH264Locked(encoder, srcW, srcH, src, quality, next > 1920)
+		}
+	}
+	if !e.usingSoftware && e.softwareH264 != nil && ConsecutiveHardwareFallback(e.fails, hardwareFallbackAfter) {
+		diag.Errorf("encoder=sw-h264 falling back from hardware H.264 to software H.264: %s", e.reason)
+		e.usingSoftware = true
+		e.fails = 0
+		e.softwareH264.RequestKeyframe()
+		setEncoderLowData(e.softwareH264, e.lowData)
+		if e.fps > 0 {
+			setEncoderFPS(e.softwareH264, e.fps)
+		}
+		if e.bitrateScale > 0 {
+			setEncoderBitrateScale(e.softwareH264, e.bitrateScale)
+		}
+		return e.encodeH264Locked(e.softwareH264, srcW, srcH, src, quality, true)
+	}
+	if !ConsecutiveJPEGFallback(e.fails, jpegFallbackAfter) {
+		return Encoded{Codec: encoder.Codec(), Buffering: true, Width: width, Height: height}, nil
+	}
+	e.usingJPEG = true
+	diag.Errorf("encoder=jpeg falling back after %d consecutive H.264 failures: %s", e.fails, e.reason)
 	return e.software.Encode(width, height, bgra, quality)
 }
 
@@ -240,6 +336,8 @@ func (jpegEncoder) SetLowData(bool) {}
 
 func (jpegEncoder) SetFPS(int) {}
 
+func (jpegEncoder) SetBitrateScale(float64) {}
+
 func clampQuality(quality int) int {
 	if quality < 30 {
 		return 30
@@ -280,10 +378,15 @@ func ScaleForViewport(width, height int, bgra []byte, monitorID string) (int, in
 
 // ScaleForViewportInto downscales the combined "all monitors" view into dst when needed.
 func ScaleForViewportInto(dst []byte, width, height int, bgra []byte, monitorID string, quality int, lowData bool) (int, int, []byte, []byte) {
+	return ScaleForViewportSharpInto(dst, width, height, bgra, monitorID, quality, lowData, false)
+}
+
+// ScaleForViewportSharpInto applies Sharp Text viewport caps when requested.
+func ScaleForViewportSharpInto(dst []byte, width, height int, bgra []byte, monitorID string, quality int, lowData bool, sharp bool) (int, int, []byte, []byte) {
 	if monitorID != "" && monitorID != "all" {
 		return width, height, bgra, dst
 	}
-	maxW := ViewportMaxWidth(quality, lowData)
+	maxW := ViewportMaxWidthSharp(quality, lowData, sharp)
 	if width <= maxW || width <= 0 || height <= 0 {
 		return width, height, bgra, dst
 	}
@@ -306,13 +409,44 @@ func ScaleForViewportInto(dst []byte, width, height int, bgra []byte, monitorID 
 
 func scaleBGRARows(dst []byte, srcW, srcH, dstW, dstH int, bgra []byte, y0, y1 int) {
 	for y := y0; y < y1; y++ {
-		srcY := y * srcH / dstH
-		srcRow := srcY * srcW * 4
+		srcY0 := y * srcH / dstH
+		srcY1 := (y + 1) * srcH / dstH
+		if srcY1 <= srcY0 {
+			srcY1 = srcY0 + 1
+		}
+		if srcY1 > srcH {
+			srcY1 = srcH
+		}
 		dstRow := y * dstW * 4
 		for x := 0; x < dstW; x++ {
-			si := srcRow + (x*srcW/dstW)*4
+			srcX0 := x * srcW / dstW
+			srcX1 := (x + 1) * srcW / dstW
+			if srcX1 <= srcX0 {
+				srcX1 = srcX0 + 1
+			}
+			if srcX1 > srcW {
+				srcX1 = srcW
+			}
+			var b, g, r, a, n int
+			for sy := srcY0; sy < srcY1; sy++ {
+				row := sy * srcW * 4
+				for sx := srcX0; sx < srcX1; sx++ {
+					si := row + sx*4
+					b += int(bgra[si])
+					g += int(bgra[si+1])
+					r += int(bgra[si+2])
+					a += int(bgra[si+3])
+					n++
+				}
+			}
+			if n < 1 {
+				n = 1
+			}
 			di := dstRow + x*4
-			copy(dst[di:di+4], bgra[si:si+4])
+			dst[di] = byte(b / n)
+			dst[di+1] = byte(g / n)
+			dst[di+2] = byte(r / n)
+			dst[di+3] = byte(a / n)
 		}
 	}
 }
