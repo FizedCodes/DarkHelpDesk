@@ -209,6 +209,9 @@ func DedupSessions(sessions []Session) []Session {
 		}
 		existing.Muted = existing.Muted || session.Muted
 		existing.Output = mergeOutputLabels(existing.Output, session.Output)
+		if existing.Exe == "" && session.Exe != "" {
+			existing.Exe = session.Exe
+		}
 		byKey[key] = existing
 	}
 	out := make([]Session, 0, len(order))

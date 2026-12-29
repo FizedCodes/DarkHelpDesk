@@ -56,7 +56,7 @@ export interface StreamerMessage {
   codec?: string;
   width?: number;
   height?: number;
-  sessions?: Array<{ pid: number; name: string; volume: number; muted: boolean; output?: string; hidePid?: boolean }>;
+  sessions?: Array<{ pid: number; name: string; volume: number; muted: boolean; output?: string; hidePid?: boolean; exe?: string }>;
   mics?: Array<{ id: string; name: string }>;
   outputs?: Array<{ id: string; name: string }>;
   monitors?: Array<{ id: string; name: string; x: number; y: number; width: number; height: number; primary: boolean }>;

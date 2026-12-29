@@ -8,6 +8,7 @@ type Session struct {
 	Volume int
 	Muted  bool
 	Output string
+	Exe    string
 }
 
 type Mic struct {

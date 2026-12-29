@@ -50,7 +50,7 @@ describe("silent one-shot tasks never show a window", () => {
   it("cleanup stops, unregisters and deletes the temp folder", () => {
     for (const [script, dir] of [
       [captureCleanupScript("T"), "C:\\Windows\\Temp\\dt-cap"],
-      [monitorCleanupScript("T"), "C:\\Windows\\Temp\\dt-mon"],
+      [monitorCleanupScript("T"), "C:\\Windows\\Temp\\dt-mon-T"],
     ] as const) {
       expect(script).toContain("Stop-ScheduledTask -TaskName 'T'");
       expect(script).toContain("Unregister-ScheduledTask -TaskName 'T'");

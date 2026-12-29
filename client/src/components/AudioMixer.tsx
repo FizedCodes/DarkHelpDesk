@@ -11,6 +11,7 @@ export interface MixerSession {
   output?: string;
   hidePid?: boolean;
   icon?: string;
+  exe?: string;
 }
 
 export interface MixerMic {

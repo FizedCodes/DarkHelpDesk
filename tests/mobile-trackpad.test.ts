@@ -81,7 +81,8 @@ describe("mobile remote desktop trackpad and viewport zoom math", () => {
     expect(deck).toContain("Magnify");
     expect(deck).toContain("Left Click");
     expect(deck).toContain("Right Click");
-    expect(deck).toContain("Enable Control");
+    expect(deck).not.toContain("Enable Control");
+    expect(deck).not.toContain("mobile-enable-control");
     expect(deck).toContain('autoComplete="off"');
     expect(deck).toContain("spellCheck={false}");
     expect(deck).toContain("focus({ preventScroll: true })");

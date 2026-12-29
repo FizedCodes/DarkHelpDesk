@@ -2,7 +2,9 @@ import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } f
 import { createWheelScaler } from "../../desktopInput";
 import {
   applyTrackpadDelta,
+  clickHoldDelayMs,
   cursorOverlayPoint,
+  fireTrackpadHaptic,
   isForwardedControlKey,
   isTrackpadTap,
   MAGNIFY_DEFAULT_ZOOM,
@@ -38,6 +40,8 @@ export function MobileTrackpadDeck({
   const deckRef = useRef<HTMLDivElement>(null);
   const padRef = useRef<HTMLDivElement>(null);
   const keyboardRef = useRef<HTMLInputElement>(null);
+  const hapticSwitchRef = useRef<HTMLInputElement>(null);
+  const hapticLabelRef = useRef<HTMLLabelElement>(null);
   const cursorDotRef = useRef<HTMLDivElement>(null);
   const cursorRef = useRef({ nx: 0.5, ny: 0.5 });
   const pointersRef = useRef(new Map<number, PointerSample>());
@@ -45,12 +49,16 @@ export function MobileTrackpadDeck({
   const lastMoveSentRef = useRef(0);
   const lastTwoFingerYRef = useRef<number | null>(null);
   const twoFingerRef = useRef(false);
+  const cancelledRef = useRef(false);
   const wheelScalerRef = useRef(createWheelScaler());
   const magnifyRef = useRef(false);
   const zoomRef = useRef(MAGNIFY_DEFAULT_ZOOM);
+  const toastTimerRef = useRef<number | null>(null);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [magnify, setMagnify] = useState(false);
   const [zoom, setZoom] = useState(MAGNIFY_DEFAULT_ZOOM);
+  const [pressed, setPressed] = useState(false);
+  const [clickToast, setClickToast] = useState<string | null>(null);
 
   const webrtcReady = snapshot.engine === "webrtc" && (snapshot.live || snapshot.status === "Live" || snapshot.status === "Stalled");
   const controlEnabled = webrtcReady && !snapshot.viewOnly;
@@ -78,13 +86,35 @@ export function MobileTrackpadDeck({
     actions?.sendRemote({ type: "mouse", x: point.x, y: point.y });
   };
 
+  const haptic = () => {
+    fireTrackpadHaptic({
+      vibrate: typeof navigator !== "undefined" && typeof navigator.vibrate === "function" ? (pattern) => navigator.vibrate(pattern) : undefined,
+      toggleSwitch: () => {
+        hapticLabelRef.current?.click();
+      },
+    });
+  };
+
+  const showToast = (label: string) => {
+    setClickToast(label);
+    if (toastTimerRef.current != null) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setClickToast(null), 700);
+  };
+
   const sendClick = (button: number, count = 1) => {
     if (!controlEnabled) return;
     sendMouse();
-    for (let i = 0; i < count; i += 1) {
+    haptic();
+    showToast(button === 2 ? "Right click" : "Left click");
+    const hold = clickHoldDelayMs();
+    const fire = (index: number) => {
       actions?.sendRemote({ type: "button", button, down: true });
-      actions?.sendRemote({ type: "button", button, down: false });
-    }
+      window.setTimeout(() => {
+        actions?.sendRemote({ type: "button", button, down: false });
+        if (index + 1 < count) window.setTimeout(() => fire(index + 1), hold);
+      }, hold);
+    };
+    fire(0);
   };
 
   const sendKey = (key: string) => {
@@ -156,6 +186,22 @@ export function MobileTrackpadDeck({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, magnify, zoom, snapshot.canvas, snapshot.layout, snapshot.monitor, snapshot.monitors, webrtcReady]);
 
+  useEffect(() => {
+    const clearPressed = () => setPressed(false);
+    window.addEventListener("touchend", clearPressed);
+    window.addEventListener("touchcancel", clearPressed);
+    window.addEventListener("pointerup", clearPressed);
+    window.addEventListener("pointercancel", clearPressed);
+    window.addEventListener("blur", clearPressed);
+    return () => {
+      window.removeEventListener("touchend", clearPressed);
+      window.removeEventListener("touchcancel", clearPressed);
+      window.removeEventListener("pointerup", clearPressed);
+      window.removeEventListener("pointercancel", clearPressed);
+      window.removeEventListener("blur", clearPressed);
+    };
+  }, []);
+
   const moveCursor = (dx: number, dy: number) => {
     const canvas = canvasEl();
     const rect = canvas?.getBoundingClientRect();
@@ -178,6 +224,8 @@ export function MobileTrackpadDeck({
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (!webrtcReady) return;
     event.preventDefault();
+    cancelledRef.current = false;
+    setPressed(true);
     event.currentTarget.setPointerCapture(event.pointerId);
     pointersRef.current.set(event.pointerId, {
       x: event.clientX,
@@ -219,10 +267,18 @@ export function MobileTrackpadDeck({
     moveCursor(dx, dy);
   };
 
-  const onPointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
+  const finishPointer = (event: ReactPointerEvent<HTMLDivElement>, cancelled: boolean) => {
     const current = pointersRef.current.get(event.pointerId);
     pointersRef.current.delete(event.pointerId);
+    setPressed(false);
     if (!current) return;
+    if (cancelled) {
+      cancelledRef.current = true;
+      twoFingerRef.current = false;
+      lastTwoFingerYRef.current = null;
+      refreshOverlay();
+      return;
+    }
     const elapsedMs = Date.now() - current.startedAt;
     const dx = event.clientX - current.startX;
     const dy = event.clientY - current.startY;
@@ -237,7 +293,7 @@ export function MobileTrackpadDeck({
     }
     if (pointersRef.current.size > 0) return;
     twoFingerRef.current = false;
-    if (controlEnabled && tap) {
+    if (controlEnabled && tap && !cancelledRef.current) {
       const now = Date.now();
       if (now - lastTapAtRef.current <= TRACKPAD_DOUBLE_TAP_MS) {
         sendClick(0, 2);
@@ -289,37 +345,37 @@ export function MobileTrackpadDeck({
 
   const controls = (
     <div className={`mobile-rd-controls ${landscape ? "is-landscape" : ""}`}>
-      <button className={`btn ${keyboardOpen ? "btn-accent" : ""}`} onClick={toggleKeyboard}>
-        Keyboard
+      <button className={`btn mobile-rd-icon-btn ${keyboardOpen ? "btn-accent" : ""}`} onClick={toggleKeyboard} aria-label="Keyboard" title="Keyboard">
+        ⌨
       </button>
-      <button className={`btn ${magnify ? "btn-accent" : ""}`} onClick={toggleMagnify}>
-        Magnify
+      <button className={`btn mobile-rd-icon-btn ${magnify ? "btn-accent" : ""}`} onClick={toggleMagnify} aria-label="Magnify" title="Magnify">
+        ⊕
       </button>
       {magnify ? (
         <>
-          <button className="btn" onClick={() => bumpZoom(-1)} aria-label="Zoom out">
+          <button className="btn mobile-rd-icon-btn" onClick={() => bumpZoom(-1)} aria-label="Zoom out">
             −
           </button>
-          <button className="btn" onClick={() => bumpZoom(1)} aria-label="Zoom in">
+          <button className="btn mobile-rd-icon-btn" onClick={() => bumpZoom(1)} aria-label="Zoom in">
             +
           </button>
-          <button className="btn" onClick={resetMagnify}>
-            Reset
+          <button className="btn mobile-rd-icon-btn" onClick={resetMagnify} aria-label="Reset" title="Reset">
+            ↺
           </button>
         </>
       ) : (
         <>
-          <button className="btn" disabled={!controlEnabled} onClick={() => sendClick(0, 1)}>
-            Left Click
+          <button className="btn mobile-rd-icon-btn" disabled={!controlEnabled} onClick={() => sendClick(0, 1)} aria-label="Left Click" title="Left Click">
+            L
           </button>
-          <button className="btn" disabled={!controlEnabled} onClick={() => sendClick(2, 1)}>
-            Right Click
+          <button className="btn mobile-rd-icon-btn" disabled={!controlEnabled} onClick={() => sendClick(2, 1)} aria-label="Right Click" title="Right Click">
+            R
           </button>
         </>
       )}
       {landscape ? (
-        <button className="btn" onClick={onSwapHands}>
-          {handedness === "left" ? "Left hand" : "Right hand"}
+        <button className="btn mobile-rd-icon-btn" onClick={onSwapHands} aria-label={handedness === "left" ? "Left hand" : "Right hand"}>
+          {handedness === "left" ? "LH" : "RH"}
         </button>
       ) : null}
     </div>
@@ -328,26 +384,15 @@ export function MobileTrackpadDeck({
   const pad = (
     <div
       ref={padRef}
-      className={`mobile-trackpad ${webrtcReady ? "" : "is-disabled"}`}
+      className={`mobile-trackpad ${webrtcReady ? "" : "is-disabled"} ${pressed ? "is-pressed" : ""}`}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
-      onPointerUp={onPointerUp}
-      onPointerCancel={onPointerUp}
+      onPointerUp={(event) => finishPointer(event, false)}
+      onPointerCancel={(event) => finishPointer(event, true)}
     >
       <div className="mobile-trackpad-label">Trackpad</div>
       {!webrtcReady ? <div className="mobile-trackpad-hint">Connect WebRTC to use the trackpad.</div> : null}
-      {webrtcReady && snapshot.viewOnly ? (
-        <button
-          className="mobile-enable-control"
-          onPointerDown={(event) => event.stopPropagation()}
-          onClick={(event) => {
-            event.stopPropagation();
-            actions?.setViewOnly(false);
-          }}
-        >
-          Enable Control
-        </button>
-      ) : null}
+      {clickToast ? <div className="mobile-trackpad-toast">{clickToast}</div> : null}
     </div>
   );
 
@@ -386,6 +431,11 @@ export function MobileTrackpadDeck({
         }}
         onBlur={() => setKeyboardOpen(false)}
       />
+
+      <input ref={hapticSwitchRef} id="mobile-haptic-switch" className="mobile-haptic-switch" type="checkbox" {...({ switch: "" } as Record<string, string>)} />
+      <label ref={hapticLabelRef} className="mobile-haptic-switch" htmlFor="mobile-haptic-switch">
+        haptic
+      </label>
 
       <div ref={cursorDotRef} className="mobile-cursor-dot" style={{ display: "none" }} />
     </div>

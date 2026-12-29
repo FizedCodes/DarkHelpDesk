@@ -130,7 +130,8 @@ describe("viewer and audio polish", () => {
     expect(page).toContain("Fit to width");
     expect(page).toContain("desktop-stage-fit-window");
     expect(page).toContain("desktop-stage-fit-width");
-    expect(css).toContain("min-height: calc(100vh - 1.25rem)");
+    expect(css).toContain(".desktop-stage-fit-window");
+    expect(css).toContain(".desktop-stage-fit-width");
     expect(css).toContain(".desktop-page-scroll");
     expect(page).toContain("Fullscreen");
     expect(page).toContain("Pop out");

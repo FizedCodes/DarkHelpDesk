@@ -142,7 +142,7 @@ func (s *Server) handle(conn net.Conn) {
 	kind, payload, err := protocol.ReadPacket(conn)
 	_ = conn.SetReadDeadline(time.Time{})
 	if err == nil && kind == protocol.TypeJSON {
-		if msg, decErr := protocol.DecodeJSON(payload); decErr == nil && (msg.Type == "control" || msg.Type == "stats" || msg.Type == "processes") {
+		if msg, decErr := protocol.DecodeJSON(payload); decErr == nil && isControlHello(msg.Type) {
 			s.handleControlConn(conn, msg)
 			s.mu.Lock()
 			idle := s.active == nil
@@ -154,6 +154,10 @@ func (s *Server) handle(conn net.Conn) {
 		}
 	}
 	s.handleViewer(conn, kind, payload, err == nil)
+}
+
+func isControlHello(kind string) bool {
+	return kind == "control" || kind == "stats" || kind == "processes"
 }
 
 func (s *Server) handleControlConn(conn net.Conn, first protocol.Message) {
@@ -1001,7 +1005,7 @@ func (s *Server) writeMixer(writer *packetWriter) {
 	snap := s.mixer.Snapshot()
 	sessions := make([]protocol.AudioSession, 0, len(snap.Sessions))
 	for _, item := range snap.Sessions {
-		sessions = append(sessions, protocol.AudioSession{PID: item.PID, Name: item.Name, Volume: item.Volume, Muted: item.Muted, Output: item.Output, HidePID: mixer.IsSyntheticPID(item.PID)})
+		sessions = append(sessions, protocol.AudioSession{PID: item.PID, Name: item.Name, Volume: item.Volume, Muted: item.Muted, Output: item.Output, HidePID: mixer.IsSyntheticPID(item.PID), Exe: item.Exe})
 	}
 	mics := make([]protocol.MicDevice, 0, len(snap.Mics))
 	for _, item := range snap.Mics {

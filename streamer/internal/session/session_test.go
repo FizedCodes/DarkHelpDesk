@@ -365,6 +365,61 @@ func TestMixerSwitchFailureIsNonFatal(t *testing.T) {
 	<-done
 }
 
+func TestControlHelloDoesNotReplaceViewer(t *testing.T) {
+	srv, err := New(Options{Listen: "127.0.0.1:0", FPS: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	viewerClient, viewerServer := net.Pipe()
+	defer viewerClient.Close()
+	viewerDone := make(chan struct{})
+	go func() {
+		defer close(viewerDone)
+		srv.handle(viewerServer)
+	}()
+	_ = viewerClient.SetDeadline(time.Now().Add(3 * time.Second))
+	if err := drainUntil(viewerClient, "ready"); err != nil {
+		t.Fatal(err)
+	}
+
+	controlClient, controlServer := net.Pipe()
+	defer controlClient.Close()
+	controlDone := make(chan struct{})
+	go func() {
+		defer close(controlDone)
+		srv.handle(controlServer)
+	}()
+	if err := protocol.WriteJSON(controlClient, protocol.Message{Type: "control"}); err != nil {
+		t.Fatal(err)
+	}
+	_ = controlClient.SetDeadline(time.Now().Add(3 * time.Second))
+	msg, err := readUntilType(controlClient, "control")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msg.Type != "control" {
+		t.Fatalf("control reply type=%q", msg.Type)
+	}
+
+	_ = viewerClient.SetDeadline(time.Now().Add(400 * time.Millisecond))
+	kind, payload, readErr := protocol.ReadPacket(viewerClient)
+	if readErr == nil && kind == protocol.TypeJSON {
+		got, decErr := protocol.DecodeJSON(payload)
+		if decErr == nil && got.Type == "replaced" {
+			t.Fatal("control hello must not replace the live viewer")
+		}
+	}
+
+	_ = controlClient.Close()
+	_ = controlServer.Close()
+	_ = viewerClient.Close()
+	_ = viewerServer.Close()
+	<-controlDone
+	<-viewerDone
+}
+
 func drainUntil(conn net.Conn, want string) error {
 	_, err := readUntilType(conn, want)
 	return err

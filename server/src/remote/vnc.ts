@@ -7,11 +7,14 @@ import type { FriendHost } from "../types.js";
 import { execCommand, isTransientSshError, powershellCommand, powershellWatchdogMs, SshGateway } from "../ssh/client.js";
 import {
   interactiveMonitorScript,
+  isVirtualSession0Monitor,
   MONITOR_QUERY_SCRIPT,
   monitorCleanupScript,
+  monitorWorkDir,
   parseMonitorBounds,
   type MonitorBounds,
 } from "./monitors.js";
+import { createHostPromiseGate } from "./hostGate.js";
 import { withSftp, sftpWriteFile } from "./sftp.js";
 import { encodeUltraVncIniPassword, encodeVncPassword, randomVncPassword } from "./vnc-password.js";
 
@@ -108,19 +111,21 @@ Get-ScheduledTask -TaskName 'DarkHelpDesk-Mon-*' -ErrorAction SilentlyContinue |
 `.trim();
 }
 
-export async function queryRemoteMonitors(
+const monitorQueryGate = createHostPromiseGate<MonitorBounds[]>();
+
+async function queryRemoteMonitorsOnce(
   conn: Client,
   retry?: { host: FriendHost; ssh: SshGateway },
 ): Promise<MonitorBounds[]> {
   const taskName = `DarkHelpDesk-Mon-${crypto.randomUUID().slice(0, 8)}`;
-  const cleanup = powershellCommand(`${monitorCleanupScript(taskName)}\n${monitorOrphanSweepScript()}`);
-  await execCommand(conn, powershellCommand(monitorOrphanSweepScript()), { timeoutMs: MONITOR_TIMEOUT_MS }).catch(() => undefined);
+  const workDir = monitorWorkDir(taskName);
+  const cleanup = powershellCommand(monitorCleanupScript(taskName, workDir));
   let cleaned = false;
   try {
-    const interactive = await execCommand(conn, powershellCommand(interactiveMonitorScript(taskName)), { timeoutMs: MONITOR_TIMEOUT_MS });
+    const interactive = await execCommand(conn, powershellCommand(interactiveMonitorScript(taskName, workDir)), { timeoutMs: MONITOR_TIMEOUT_MS });
     if (!interactive.code) {
       const parsed = parseMonitorBounds(interactive.stdout);
-      if (parsed.length > 0) return parsed;
+      if (parsed.length > 0 && !isVirtualSession0Monitor(parsed)) return parsed;
     }
   } catch {
     // Fall back to the SSH session query.
@@ -138,7 +143,18 @@ export async function queryRemoteMonitors(
     }
   }
   const fallback = await execCommand(conn, powershellCommand(MONITOR_QUERY_SCRIPT), { timeoutMs: MONITOR_TIMEOUT_MS });
-  return parseMonitorBounds(fallback.stdout);
+  const parsed = parseMonitorBounds(fallback.stdout);
+  if (isVirtualSession0Monitor(parsed)) return [];
+  return parsed;
+}
+
+export async function queryRemoteMonitors(
+  conn: Client,
+  retry?: { host: FriendHost; ssh: SshGateway },
+): Promise<MonitorBounds[]> {
+  const hostId = retry?.host.id;
+  if (!hostId) return queryRemoteMonitorsOnce(conn, retry);
+  return monitorQueryGate.run(hostId, () => queryRemoteMonitorsOnce(conn, retry));
 }
 
 export type VncStageReporter = (

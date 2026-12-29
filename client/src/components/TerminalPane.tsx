@@ -2,6 +2,13 @@ import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
+import {
+  consumeConsoleDrag,
+  createConsoleScrollState,
+  noteConsoleDragSample,
+  shouldSuppressConsoleClick,
+  stepConsoleMomentum,
+} from "../consoleScroll";
 import type { FriendHost, JobRecord } from "../types";
 import { CONSOLE_STAGES, StageLoader } from "./StageLoader";
 import { useSilent } from "./SilentContext";
@@ -14,6 +21,12 @@ const SNIPPETS = [
 ];
 
 const RUN_ACCEPT = ".bat,.cmd,.ps1,.py,.exe,.msi";
+
+function mountVisible(mount: HTMLElement | null): boolean {
+  if (!mount) return false;
+  if (mount.offsetParent === null && mount.getClientRects().length === 0) return false;
+  return mount.clientWidth > 8 && mount.clientHeight > 8;
+}
 
 export function TerminalPane({
   host,
@@ -32,6 +45,9 @@ export function TerminalPane({
   const fitRef = useRef<FitAddon | null>(null);
   const socketRef = useRef<WebSocket | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const scrollStateRef = useRef(createConsoleScrollState());
+  const momentumRef = useRef<number | null>(null);
+  const suppressClickRef = useRef(false);
   const [status, setStatus] = useState("Disconnected");
   const [routeLabel, setRouteLabel] = useState<string | null>(host.status?.activeRouteLabel ?? null);
   const [mirror, setMirror] = useState(false);
@@ -44,6 +60,7 @@ export function TerminalPane({
   const [runSilentOverride, setRunSilentOverride] = useState<boolean | null>(null);
   const [runBusy, setRunBusy] = useState(false);
   const [runStatus, setRunStatus] = useState<string | null>(null);
+  const [showJumpBottom, setShowJumpBottom] = useState(false);
 
   useEffect(() => {
     if (runThisNonce > 0) setRunOpen(true);
@@ -57,6 +74,17 @@ export function TerminalPane({
     setProgress(null);
     setStatus("Disconnected");
     setRouteLabel(null);
+  };
+
+  const fitTerminal = () => {
+    const mount = mountRef.current;
+    const term = termRef.current;
+    const fit = fitRef.current;
+    if (!mount || !term || !fit || !mountVisible(mount)) return;
+    fit.fit();
+    if (socketRef.current?.readyState === WebSocket.OPEN) {
+      socketRef.current.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
+    }
   };
 
   const connect = () => {
@@ -74,8 +102,7 @@ export function TerminalPane({
     socket.onopen = () => {
       if (socketRef.current !== socket) return;
       setConnected(true);
-      fitRef.current?.fit();
-      socket.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
+      fitTerminal();
     };
     socket.onmessage = (event) => {
       if (socketRef.current !== socket) return;
@@ -118,30 +145,103 @@ export function TerminalPane({
       convertEol: true,
       cursorBlink: true,
       fontFamily: 'Consolas, "Cascadia Mono", monospace',
-      fontSize: window.innerWidth < 768 ? 11 : 13,
+      fontSize: window.innerWidth < 420 ? 10 : window.innerWidth < 768 ? 11 : 13,
       theme: { background: "#090b0f", foreground: "#d5deea" },
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(mount);
-    fit.fit();
     termRef.current = term;
     fitRef.current = fit;
+    fitTerminal();
     term.onData((data) => {
       if (socketRef.current?.readyState === WebSocket.OPEN) {
         socketRef.current.send(JSON.stringify({ type: "data", data }));
       }
     });
+    term.onScroll(() => {
+      const buffer = term.buffer.active;
+      setShowJumpBottom(buffer.viewportY < buffer.baseY);
+    });
     const observer = new ResizeObserver(() => {
-      fit.fit();
-      if (socketRef.current?.readyState === WebSocket.OPEN) {
-        socketRef.current.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
-      }
+      fitTerminal();
     });
     observer.observe(mount);
+    const onViewport = () => fitTerminal();
+    window.visualViewport?.addEventListener("resize", onViewport);
+    window.visualViewport?.addEventListener("scroll", onViewport);
+    window.addEventListener("orientationchange", onViewport);
+    window.addEventListener("resize", onViewport);
+
+    const stopMomentum = () => {
+      if (momentumRef.current != null) {
+        window.cancelAnimationFrame(momentumRef.current);
+        momentumRef.current = null;
+      }
+    };
+    const runMomentum = (lastAt: number) => {
+      const state = scrollStateRef.current;
+      const now = performance.now();
+      const lines = stepConsoleMomentum(state, Math.max(1, now - lastAt));
+      if (lines !== 0) term.scrollLines(-lines);
+      if (state.velocity !== 0) {
+        momentumRef.current = window.requestAnimationFrame(() => runMomentum(now));
+      } else {
+        momentumRef.current = null;
+      }
+    };
+
+    const onTouchStart = (event: TouchEvent) => {
+      if (event.touches.length !== 1) return;
+      stopMomentum();
+      const touch = event.touches[0]!;
+      scrollStateRef.current = createConsoleScrollState();
+      noteConsoleDragSample(scrollStateRef.current, touch.clientY, performance.now());
+      suppressClickRef.current = false;
+    };
+    const onTouchMove = (event: TouchEvent) => {
+      if (event.touches.length !== 1) return;
+      const touch = event.touches[0]!;
+      const state = scrollStateRef.current;
+      const dy = touch.clientY - state.lastY;
+      if (Math.abs(dy) < 1 && !state.dragged) return;
+      event.preventDefault();
+      const lines = consumeConsoleDrag(state, dy);
+      noteConsoleDragSample(state, touch.clientY, performance.now());
+      if (lines !== 0) term.scrollLines(-lines);
+    };
+    const onTouchEnd = () => {
+      const state = scrollStateRef.current;
+      suppressClickRef.current = shouldSuppressConsoleClick(state);
+      if (state.dragged && Math.abs(state.velocity) > 0.05) {
+        momentumRef.current = window.requestAnimationFrame(() => runMomentum(performance.now()));
+      }
+    };
+    const onClickCapture = (event: MouseEvent) => {
+      if (!suppressClickRef.current) return;
+      event.preventDefault();
+      event.stopPropagation();
+      suppressClickRef.current = false;
+    };
+    mount.addEventListener("touchstart", onTouchStart, { passive: true });
+    mount.addEventListener("touchmove", onTouchMove, { passive: false });
+    mount.addEventListener("touchend", onTouchEnd);
+    mount.addEventListener("touchcancel", onTouchEnd);
+    mount.addEventListener("click", onClickCapture, true);
+
     connect();
     return () => {
       observer.disconnect();
+      window.visualViewport?.removeEventListener("resize", onViewport);
+      window.visualViewport?.removeEventListener("scroll", onViewport);
+      window.removeEventListener("orientationchange", onViewport);
+      window.removeEventListener("resize", onViewport);
+      mount.removeEventListener("touchstart", onTouchStart);
+      mount.removeEventListener("touchmove", onTouchMove);
+      mount.removeEventListener("touchend", onTouchEnd);
+      mount.removeEventListener("touchcancel", onTouchEnd);
+      mount.removeEventListener("click", onClickCapture, true);
+      stopMomentum();
       disconnect();
       term.dispose();
     };
@@ -150,8 +250,8 @@ export function TerminalPane({
   }, [host.id]);
 
   return (
-    <div className={`flex flex-col ${fill ? "h-full min-h-0 gap-2" : "h-[calc(100vh-8rem)] gap-3"}`}>
-      <div className="flex flex-wrap items-center gap-2">
+    <div className={`terminal-pane flex flex-col ${fill ? "h-full min-h-0 gap-2" : "h-[calc(100vh-8rem)] gap-3"}`}>
+      <div className="terminal-toolbar flex flex-wrap items-center gap-2">
         <div className="text-sm text-[var(--muted)]">{status}</div>
         {routeLabel ? <span className="badge">via {routeLabel}</span> : null}
         <button className="btn" onClick={connect}>
@@ -297,7 +397,21 @@ export function TerminalPane({
           </button>
         ))}
       </div>
-      <div ref={mountRef} className={`panel min-h-0 flex-1 overflow-hidden ${fill ? "min-h-[8rem]" : ""}`} />
+      <div className="terminal-mount-wrap relative min-h-0 flex-1">
+        <div ref={mountRef} className={`panel terminal-mount h-full min-h-0 overflow-hidden ${fill ? "min-h-[8rem]" : ""}`} />
+        {showJumpBottom ? (
+          <button
+            type="button"
+            className="terminal-jump-bottom btn text-xs"
+            onClick={() => {
+              termRef.current?.scrollToBottom();
+              setShowJumpBottom(false);
+            }}
+          >
+            Jump to bottom
+          </button>
+        ) : null}
+      </div>
     </div>
   );
 }

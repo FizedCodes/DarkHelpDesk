@@ -64,10 +64,35 @@ export function normalizeIsolationMode(mode: unknown): IsolationMode {
   return mode === "standard" ? "standard" : "strong";
 }
 
-export function mixerPrefsFromState(state: MixerState): MixerPrefs {
-  const sessions: Record<string, MixerSessionPref> = {};
+export function sessionPrefKey(session: { exe?: string; name?: string; pid?: number }): string {
+  const exe = session.exe?.trim();
+  if (exe) {
+    const base = exe.replace(/\\/g, "/").split("/").filter(Boolean).at(-1) ?? exe;
+    return base.toLowerCase();
+  }
+  const name = session.name?.trim();
+  if (name) return name.toLowerCase();
+  return String(session.pid ?? "");
+}
+
+export function savedSessionPref(
+  session: { exe?: string; name?: string; pid?: number },
+  prefs?: Partial<MixerPrefs> | null,
+): MixerSessionPref | undefined {
+  if (!prefs?.sessions) return undefined;
+  const key = sessionPrefKey(session);
+  return (
+    prefs.sessions[key] ??
+    (session.exe ? prefs.sessions[session.exe] : undefined) ??
+    (session.name ? prefs.sessions[session.name] : undefined) ??
+    (session.pid != null ? prefs.sessions[String(session.pid)] : undefined)
+  );
+}
+
+export function mixerPrefsFromState(state: MixerState, previous?: Partial<MixerPrefs> | null): MixerPrefs {
+  const sessions: Record<string, MixerSessionPref> = { ...(previous?.sessions ?? {}) };
   for (const session of state.sessions) {
-    sessions[session.name || String(session.pid)] = { volume: session.volume, muted: session.muted };
+    sessions[sessionPrefKey(session)] = { volume: session.volume, muted: session.muted };
   }
   return {
     master: clampMaster(state.master),
@@ -90,7 +115,7 @@ export function applyMixerPrefs(base: MixerState, prefs?: Partial<MixerPrefs> | 
     return { ...base, master: base.masterTouched ? base.master : DEFAULT_DESKTOP_VOLUME };
   }
   const sessions = base.sessions.map((session) => {
-    const saved = prefs.sessions?.[session.name] ?? prefs.sessions?.[String(session.pid)];
+    const saved = savedSessionPref(session, prefs);
     return saved ? { ...session, volume: saved.volume, muted: saved.muted } : session;
   });
   return {
@@ -114,9 +139,39 @@ export function applyMixerPrefs(base: MixerState, prefs?: Partial<MixerPrefs> | 
 export function applySavedSessions(sessions: MixerSession[], prefs?: Partial<MixerPrefs> | null): MixerSession[] {
   if (!prefs?.sessions) return sessions;
   return sessions.map((session) => {
-    const saved = prefs.sessions?.[session.name] ?? prefs.sessions?.[String(session.pid)];
+    const saved = savedSessionPref(session, prefs);
     return saved ? { ...session, volume: saved.volume, muted: saved.muted } : session;
   });
+}
+
+export function savedSessionRestoreMessages(
+  live: MixerSession[],
+  prefs?: Partial<MixerPrefs> | null,
+): Array<{ type: "mixer-app"; pid: number; volume: number; muted: boolean }> {
+  const messages: Array<{ type: "mixer-app"; pid: number; volume: number; muted: boolean }> = [];
+  for (const session of live) {
+    const saved = savedSessionPref(session, prefs);
+    if (!saved) continue;
+    if (saved.volume === session.volume && saved.muted === session.muted) continue;
+    messages.push({ type: "mixer-app", pid: session.pid, volume: saved.volume, muted: saved.muted });
+  }
+  return messages;
+}
+
+export const VIEWER_PREFS_WAIT_MS = 1200;
+
+export async function waitForViewerPrefs<T>(load: Promise<T>, timeoutMs = VIEWER_PREFS_WAIT_MS): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      load,
+      new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 export function readLocalViewerPrefs(

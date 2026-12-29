@@ -4,6 +4,7 @@ export const TRACKPAD_TAP_MAX_PX = 10;
 export const TRACKPAD_TAP_MAX_MS = 280;
 export const TRACKPAD_DOUBLE_TAP_MS = 320;
 export const TRACKPAD_MOVE_SEND_MS = 16;
+export const TRACKPAD_CLICK_HOLD_MS = 60;
 export const MAGNIFY_STEPS = [1.5, 2, 3] as const;
 export const MAGNIFY_DEFAULT_ZOOM = 2;
 export const MAGNIFY_MIN_ZOOM = 1.5;
@@ -177,4 +178,24 @@ export function typedCharactersFromInput(previous: string, next: string): string
 
 export function isForwardedControlKey(key: string): boolean {
   return key === "Backspace" || key === "Enter" || key === "Tab" || key === "Escape";
+}
+
+export function clickHoldDelayMs(holdMs = TRACKPAD_CLICK_HOLD_MS): number {
+  return Math.max(0, holdMs);
+}
+
+export function fireTrackpadHaptic(options: {
+  vibrate?: (pattern: number) => boolean;
+  toggleSwitch?: () => void;
+} = {}): void {
+  try {
+    options.vibrate?.(10);
+  } catch {
+    // Vibration is optional.
+  }
+  try {
+    options.toggleSwitch?.();
+  } catch {
+    // iOS switch haptic is optional.
+  }
 }

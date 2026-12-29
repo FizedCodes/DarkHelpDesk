@@ -9,6 +9,7 @@ import { queryRemoteMonitors } from "./vnc.js";
 import { withSftp, sftpWriteFile } from "./sftp.js";
 import { encodeJson, PacketReader, PacketType, WEBRTC_PORT, type StreamerMessage } from "./webrtc-protocol.js";
 import type { MonitorBounds } from "./monitors.js";
+import { createHostPromiseGate } from "./hostGate.js";
 
 const REMOTE_DIR_NAME = "DarkHelpDesk-WebRTC";
 const REMOTE_DIR_PS = `(Join-Path ([IO.Path]::GetTempPath()) '${REMOTE_DIR_NAME}')`;
@@ -73,6 +74,7 @@ export class WebrtcSessionManager {
   private readonly attachTimeoutMs: number;
   private readonly idleTimeoutMs: number;
   private readonly recoveries = new Map<string, Promise<WebrtcSession | undefined>>();
+  private readonly starts = createHostPromiseGate<WebrtcSession>();
   private readonly watchers = new Map<string, { conn: Client; onClose: () => void; onError: (err: Error) => void }>();
 
   constructor(
@@ -133,6 +135,15 @@ export class WebrtcSessionManager {
       onStage?.("viewer", { label: "Reusing the live WebRTC session" });
       return existing;
     }
+    return this.starts.run(host.id, () => this.startOnce(host, tools.binary!, onStage, lowData));
+  }
+
+  private async startOnce(host: FriendHost, binary: string, onStage?: WebrtcStageReporter, lowData = false): Promise<WebrtcSession> {
+    const existing = [...this.sessions.values()].find((session) => session.hostId === host.id);
+    if (existing) {
+      onStage?.("viewer", { label: "Reusing the live WebRTC session" });
+      return existing;
+    }
     onStage?.("connect");
     let lastError: unknown;
     for (let attempt = 1; attempt <= 2; attempt += 1) {
@@ -146,12 +157,12 @@ export class WebrtcSessionManager {
           timeoutMs: SETUP_TIMEOUT_MS,
         });
         onStage?.("upload");
-        const cached = await remoteCacheMatches(resolved.conn, tools.binary);
+        const cached = await remoteCacheMatches(resolved.conn, binary);
         if (cached) {
           onStage?.("upload", { label: "Using cached WebRTC streamer" });
         } else {
           await execCommand(resolved.conn, powershellCommand(webrtcUnlockBinaryScript()), { timeoutMs: SETUP_TIMEOUT_MS });
-          const data = await fs.readFile(tools.binary);
+          const data = await fs.readFile(binary);
           await withSftp(resolved.conn, (sftp) => sftpWriteFile(sftp, `${remoteDir}\\dhd-webrtc.exe`, data));
         }
         onStage?.("service");
@@ -342,7 +353,7 @@ export async function queryStreamerMonitors(conn: Client, timeoutMs = 4000): Pro
           for (const packet of reader.push(chunk)) {
             if (packet.kind !== PacketType.json) continue;
             const msg = JSON.parse(packet.payload.toString("utf8")) as StreamerMessage;
-            if (msg.type === "ready" && Array.isArray(msg.monitors) && msg.monitors.length > 0) {
+            if ((msg.type === "ready" || msg.type === "control") && Array.isArray(msg.monitors) && msg.monitors.length > 0) {
               cleanup();
               resolve(
                 msg.monitors.map((item, index) => ({
@@ -366,6 +377,7 @@ export async function queryStreamerMonitors(conn: Client, timeoutMs = 4000): Pro
       stream.on("data", onData);
       stream.on("error", onError);
       stream.on("close", onClose);
+      stream.write(encodeJson({ type: "control" }));
     });
   } finally {
     stream.close();

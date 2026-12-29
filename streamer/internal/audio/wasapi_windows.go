@@ -640,7 +640,7 @@ func (c *wasapiCapturer) sessionsOn(deviceID, outputName string) ([]mixer.Sessio
 		}
 		sessionPID := mixer.SessionPID(int(pid), name)
 		if !mixer.HiddenMixerProcess(int(pid), image, selfPID, systemSounds) && sessionPID != 0 {
-			out = append(out, mixer.Session{PID: sessionPID, Name: name, Volume: volume, Muted: muted, Output: outputName})
+			out = append(out, mixer.Session{PID: sessionPID, Name: name, Volume: volume, Muted: muted, Output: outputName, Exe: image})
 		}
 		ctl2.Release()
 		ctl.Release()

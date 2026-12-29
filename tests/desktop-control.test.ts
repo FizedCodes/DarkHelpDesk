@@ -96,7 +96,7 @@ describe("WebRTC control coordinates and live view-only", () => {
     expect(session).toContain('type: "wheel"');
     expect(session).toContain("contextmenu");
     expect(session).toContain("keydown");
-    expect(page).toContain("webrtcRef.current?.setViewOnly(viewOnly)");
+    expect(page).toContain("webrtcRef.current?.setViewOnly(gated)");
     expect(page).toContain("data-monitor-id={monitor.id}");
     expect(page).toContain("stage: stageRef.current");
   });

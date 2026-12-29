@@ -219,6 +219,11 @@ export function registerRemoteRoutes(app: Express, ctx: AppContext, remote: Remo
   app.get("/api/hosts/:id/vnc/monitors", async (req, res, next) => {
     try {
       const host = await requireHost(ctx, String(req.params.id));
+      const live = remote.webrtc.sessionForHost(host.id);
+      if (live?.monitors?.length) {
+        res.json({ monitors: live.monitors, source: "streamer" });
+        return;
+      }
       const monitors = await ctx.ssh.withSsh(host, (conn) => queryRemoteMonitors(conn, { host, ssh: ctx.ssh }), { priority: true });
       res.json({ monitors });
     } catch (err) {

@@ -35,8 +35,12 @@ import {
   loadViewerPrefs,
   mixerPrefsFromState,
   saveViewerPrefs,
+  savedSessionRestoreMessages,
+  waitForViewerPrefs,
   type FitMode,
 } from "../viewerPrefs";
+import { combinedMonitorAspect, resolveSelectedMonitor, shouldAcceptMonitorList } from "../desktopMonitors";
+import { isDesktopViewerRoute, sessionViewOnly, shouldEnterMiniPlayer } from "../desktopViewOnly";
 
 interface MonitorBounds {
   id: string;
@@ -91,7 +95,7 @@ export function DesktopPage({
   const location = useLocation();
   const desktopSession = useDesktopSession();
   const theaterMode = desktopSession.theaterMode;
-  const onDesktopRoute = popout || location.pathname === "/desktop";
+  const onDesktopRoute = isDesktopViewerRoute({ popout, mobile, pathname: location.pathname });
   const screenRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -139,7 +143,13 @@ export function DesktopPage({
   const splitHoldTimer = useRef<number | null>(null);
   const splitBoxRef = useRef<HTMLDivElement>(null);
   const prefsReadyRef = useRef(false);
+  const prefsLoadRef = useRef<Promise<void> | null>(null);
   const savedMixerPrefsRef = useRef<ReturnType<typeof mixerPrefsFromState> | null>(null);
+  const restoredAppKeysRef = useRef(new Set<string>());
+  const connectingLockRef = useRef(false);
+  const detectingLockRef = useRef(false);
+  const monitorsRef = useRef<MonitorBounds[]>([]);
+  const savedViewOnlyRef = useRef(true);
   const [clipboard, setClipboard] = useState("");
   const [connecting, setConnecting] = useState(false);
   const [progress, setProgress] = useState<VncProgress | null>(null);
@@ -175,6 +185,7 @@ export function DesktopPage({
   monitorRef.current = monitor;
   mixerRef.current = mixer;
   sessionIdRef.current = sessionId;
+  monitorsRef.current = monitors;
 
   useEffect(() => {
     void api<ToolsStatus>("/api/vnc/tools").then(setTools);
@@ -234,18 +245,29 @@ export function DesktopPage({
     webrtcRef.current?.send({ type: "keyframe" });
   }, [monitor, quality, fps, relayEnabled]);
 
+  const applyMonitorList = (next: MonitorBounds[], options: { live?: boolean; fromStreamer?: boolean } = {}) => {
+    const sorted = sortMonitorsByPhysical(next);
+    if (!shouldAcceptMonitorList(monitorsRef.current, sorted, options)) return;
+    monitorsRef.current = sorted;
+    setMonitors(sorted);
+    setMonitor((prev) => resolveSelectedMonitor(prev, sorted));
+  };
+
   const detectMonitors = async () => {
     if (!selected) return;
     if (!canRefreshDisplays({ online: Boolean(selected.status?.online), live: liveRef.current || status === "Live", connecting })) return;
+    if (detectingLockRef.current) return;
+    detectingLockRef.current = true;
     const epoch = hostEpochRef.current;
     setDetecting(true);
     try {
-      const data = await api<{ monitors: MonitorBounds[] }>(`/api/hosts/${selected.id}/vnc/monitors`);
+      const data = await api<{ monitors: MonitorBounds[]; source?: string }>(`/api/hosts/${selected.id}/vnc/monitors`);
       if (hostEpochRef.current !== epoch) return;
-      if (data.monitors.length > 0) setMonitors(sortMonitorsByPhysical(data.monitors));
+      applyMonitorList(data.monitors, { live: liveRef.current, fromStreamer: data.source === "streamer" });
     } catch {
       // Keep the last known layout if the lightweight query fails.
     } finally {
+      detectingLockRef.current = false;
       if (hostEpochRef.current === epoch) setDetecting(false);
     }
   };
@@ -266,6 +288,7 @@ export function DesktopPage({
     liveRef.current = false;
     setSessionId(null);
     setConnecting(false);
+    connectingLockRef.current = false;
     setTransport(null);
     setHasFrame(false);
     setStatus("Idle");
@@ -276,7 +299,12 @@ export function DesktopPage({
     setSplitRatio(SPLIT_DEFAULT);
     setFitMode("window");
     prefsReadyRef.current = false;
+    prefsLoadRef.current = null;
     savedMixerPrefsRef.current = null;
+    restoredAppKeysRef.current = new Set();
+    connectingLockRef.current = false;
+    detectingLockRef.current = false;
+    monitorsRef.current = [];
     setDevice(null);
     setStreamerLocked(null);
     setCaptureWarning(null);
@@ -307,16 +335,38 @@ export function DesktopPage({
     const hostId = selected?.id;
     if (!hostId) return;
     let cancelled = false;
-    void loadViewerPrefs(hostId).then((prefs) => {
+    const load = loadViewerPrefs(hostId).then((prefs) => {
       if (cancelled || hostIdRef.current !== hostId) return;
       if (prefs.mixer) {
         savedMixerPrefsRef.current = { ...mixerPrefsFromState(DEFAULT_MIXER), ...prefs.mixer, sessions: prefs.mixer.sessions ?? {} };
         setMixer((prev) => applyMixerPrefs(prev, prefs.mixer));
+        const live = webrtcRef.current;
+        if (live) {
+          const restored = applyMixerPrefs(mixerRef.current, prefs.mixer);
+          live.send({ type: "mixer-master", master: restored.master, muted: restored.muted });
+          live.send({
+            type: "mixer-mic",
+            captureMic: restored.captureMic,
+            micVolume: restored.micVolume,
+            micDevice: restored.micDevice,
+            micBoost: restored.micBoost,
+            micAgc: restored.micAgc,
+            autoDuck: restored.autoDuck,
+            voiceIsolation: restored.voiceIsolation,
+            voiceIsolationMode: restored.voiceIsolationMode,
+          });
+          live.send({ type: "mixer-output", outputDevice: restored.outputDevice });
+          live.setMaster(restored.master, restored.muted);
+          for (const message of savedSessionRestoreMessages(mixerRef.current.sessions, savedMixerPrefsRef.current)) {
+            live.send(message);
+          }
+        }
       }
       if (typeof prefs.splitRatio === "number") setSplitRatio(clampSplitRatio(prefs.splitRatio));
       if (prefs.fitMode === "width" || prefs.fitMode === "window") setFitMode(prefs.fitMode);
       prefsReadyRef.current = true;
     });
+    prefsLoadRef.current = load.then(() => undefined);
     return () => {
       cancelled = true;
     };
@@ -365,6 +415,7 @@ export function DesktopPage({
     sessionIdRef.current = null;
     setSessionId(null);
     setConnecting(false);
+    connectingLockRef.current = false;
     setTransport(null);
     liveRef.current = false;
     setStatus((prev) => (prev === "Idle" ? "Idle" : "Disconnected"));
@@ -373,14 +424,14 @@ export function DesktopPage({
   const attachViewer = (started: { sessionId: string; password: string; monitors: MonitorBounds[] }) => {
     if (!screenRef.current) return;
     setSessionId(started.sessionId);
-    if (started.monitors.length > 0) setMonitors(sortMonitorsByPhysical(started.monitors));
+    if (started.monitors.length > 0) applyMonitorList(started.monitors, { fromStreamer: true });
     setPreview(false);
     setProgress((prev) => (prev ? { ...prev, stage: "viewer", label: "Connecting VNC viewer", percent: 96 } : prev));
     const proto = window.location.protocol === "https:" ? "wss" : "ws";
     const url = `${proto}://${window.location.host}/ws/vnc?sessionId=${encodeURIComponent(started.sessionId)}`;
     const rfb = new RFB(screenRef.current, url, { credentials: { password: started.password } });
     rfb.scaleViewport = true;
-    rfb.viewOnly = viewOnly;
+    rfb.viewOnly = sessionViewOnly({ viewOnly: viewOnlyRef.current, miniPlayerActive: miniPlayerActiveRef.current });
     rfb.qualityLevel = quality;
     setLiveStats({ fps: 0, mbps: 0, codec: quality <= 3 ? "VNC/JPEG" : "VNC/Tight" });
     let vncFrames = 0;
@@ -396,6 +447,7 @@ export function DesktopPage({
         setHasFrame(true);
         setStatus("Live");
         setConnecting(false);
+        connectingLockRef.current = false;
         setProgress((prev) => (prev ? { ...prev, percent: 100, label: "Remote Desktop connected" } : prev));
       }
       const now = Date.now();
@@ -433,6 +485,7 @@ export function DesktopPage({
     rfb.addEventListener("disconnect", () => {
       setStatus("Disconnected");
       setConnecting(false);
+      connectingLockRef.current = false;
       liveRef.current = false;
     });
     rfb.addEventListener("clipboard", (event) => {
@@ -443,6 +496,7 @@ export function DesktopPage({
 
   const failSession = (message: string) => {
     setConnecting(false);
+    connectingLockRef.current = false;
     setStatus("Disconnected");
     setSessionError(message);
     setProgress((prev) => (prev ? { ...prev, error: message } : prev));
@@ -458,6 +512,7 @@ export function DesktopPage({
     setHasFrame(true);
     setStatus((prev) => (prev === "Live" ? prev : "Live"));
     setConnecting(false);
+    connectingLockRef.current = false;
     setSessionError((prev) => (prev == null ? prev : null));
   };
 
@@ -467,6 +522,7 @@ export function DesktopPage({
     closeDesktopAudio();
     liveRef.current = false;
     setConnecting(false);
+    connectingLockRef.current = false;
     setStatus("Disconnected");
     setLiveStats({ fps: 0, mbps: 0, codec: "H.264" });
   };
@@ -480,7 +536,7 @@ export function DesktopPage({
       sessionId: session,
       canvas,
       stage: stageRef.current,
-      viewOnly: viewOnlyRef.current,
+      viewOnly: sessionViewOnly({ viewOnly: viewOnlyRef.current, miniPlayerActive: miniPlayerActiveRef.current }),
       clickToTrack: clickToTrackRef.current,
       monitors: monitors,
       layout,
@@ -492,6 +548,7 @@ export function DesktopPage({
         liveRef.current = false;
         setHasFrame(false);
         setConnecting(false);
+        connectingLockRef.current = false;
         setReplacedByViewer(true);
         setStatus("Disconnected");
         setSessionError(null);
@@ -504,7 +561,7 @@ export function DesktopPage({
         if (typeof payload.locked === "boolean") setStreamerLocked(payload.locked);
         if (payload.captureWarning) setCaptureWarning(payload.captureWarning);
         else if (payload.type === "status" && !payload.captureWarning) setCaptureWarning(null);
-        if (payload.monitors && payload.monitors.length > 0) setMonitors(sortMonitorsByPhysical(payload.monitors as MonitorBounds[]));
+        if (payload.monitors && payload.monitors.length > 0) applyMonitorList(payload.monitors as MonitorBounds[], { live: true, fromStreamer: true });
       },
       onDisconnect: () => {
         if (replacedRef.current) return;
@@ -652,7 +709,7 @@ export function DesktopPage({
           if (!progress.sessionId) throw new Error("WebRTC session missing");
           sessionIdRef.current = progress.sessionId;
           setSessionId(progress.sessionId);
-          if (progress.monitors.length > 0) setMonitors(sortMonitorsByPhysical(progress.monitors));
+          if (progress.monitors.length > 0) applyMonitorList(progress.monitors, { fromStreamer: true });
           const generation = reconnectRef.current?.generation() ?? 1;
           await attachViewerGeneration(progress.sessionId, generation);
         } catch (err) {
@@ -673,7 +730,7 @@ export function DesktopPage({
     if (!progress.sessionId) throw new Error("WebRTC session missing");
     sessionIdRef.current = progress.sessionId;
     setSessionId(progress.sessionId);
-    if (progress.monitors.length > 0) setMonitors(sortMonitorsByPhysical(progress.monitors));
+    if (progress.monitors.length > 0) applyMonitorList(progress.monitors, { fromStreamer: true });
     setPreview(false);
     setHasFrame(false);
     setLiveStats({ fps: 0, mbps: 0, codec: "H.264", received: 0, decoded: 0, decodeErrors: 0 });
@@ -718,15 +775,20 @@ export function DesktopPage({
 
   const connect = async (forced?: Engine) => {
     if (!selected) return;
+    if (connectingLockRef.current) return;
+    connectingLockRef.current = true;
+    setConnecting(true);
     const nextEngine = forced ?? engine;
     if (forced) setEngine(forced);
     unlockDesktopAudio();
     setAudioSuspended(shouldShowUnmutePrompt(desktopAudioState()));
     refreshDevice(true);
+    if (prefsLoadRef.current) await waitForViewerPrefs(prefsLoadRef.current);
     await disconnect({ preserveAudio: true });
+    connectingLockRef.current = true;
+    setConnecting(true);
     replacedRef.current = false;
     setReplacedByViewer(false);
-    setConnecting(true);
     setHasFrame(false);
     setLiveStats(null);
     void reloadHosts().catch(() => undefined);
@@ -850,6 +912,15 @@ export function DesktopPage({
         error: payloadMixer.error,
       };
     });
+    const liveSessions = payloadMixer.sessions;
+    if (liveSessions && webrtcRef.current) {
+      for (const message of savedSessionRestoreMessages(liveSessions, savedMixerPrefsRef.current)) {
+        const key = String(message.pid);
+        if (restoredAppKeysRef.current.has(key)) continue;
+        restoredAppKeysRef.current.add(key);
+        webrtcRef.current.send(message);
+      }
+    }
   };
 
   const flushMixerSend = (next: MixerState, prev: MixerState) => {
@@ -879,7 +950,7 @@ export function DesktopPage({
     const prev = mixer;
     setMixer({ ...next, error: undefined });
     if (selected?.id && prefsReadyRef.current) {
-      savedMixerPrefsRef.current = mixerPrefsFromState(next);
+      savedMixerPrefsRef.current = mixerPrefsFromState(next, savedMixerPrefsRef.current);
       void saveViewerPrefs(selected.id, { mixer: savedMixerPrefsRef.current, splitRatio, fitMode });
     }
     if (mixerSliderOnlyChange(prev, next)) {
@@ -907,9 +978,9 @@ export function DesktopPage({
   };
 
   useEffect(() => {
-    if (rfbRef.current) rfbRef.current.viewOnly = viewOnly;
-    webrtcRef.current?.setViewOnly(viewOnly);
-    if (miniPlayerActiveRef.current) webrtcRef.current?.setViewOnly(true);
+    const gated = sessionViewOnly({ viewOnly, miniPlayerActive: miniPlayerActiveRef.current });
+    if (rfbRef.current) rfbRef.current.viewOnly = gated;
+    webrtcRef.current?.setViewOnly(gated);
   }, [viewOnly]);
 
   useEffect(() => {
@@ -970,23 +1041,28 @@ export function DesktopPage({
   }, [localMuted]);
 
   useEffect(() => {
-    if (!persist) return;
-    if (!onDesktopRoute && (status === "Live" || status === "Stalled")) {
+    if (!persist || mobile) return;
+    if (shouldEnterMiniPlayer({ persist, mobile, onDesktopRoute, status })) {
       if (!miniPlayerActiveRef.current) {
         savedMonitorRef.current = monitorRef.current;
+        savedViewOnlyRef.current = viewOnlyRef.current;
         miniPlayerActiveRef.current = true;
         const primary = primaryMonitorId(monitors);
         if (primary) setMonitor(primary);
+        setViewOnly(true);
       }
       webrtcRef.current?.setViewOnly(true);
+      if (rfbRef.current) rfbRef.current.viewOnly = true;
       return;
     }
     if (onDesktopRoute && miniPlayerActiveRef.current) {
       miniPlayerActiveRef.current = false;
       setMonitor(savedMonitorRef.current || "all");
-      webrtcRef.current?.setViewOnly(viewOnlyRef.current);
+      setViewOnly(savedViewOnlyRef.current);
+      webrtcRef.current?.setViewOnly(savedViewOnlyRef.current);
+      if (rfbRef.current) rfbRef.current.viewOnly = savedViewOnlyRef.current;
     }
-  }, [persist, onDesktopRoute, status, monitors]);
+  }, [persist, mobile, onDesktopRoute, status, monitors]);
 
   useEffect(() => {
     if (!persist) return;
@@ -1015,7 +1091,7 @@ export function DesktopPage({
         setLocalMuted,
         setViewOnly,
         sendRemote: (payload: unknown) => {
-          if (viewOnlyRef.current) return;
+          if (sessionViewOnly({ viewOnly: viewOnlyRef.current, miniPlayerActive: miniPlayerActiveRef.current })) return;
           webrtcRef.current?.send(payload);
         },
       },
@@ -1156,32 +1232,6 @@ export function DesktopPage({
           <button className="btn" onClick={() => void disconnect()} disabled={!canDisconnect} aria-label="Disconnect" title="Disconnect">
             ■
           </button>
-          {audioSuspended ? (
-            <button
-              className="btn"
-              aria-label="Unmute"
-              title="Unmute"
-              onClick={() => {
-                unlockDesktopAudio();
-                setAudioSuspended(shouldShowUnmutePrompt(desktopAudioState()));
-              }}
-            >
-              🔇
-            </button>
-          ) : (
-            <button
-              className="btn"
-              aria-label={localMuted ? "Unmute" : "Mute"}
-              title={localMuted ? "Unmute" : "Mute"}
-              onClick={() => {
-                const next = !localMuted;
-                setLocalMuted(next);
-                webrtcRef.current?.setLocalMuted(next);
-              }}
-            >
-              {localMuted ? "🔇" : "🔊"}
-            </button>
-          )}
           <button className="btn" onClick={() => setControlsOpen(true)} aria-label="Controls" title="Controls">
             ☰
           </button>
@@ -1536,6 +1586,7 @@ export function DesktopPage({
       <div
         ref={stageRef}
         className={`panel desktop-stage relative flex min-h-0 flex-1 flex-col overflow-hidden ${theaterMode || mobile ? "" : fitMode === "width" ? "desktop-stage-fit-width" : "desktop-stage-fit-window"} ${live ? "desktop-live bg-black" : "desktop-preview bg-[#0b1016]"}`}
+        style={!mobile && !theaterMode && fitMode === "width" ? { aspectRatio: String(combinedMonitorAspect(orderedMonitors)), width: "100%", height: "auto" } : undefined}
         onClick={() => {
           if (landscapeTheater) setLandscapePillDimmed((prev) => !prev);
         }}
@@ -1618,6 +1669,18 @@ export function DesktopPage({
               }
               splitDragRef.current = false;
             }}
+            onPointerCancel={() => {
+              if (splitDragRef.current && selected?.id) {
+                void saveViewerPrefs(selected.id, { splitRatio, fitMode });
+              }
+              splitDragRef.current = false;
+            }}
+            onLostPointerCapture={() => {
+              if (splitDragRef.current && selected?.id) {
+                void saveViewerPrefs(selected.id, { splitRatio, fitMode });
+              }
+              splitDragRef.current = false;
+            }}
           >
             {orderedMonitors.map((item, index) => (
               <div
@@ -1650,6 +1713,22 @@ export function DesktopPage({
                       onPointerUp={() => {
                         if (splitHoldTimer.current != null) window.clearTimeout(splitHoldTimer.current);
                         splitHoldTimer.current = null;
+                      }}
+                      onPointerCancel={() => {
+                        if (splitHoldTimer.current != null) window.clearTimeout(splitHoldTimer.current);
+                        splitHoldTimer.current = null;
+                        if (splitDragRef.current && selected?.id) {
+                          void saveViewerPrefs(selected.id, { splitRatio, fitMode });
+                        }
+                        splitDragRef.current = false;
+                      }}
+                      onLostPointerCapture={() => {
+                        if (splitHoldTimer.current != null) window.clearTimeout(splitHoldTimer.current);
+                        splitHoldTimer.current = null;
+                        if (splitDragRef.current && selected?.id) {
+                          void saveViewerPrefs(selected.id, { splitRatio, fitMode });
+                        }
+                        splitDragRef.current = false;
                       }}
                       onDoubleClick={(event) => {
                         event.preventDefault();

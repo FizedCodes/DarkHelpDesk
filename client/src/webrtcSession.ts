@@ -947,6 +947,9 @@ export async function attachWebrtcViewer(options: {
     send: (payload: unknown) => {
       const msg = payload as { type?: string };
       if (msg?.type === "config") resetDecoder();
+      if ((msg?.type === "mouse" || msg?.type === "button" || msg?.type === "wheel" || msg?.type === "key") && !viewGate.allowsInput()) {
+        return;
+      }
       sendControl(payload);
     },
     setMaster: (_volume: number, _muted: boolean) => {

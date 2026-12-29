@@ -81,6 +81,7 @@ type AudioSession struct {
 	Muted   bool   `json:"muted"`
 	Output  string `json:"output,omitempty"`
 	HidePID bool   `json:"hidePid,omitempty"`
+	Exe     string `json:"exe,omitempty"`
 }
 
 type MicDevice struct {

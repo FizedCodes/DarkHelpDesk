@@ -62,8 +62,15 @@ select {
   cursor: pointer;
 }
 
-.btn:hover {
-  border-color: #3d4b61;
+@media (hover: hover) {
+  .btn:hover {
+    border-color: #3d4b61;
+  }
+}
+
+.btn:active,
+.btn.is-pressed {
+  transform: scale(0.97);
 }
 
 .btn-accent {
@@ -197,6 +204,37 @@ select {
 .xterm {
   height: 100%;
   padding: 8px;
+  box-sizing: border-box;
+}
+
+.xterm .xterm-scrollable-element > .scrollbar.vertical {
+  width: 14px !important;
+}
+
+.xterm .xterm-scrollable-element > .scrollbar.vertical > .slider {
+  width: 12px !important;
+  left: 1px !important;
+  border-radius: 6px;
+}
+
+.terminal-pane {
+  min-height: 0;
+}
+
+.terminal-toolbar,
+.terminal-snippets {
+  flex: 0 0 auto;
+}
+
+.terminal-mount-wrap {
+  min-height: 0;
+}
+
+.terminal-jump-bottom {
+  position: absolute;
+  right: 0.75rem;
+  bottom: 0.75rem;
+  z-index: 5;
 }
 
 .monitor-box {
@@ -501,13 +539,28 @@ select {
   min-height: calc(100vh - 6rem);
 }
 
+.desktop-page.fit-window:not(.h-full) {
+  height: calc(100dvh - 7.25rem);
+  max-height: calc(100dvh - 7.25rem);
+  overflow: hidden;
+}
+
+.desktop-page.fit-width:not(.h-full) {
+  height: auto;
+  min-height: 0;
+  overflow: visible;
+}
+
 .desktop-stage-fit-window {
-  min-height: calc(100vh - 1.25rem);
-  height: calc(100vh - 1.25rem);
+  flex: 1 1 auto;
+  min-height: 0;
+  height: auto;
 }
 
 .desktop-stage-fit-width {
-  min-height: calc(100vh - 1.25rem);
+  flex: 0 0 auto;
+  min-height: 0;
+  width: 100%;
   height: auto;
 }
 
@@ -1114,7 +1167,7 @@ select {
 }
 
 .mobile-rd-icon-bar {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 0.3rem;
 }
 
@@ -1196,15 +1249,18 @@ select {
 }
 
 .mobile-rd-controls {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 0.4rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
 }
 
-.mobile-rd-controls .btn {
-  min-height: 2.4rem;
-  padding: 0.35rem 0.25rem;
-  font-size: 0.75rem;
+.mobile-rd-controls .btn,
+.mobile-rd-icon-btn {
+  min-height: 2.15rem;
+  min-width: 2.15rem;
+  padding: 0.2rem 0.45rem;
+  font-size: 0.95rem;
 }
 
 .mobile-hidden-keyboard {
@@ -1221,8 +1277,8 @@ select {
 .mobile-trackpad {
   position: relative;
   display: flex;
-  min-height: 5.4rem;
-  flex: 0.72;
+  min-height: 12rem;
+  flex: 1.8;
   align-items: center;
   justify-content: center;
   overflow: hidden;
@@ -1234,6 +1290,14 @@ select {
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
+  transition: transform 80ms ease, background 80ms ease;
+}
+
+.mobile-trackpad.is-pressed {
+  transform: scale(0.985);
+  background:
+    radial-gradient(circle at 20% 20%, rgba(61, 214, 198, 0.16), transparent 42%),
+    #15202b;
 }
 
 .mobile-trackpad.is-disabled {
@@ -1257,17 +1321,25 @@ select {
   text-align: center;
 }
 
-.mobile-enable-control {
+.mobile-trackpad-toast {
   position: absolute;
-  top: 0.65rem;
-  right: 0.65rem;
-  border: 1px solid #2f5a28;
+  left: 50%;
+  bottom: 0.7rem;
+  transform: translateX(-50%);
   border-radius: 999px;
-  background: #1a2d18;
-  color: #c8f5b4;
-  padding: 0.28rem 0.7rem;
-  font-size: 0.75rem;
-  font-weight: 650;
+  background: rgba(16, 20, 27, 0.88);
+  color: #b8fff6;
+  padding: 0.2rem 0.7rem;
+  font-size: 0.72rem;
+  pointer-events: none;
+}
+
+.mobile-haptic-switch {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
 }
 
 .mobile-cursor-dot {
