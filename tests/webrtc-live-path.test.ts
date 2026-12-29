@@ -136,9 +136,9 @@ describe("live H.264, 48 kHz audio, outputs, and canvas alignment", () => {
     const source = await readFile(path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "client/src/webrtcSession.ts"), "utf8");
     expect(source).toContain('mediaDecodeTarget(frame.kind)');
     expect(source).toContain('if (target === "h264")');
-    expect(source).toContain("drawH264(frame.payload)");
+    expect(source).toContain("drawH264(media.payload, media.monitorIndex)");
     expect(source).toContain('if (target === "jpeg")');
-    expect(source).toContain("drawJpeg(options.canvas, frame.payload)");
+    expect(source).toContain("drawJpeg(canvasForMonitor(media.monitorIndex), media.payload)");
     expect(source).not.toContain("frame.kind === MediaKind.videoH264 || frame.kind === MediaKind.video");
     expect(source).toContain('sendControl({ type: "keyframe" })');
     expect(source).toContain('sendControl({ type: "ping" })');
@@ -155,8 +155,9 @@ describe("live H.264, 48 kHz audio, outputs, and canvas alignment", () => {
     expect(sideBySideTileSource("webrtc")).toBe("canvas");
     expect(sideBySideTileSource("vnc")).toBe("vnc");
     const page = await readFile(path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "client/src/pages/DesktopPage.tsx"), "utf8");
-    expect(page).toContain('sideBySideTileSource(engine) === "canvas" ? canvas.current');
+    expect(page).toContain('data-monitor-id={monitor.id}');
     expect(page).toContain("canvas={canvasRef}");
+    expect(page).toContain('if (engine === "webrtc")');
     const mixerUi = await readFile(path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "client/src/components/AudioMixer.tsx"), "utf8");
     expect(mixerUi).toContain("Mute desktop audio");
     expect(mixerUi).toContain("Desktop Audio Volume");
@@ -202,7 +203,7 @@ describe("live H.264, 48 kHz audio, outputs, and canvas alignment", () => {
   it("aligns single-monitor WebRTC frames at the top without VNC crop padding", () => {
     expect(webrtcViewerUsesCrop("webrtc")).toBe(false);
     expect(webrtcViewerUsesCrop("vnc")).toBe(true);
-    expect(VIEWER_CANVAS_CLASS).toContain("object-top");
     expect(VIEWER_CANVAS_CLASS).toContain("object-contain");
+    expect(VIEWER_CANVAS_CLASS).toContain("max-h-full");
   });
 });

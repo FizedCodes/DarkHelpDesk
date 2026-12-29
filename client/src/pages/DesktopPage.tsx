@@ -15,7 +15,7 @@ import { createReconnectController, VIEWER_REPLACED_MESSAGE, type ReconnectContr
 import { remoteDesktopProgressDetail } from "../webrtcTransport";
 import { closeDesktopAudio, desktopAudioState, subscribeDesktopAudioState, unlockDesktopAudio } from "../desktopAudio";
 import { primaryMonitorId, shouldShowUnmutePrompt } from "../desktopInput";
-import { MIXER_SLIDER_DEBOUNCE_MS, VIEWER_CANVAS_CLASS, canRefreshDisplays, formatLiveStats, holdMixerControls, mixerControlHeld, mixerDeltaMessages, mixerSliderOnlyChange, monitorPickerVisible, nativeCanvasHidden, readClickToTrack, sideBySideLayoutVisible, sideBySideTileSource, webrtcViewerUsesCrop, writeClickToTrack } from "../desktopUi";
+import { MIXER_SLIDER_DEBOUNCE_MS, VIEWER_CANVAS_CLASS, canRefreshDisplays, formatLiveStats, holdMixerControls, mixerControlHeld, mixerDeltaMessages, mixerSliderOnlyChange, monitorPickerVisible, nativeCanvasHidden, readClickToTrack, sideBySideLayoutVisible, webrtcViewerUsesCrop, writeClickToTrack } from "../desktopUi";
 import { withHostParam } from "../hostQuery";
 import {
   formatHotkey,
@@ -120,7 +120,6 @@ export function DesktopPage({
   const [clickToTrack, setClickToTrack] = useState(() => readClickToTrack());
   const [replacedByViewer, setReplacedByViewer] = useState(false);
   const [quality, setQuality] = useState(relayEnabled ? 4 : 6);
-  const [sharpText, setSharpText] = useState(true);
   const [fps, setFps] = useState(30);
   const [monitors, setMonitors] = useState<MonitorBounds[]>([]);
   const [monitor, setMonitor] = useState("all");
@@ -153,14 +152,12 @@ export function DesktopPage({
   const clickToTrackRef = useRef(clickToTrack);
   const replacedRef = useRef(false);
   const qualityRef = useRef(quality);
-  const sharpTextRef = useRef(sharpText);
   const fpsRef = useRef(fps);
   const monitorRef = useRef(monitor);
   const mixerRef = useRef(mixer);
   viewOnlyRef.current = viewOnly;
   clickToTrackRef.current = clickToTrack;
   qualityRef.current = quality;
-  sharpTextRef.current = sharpText;
   fpsRef.current = fps;
   monitorRef.current = monitor;
   mixerRef.current = mixer;
@@ -220,9 +217,9 @@ export function DesktopPage({
 
   useEffect(() => {
     if (!liveRef.current) return;
-    webrtcRef.current?.send({ type: "config", monitor, quality, fps, lowData: relayEnabled, sharpText });
+    webrtcRef.current?.send({ type: "config", monitor, quality, fps, lowData: relayEnabled });
     webrtcRef.current?.send({ type: "keyframe" });
-  }, [monitor, quality, fps, relayEnabled, sharpText]);
+  }, [monitor, quality, fps, relayEnabled]);
 
   const detectMonitors = async () => {
     if (!selected) return;
@@ -458,7 +455,6 @@ export function DesktopPage({
       },
       quality: qualityRef.current,
       fps: fpsRef.current,
-      sharpText: sharpTextRef.current,
       monitor: monitorRef.current,
       master: mixerRef.current.master,
       muted: mixerRef.current.muted,
@@ -940,6 +936,7 @@ export function DesktopPage({
       : undefined;
 
   const sideBySide = layout === "side" && monitor === "all" && monitors.length > 1;
+  const nativeTiles = layout === "native" && monitor === "all" && monitors.length > 1 && engine === "webrtc";
   const popoutHref = selected ? withHostParam("/desktop", selected.id, { popout: "1" }) : "/desktop?popout=1";
   const monitorBoxes = orderedMonitors;
   const canDisconnect = Boolean(sessionId) || connecting || status === "Live" || status === "Stalled";
@@ -947,10 +944,11 @@ export function DesktopPage({
   const live = status === "Live";
   const showPreview = preview && !live && status !== "Stalled" && !(status === "Disconnected" && hasFrame);
   const showSideBySide = sideBySideLayoutVisible({ sideBySide, status, hasFrame });
-  const hideNativeCanvas = nativeCanvasHidden({ sideBySide, showPreview });
+  const showNativeTiles = nativeTiles && (live || status === "Stalled" || status === "Connecting" || connecting || (status === "Disconnected" && hasFrame));
+  const hideNativeCanvas = nativeCanvasHidden({ sideBySide: sideBySide || nativeTiles, showPreview });
 
   return (
-    <div className={`flex flex-col ${mobile ? "h-full min-h-0 gap-2" : `gap-3 ${popout || theaterMode ? "h-full" : "min-h-[calc(100vh-6rem)]"}`} ${mixerOpen && wideViewport && !mobile ? "rd-mixer-docked" : ""}`}>
+    <div className={`flex flex-col ${mobile ? "h-full min-h-0 gap-2" : `gap-3 ${popout || theaterMode ? "h-full" : "h-[calc(100vh-6rem)] max-h-[calc(100vh-6rem)] overflow-hidden"}`} ${mixerOpen && wideViewport && !mobile ? "rd-mixer-docked" : ""}`}>
       {theaterMode || mobile ? null : (
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
@@ -1144,14 +1142,6 @@ export function DesktopPage({
             ))}
           </select>
         </label>
-        <label className="flex items-center gap-2 text-sm text-[var(--muted)]" title="Keep dual-monitor text sharper without dropping to JPEG">
-          <input
-            type="checkbox"
-            checked={sharpText}
-            onChange={(e) => setSharpText(e.target.checked)}
-          />
-          Sharp Text
-        </label>
         <label className="text-sm text-[var(--muted)]">
           FPS
           <select
@@ -1316,10 +1306,6 @@ export function DesktopPage({
                 ))}
               </select>
             </label>
-            <label className="flex items-center gap-2 text-sm">
-              <input type="checkbox" checked={sharpText} onChange={(e) => setSharpText(e.target.checked)} />
-              Sharp Text
-            </label>
             <label className="flex items-center justify-between gap-2 text-sm">
               FPS
               <select
@@ -1381,23 +1367,23 @@ export function DesktopPage({
           </button>
         </div>
       ) : null}
+      {connecting || ((status === "Live" || status === "Connecting") && !hasFrame && engine === "webrtc") ? (
+        <div className="desktop-stage-loader rd-status-row">
+          <StageLoader
+            active={true}
+            stages={DESKTOP_STAGES}
+            percent={progress?.percent}
+            detail={remoteDesktopProgressDetail(engine)}
+          />
+        </div>
+      ) : null}
       <div
         ref={stageRef}
-        className={`panel relative flex ${theaterMode || mobile ? "min-h-0" : "min-h-[62vh]"} flex-1 flex-col overflow-hidden ${live ? "desktop-live bg-black" : "desktop-preview bg-[#0b1016]"}`}
+        className={`panel relative flex min-h-0 flex-1 flex-col overflow-hidden ${theaterMode || mobile ? "" : "max-h-full"} ${live ? "desktop-live bg-black" : "desktop-preview bg-[#0b1016]"}`}
         onClick={() => {
           if (landscapeTheater) setLandscapePillDimmed((prev) => !prev);
         }}
       >
-        {connecting || ((status === "Live" || status === "Connecting") && !hasFrame && engine === "webrtc") ? (
-          <div className="desktop-stage-loader">
-            <StageLoader
-              active={true}
-              stages={DESKTOP_STAGES}
-              percent={progress?.percent}
-              detail={remoteDesktopProgressDetail(engine)}
-            />
-          </div>
-        ) : null}
         {showPreview ? (
           <div className="absolute inset-0 z-10 flex gap-2 overflow-auto p-2">
             {(previewMonitors.length > 0 ? previewMonitors : orderedMonitors).length > 0 ? (
@@ -1431,6 +1417,34 @@ export function DesktopPage({
                 </div>
               </div>
             )}
+          </div>
+        ) : null}
+        {showNativeTiles ? (
+          <div className={`absolute inset-0 z-10 overflow-hidden bg-black ${frozen ? "opacity-50" : ""}`}>
+            {orderedMonitors.map((item) => {
+              const width = Math.max(1, virtual.maxX - virtual.minX);
+              const height = Math.max(1, virtual.maxY - virtual.minY);
+              return (
+                <div
+                  key={item.id}
+                  className="absolute overflow-hidden bg-black"
+                  style={{
+                    left: `${((item.x - virtual.minX) / width) * 100}%`,
+                    top: `${((item.y - virtual.minY) / height) * 100}%`,
+                    width: `${(item.width / width) * 100}%`,
+                    height: `${(item.height / height) * 100}%`,
+                  }}
+                >
+                  <ZoomViewport
+                    enabled={viewOnly}
+                    className="h-full w-full"
+                    onZoomChange={() => webrtcRef.current?.send({ type: "keyframe" })}
+                  >
+                    <MonitorTile source={screenRef} canvas={canvasRef} engine={engine} monitor={item} virtual={virtual} />
+                  </ZoomViewport>
+                </div>
+              );
+            })}
           </div>
         ) : null}
         {showSideBySide ? (
@@ -1495,7 +1509,7 @@ export function DesktopPage({
           </div>
         ) : null}
         <div
-          className={`flex h-full w-full items-start justify-center overflow-hidden ${hideNativeCanvas ? "hidden" : ""} ${frozen && !sideBySide ? "opacity-50" : ""}`}
+          className={`flex h-full min-h-0 w-full items-center justify-center overflow-hidden ${hideNativeCanvas ? "hidden" : ""} ${frozen && !sideBySide ? "opacity-50" : ""}`}
           style={sideBySide || !webrtcViewerUsesCrop(engine) ? undefined : cropStyle}
         >
           <ZoomViewport
@@ -1584,10 +1598,18 @@ function MonitorTile({
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
+    if (engine === "webrtc") {
+      const tile = canvasRef.current;
+      if (tile) {
+        if (tile.width !== monitor.width) tile.width = monitor.width;
+        if (tile.height !== monitor.height) tile.height = monitor.height;
+      }
+      return;
+    }
     let frame = 0;
     const draw = () => {
       const tile = canvasRef.current;
-      const src = sideBySideTileSource(engine) === "canvas" ? canvas.current : source.current?.querySelector("canvas");
+      const src = source.current?.querySelector("canvas");
       const canvasEl = tile;
       if (canvasEl && src && src.width > 0 && src.height > 0) {
         const ctx = canvasEl.getContext("2d");
@@ -1615,5 +1637,5 @@ function MonitorTile({
     return () => window.cancelAnimationFrame(frame);
   }, [canvas, engine, monitor, source, virtual]);
 
-  return <canvas ref={canvasRef} data-monitor-tile="1" data-monitor-id={monitor.id} className="h-full w-full object-cover" />;
+  return <canvas ref={canvasRef} data-monitor-tile="1" data-monitor-id={monitor.id} className="h-full w-full object-contain" />;
 }

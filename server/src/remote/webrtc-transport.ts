@@ -11,6 +11,8 @@ export const MediaKind = {
   video: 4,
   videoH264: 5,
   audioADPCM: 6,
+  videoH264Monitor: 7,
+  jpegMonitor: 8,
 } as const;
 
 export interface MediaFrame {

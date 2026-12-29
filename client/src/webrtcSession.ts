@@ -53,6 +53,7 @@ import {
   parseH264Frame,
   selectH264DecoderConfig,
   shouldReuseH264Decoder,
+  unwrapMonitorMedia,
   type H264DecoderMode,
   type H264Frame,
   type SelectedH264DecoderConfig,
@@ -92,7 +93,6 @@ export async function attachWebrtcViewer(options: {
   quality?: number;
   fps?: number;
   monitor?: string;
-  sharpText?: boolean;
   master?: number;
   muted?: boolean;
 }): Promise<WebrtcViewerHandle> {
@@ -119,18 +119,42 @@ export async function attachWebrtcViewer(options: {
   let closed = false;
   let transport: "webrtc" | "ws" = "webrtc";
   let codec = "JPEG";
-  let decoder: VideoDecoder | null = null;
-  let decoderReady = false;
   let decoderFailed = !canUseWebCodecs();
-  let configuredCodec = "";
-  let configuredDescriptionKey = "";
-  let decoderMode: H264DecoderMode = "annexb";
-  let waitingForKeyframe = true;
   let decodeFailures = 0;
-  let configuring = false;
-  let configureGeneration = 0;
-  let pendingFrame: H264Frame | null = null;
   const configCache = new Map<string, SelectedH264DecoderConfig | null>();
+  let streamMonitors: DesktopMonitorRect[] = options.monitors ?? [];
+  let monitors = options.monitors ?? [];
+  let activeMonitor = options.monitor ?? "all";
+  let layout = options.layout ?? "native";
+  type MonitorDecoderState = {
+    decoder: VideoDecoder | null;
+    decoderReady: boolean;
+    configuredCodec: string;
+    configuredDescriptionKey: string;
+    decoderMode: H264DecoderMode;
+    waitingForKeyframe: boolean;
+    configuring: boolean;
+    configureGeneration: number;
+    pendingFrame: H264Frame | null;
+  };
+  const monitorDecoders = new Map<number, MonitorDecoderState>();
+  const decoderState = (monitorIndex: number): MonitorDecoderState => {
+    const existing = monitorDecoders.get(monitorIndex);
+    if (existing) return existing;
+    const created: MonitorDecoderState = {
+      decoder: null,
+      decoderReady: false,
+      configuredCodec: "",
+      configuredDescriptionKey: "",
+      decoderMode: "annexb",
+      waitingForKeyframe: true,
+      configuring: false,
+      configureGeneration: 0,
+      pendingFrame: null,
+    };
+    monitorDecoders.set(monitorIndex, created);
+    return created;
+  };
   const startedAt = Date.now();
   let lastBeat = Date.now();
   let lastVideo = 0;
@@ -162,6 +186,9 @@ export async function attachWebrtcViewer(options: {
 
   const handleJson = (payload: { type?: string; codec?: string; reason?: string; error?: string; locked?: boolean; captureWarning?: string; monitors?: DesktopMonitorRect[] }) => {
     const kind = classifyWebrtcJson(payload);
+    if (payload.monitors && payload.monitors.length > 0) {
+      streamMonitors = payload.monitors;
+    }
     if (payload.type === "ready" || payload.type === "pong" || payload.type === "status" || payload.locked != null || payload.captureWarning) {
       options.onStatus?.(payload);
     }
@@ -272,9 +299,20 @@ export async function attachWebrtcViewer(options: {
     player?.play(packet);
   };
 
-  const drawVideoFrame = (frame: VideoFrame) => {
+  const canvasForMonitor = (monitorIndex: number): HTMLCanvasElement => {
+    if (activeMonitor === "all") {
+      const id = streamMonitors[monitorIndex]?.id ?? monitors[monitorIndex]?.id;
+      if (id) {
+        const tile = options.stage?.querySelector(`canvas[data-monitor-id="${id}"]`);
+        if (tile instanceof HTMLCanvasElement) return tile;
+      }
+    }
+    return options.canvas;
+  };
+
+  const drawVideoFrame = (monitorIndex: number, frame: VideoFrame) => {
     decodeFailures = h264DecodeFailureCount(decodeFailures, "decoded");
-    const canvas = options.canvas;
+    const canvas = canvasForMonitor(monitorIndex);
     canvas.width = frame.displayWidth || frame.codedWidth;
     canvas.height = frame.displayHeight || frame.codedHeight;
     canvas.getContext("2d")?.drawImage(frame, 0, 0);
@@ -282,20 +320,25 @@ export async function attachWebrtcViewer(options: {
     noteVideo();
   };
 
-  const resetDecoder = () => {
-    decoderReady = false;
-    configuredCodec = "";
-    configuredDescriptionKey = "";
-    waitingForKeyframe = true;
-    configuring = false;
-    configureGeneration += 1;
-    pendingFrame = null;
-    try {
-      decoder?.close();
-    } catch {
-      // ignore
+  const resetDecoder = (monitorIndex?: number) => {
+    const indexes = monitorIndex == null ? [...monitorDecoders.keys()] : [monitorIndex];
+    if (indexes.length === 0) indexes.push(0);
+    for (const index of indexes) {
+      const state = decoderState(index);
+      state.decoderReady = false;
+      state.configuredCodec = "";
+      state.configuredDescriptionKey = "";
+      state.waitingForKeyframe = true;
+      state.configuring = false;
+      state.configureGeneration += 1;
+      state.pendingFrame = null;
+      try {
+        state.decoder?.close();
+      } catch {
+        // ignore
+      }
+      state.decoder = null;
     }
-    decoder = null;
   };
 
   const fallbackUnsupported = (nextCodec: string) => {
@@ -306,28 +349,29 @@ export async function attachWebrtcViewer(options: {
     });
   };
 
-  const configureSelectedDecoder = (selected: SelectedH264DecoderConfig) => {
+  const configureSelectedDecoder = (monitorIndex: number, selected: SelectedH264DecoderConfig) => {
+    const state = decoderState(monitorIndex);
     try {
-      decoder?.close();
+      state.decoder?.close();
     } catch {
       // ignore
     }
-    decoder = new VideoDecoder({
-      output: drawVideoFrame,
+    state.decoder = new VideoDecoder({
+      output: (frame) => drawVideoFrame(monitorIndex, frame),
       error: (err) => {
-        failDecode(err?.message || String(err) || "VideoDecoder error");
+        failDecode(monitorIndex, err?.message || String(err) || "VideoDecoder error");
       },
     });
-    decoder.configure(selected.config);
-    configuredDescriptionKey = selected.descriptionKey;
-    decoderMode = selected.mode;
-    decoderReady = true;
+    state.decoder.configure(selected.config);
+    state.configuredDescriptionKey = selected.descriptionKey;
+    state.decoderMode = selected.mode;
+    state.decoderReady = true;
   };
 
-  const failDecode = (reason: string) => {
+  const failDecode = (monitorIndex: number, reason: string) => {
     const next = nextH264DecodeFailure(decodeFailures, reason);
     decodeFailures = next.consecutive;
-    resetDecoder();
+    resetDecoder(monitorIndex);
     sendControl({ type: "keyframe" });
     if (next.fallback) {
       decoderFailed = true;
@@ -335,24 +379,25 @@ export async function attachWebrtcViewer(options: {
     }
   };
 
-  const ensureDecoder = (annexB: Uint8Array) => {
+  const ensureDecoder = (monitorIndex: number, annexB: Uint8Array) => {
     if (decoderFailed || !canUseWebCodecs()) return null;
+    const state = decoderState(monitorIndex);
     const description = avcDecoderDescription(annexB);
     const nextCodec = codecFromSps(annexB);
     const nextDescriptionKey = avcDescriptionKey(description);
     if (
-      decoder &&
+      state.decoder &&
       shouldReuseH264Decoder({
-        decoderReady,
-        configuredCodec,
+        decoderReady: state.decoderReady,
+        configuredCodec: state.configuredCodec,
         nextCodec,
-        configuredDescriptionKey,
+        configuredDescriptionKey: state.configuredDescriptionKey,
         nextDescriptionKey,
       })
     ) {
-      return decoder;
+      return state.decoder;
     }
-    if (configuring) return null;
+    if (state.configuring) return null;
     const cacheKey = `${nextCodec}|${nextDescriptionKey}`;
     if (configCache.has(cacheKey)) {
       const cached = configCache.get(cacheKey) ?? null;
@@ -360,39 +405,40 @@ export async function attachWebrtcViewer(options: {
         fallbackUnsupported(nextCodec);
         return null;
       }
-      configureSelectedDecoder(cached);
-      configuredCodec = nextCodec;
-      return decoder;
+      configureSelectedDecoder(monitorIndex, cached);
+      state.configuredCodec = nextCodec;
+      return state.decoder;
     }
-    configuring = true;
-    decoderReady = false;
-    const generation = configureGeneration;
+    state.configuring = true;
+    state.decoderReady = false;
+    const generation = state.configureGeneration;
     void selectH264DecoderConfig(annexB).then((selected) => {
-      if (closed || generation !== configureGeneration) return;
-      configuring = false;
+      if (closed || generation !== state.configureGeneration) return;
+      state.configuring = false;
       configCache.set(cacheKey, selected);
       if (!selected) {
         fallbackUnsupported(nextCodec);
         return;
       }
-      configureSelectedDecoder(selected);
-      configuredCodec = nextCodec;
-      waitingForKeyframe = true;
+      configureSelectedDecoder(monitorIndex, selected);
+      state.configuredCodec = nextCodec;
+      state.waitingForKeyframe = true;
       sendControl({ type: "keyframe" });
-      const pending = pendingFrame;
-      pendingFrame = null;
+      const pending = state.pendingFrame;
+      state.pendingFrame = null;
       if (pending && annexBHasIdrSpsPps(pending.annexB)) {
-        waitingForKeyframe = false;
-        decodeH264Frame(pending, pending.annexB.byteLength + 9);
+        state.waitingForKeyframe = false;
+        decodeH264Frame(monitorIndex, pending, pending.annexB.byteLength + 9);
       }
     });
     return null;
   };
 
-  const decodeH264Frame = (frame: H264Frame, payloadBytes: number) => {
-    const active = decoder;
-    if (!active || !decoderReady) return;
-    const data = h264ChunkData(decoderMode, frame.annexB);
+  const decodeH264Frame = (monitorIndex: number, frame: H264Frame, payloadBytes: number) => {
+    const state = decoderState(monitorIndex);
+    const active = state.decoder;
+    if (!active || !state.decoderReady) return;
+    const data = h264ChunkData(state.decoderMode, frame.annexB);
     if (data.byteLength === 0 && !annexBHasIdrSpsPps(frame.annexB)) return;
     try {
       active.decode(
@@ -415,38 +461,39 @@ export async function attachWebrtcViewer(options: {
         statsAt = now;
       }
     } catch (err) {
-      failDecode(err instanceof Error ? err.message : String(err));
+      failDecode(monitorIndex, err instanceof Error ? err.message : String(err));
     }
   };
 
-  const drawH264 = (payload: Uint8Array) => {
+  const drawH264 = (payload: Uint8Array, monitorIndex = 0) => {
     const frame = parseH264Frame(payload);
     if (!frame) return;
+    const state = decoderState(monitorIndex);
     if (decoderFailed) {
       sendControl({ type: "keyframe" });
       return;
     }
-    if (configuring) {
-      if (annexBHasIdrSpsPps(frame.annexB)) pendingFrame = frame;
+    if (state.configuring) {
+      if (annexBHasIdrSpsPps(frame.annexB)) state.pendingFrame = frame;
       else {
-        waitingForKeyframe = true;
+        state.waitingForKeyframe = true;
         sendControl({ type: "keyframe" });
       }
       return;
     }
-    const plan = h264DecodePlan({ decoderReady, waitingForKeyframe, annexB: frame.annexB });
+    const plan = h264DecodePlan({ decoderReady: state.decoderReady, waitingForKeyframe: state.waitingForKeyframe, annexB: frame.annexB });
     if (plan.action === "wait-keyframe") {
       sendControl({ type: "keyframe" });
       return;
     }
-    waitingForKeyframe = false;
-    if (!decoderReady || annexBHasIdrSpsPps(frame.annexB)) {
-      pendingFrame = frame;
-      const active = ensureDecoder(frame.annexB);
-      if (!active || !decoderReady) return;
-      pendingFrame = null;
+    state.waitingForKeyframe = false;
+    if (!state.decoderReady || annexBHasIdrSpsPps(frame.annexB)) {
+      state.pendingFrame = frame;
+      const active = ensureDecoder(monitorIndex, frame.annexB);
+      if (!active || !state.decoderReady) return;
+      state.pendingFrame = null;
     }
-    decodeH264Frame(frame, payload.byteLength);
+    decodeH264Frame(monitorIndex, frame, payload.byteLength);
   };
 
   const handleMedia = (raw: ArrayBuffer | Uint8Array) => {
@@ -468,12 +515,14 @@ export async function attachWebrtcViewer(options: {
       return;
     }
     if (target === "h264") {
-      drawH264(frame.payload);
+      const media = unwrapMonitorMedia(frame.kind, frame.payload);
+      drawH264(media.payload, media.monitorIndex);
       return;
     }
     if (target === "jpeg") {
-      drawJpeg(options.canvas, frame.payload);
-      noteFrame(frame.payload.byteLength, "JPEG");
+      const media = unwrapMonitorMedia(frame.kind, frame.payload);
+      drawJpeg(canvasForMonitor(media.monitorIndex), media.payload);
+      noteFrame(media.payload.byteLength, "JPEG");
     }
   };
 
@@ -619,7 +668,7 @@ export async function attachWebrtcViewer(options: {
       reason?: string;
     };
     if (msg.type === "hello") {
-      sendControl({ type: "config", monitor: options.monitor ?? "all", quality: options.quality ?? 6, fps: options.fps === 60 ? 60 : 30, sharpText: options.sharpText !== false });
+      sendControl({ type: "config", monitor: options.monitor ?? "all", quality: options.quality ?? 6, fps: options.fps === 60 ? 60 : 30 });
       sendControl({ type: "keyframe" });
       if (!canUseWebCodecs()) sendControl({ type: "fallback-jpeg", reason: "WebCodecs VideoDecoder unavailable" });
       const offer = await pc.createOffer();
@@ -689,9 +738,6 @@ export async function attachWebrtcViewer(options: {
   const viewGate = createViewOnlyGate(options.viewOnly);
   const clickTrack = createClickToTrack(options.clickToTrack ?? true);
   clickTrack.setViewOnly(options.viewOnly);
-  let monitors = options.monitors ?? [];
-  let activeMonitor = options.monitor ?? "all";
-  let layout = options.layout ?? "native";
   let lastMoveAt = 0;
   let macCtrlHeld = false;
   const macViewer = isMacViewer();
@@ -853,7 +899,10 @@ export async function attachWebrtcViewer(options: {
       applyCursor();
     },
     setInputContext: (next) => {
-      if (next.monitors) monitors = next.monitors;
+      if (next.monitors) {
+        monitors = next.monitors;
+        if (streamMonitors.length === 0) streamMonitors = next.monitors;
+      }
       if (next.monitor) activeMonitor = next.monitor;
       if (next.layout) layout = next.layout;
       applyCursor();
@@ -879,11 +928,7 @@ export async function attachWebrtcViewer(options: {
       window.removeEventListener("keyup", onKey);
       window.removeEventListener("mousedown", onWindowDown);
       window.removeEventListener("blur", onBlur);
-      try {
-        decoder?.close();
-      } catch {
-        // ignore
-      }
+      resetDecoder();
       try {
         channel.close();
       } catch {

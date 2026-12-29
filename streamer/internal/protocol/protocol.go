@@ -14,11 +14,13 @@ const (
 )
 
 const (
-	TypeJSON       byte = 1
-	TypeVideo      byte = 2
-	TypeAudio      byte = 3
-	TypeJPEG       byte = 4
-	TypeAudioADPCM byte = 6
+	TypeJSON         byte = 1
+	TypeVideo        byte = 2
+	TypeAudio        byte = 3
+	TypeJPEG         byte = 4
+	TypeAudioADPCM   byte = 6
+	TypeVideoMonitor byte = 7
+	TypeJPEGMonitor  byte = 8
 )
 
 type Message struct {
@@ -136,6 +138,41 @@ func DecodeJSON(payload []byte) (Message, error) {
 	var msg Message
 	err := json.Unmarshal(payload, &msg)
 	return msg, err
+}
+
+// TagMonitorPacket prefixes a video or JPEG payload with its monitor index.
+// Single-monitor sessions keep the untagged TypeVideo / TypeJPEG layout.
+func TagMonitorPacket(monitorIndex int, payload []byte) []byte {
+	if monitorIndex < 0 {
+		monitorIndex = 0
+	}
+	if monitorIndex > 255 {
+		monitorIndex = 255
+	}
+	out := make([]byte, 1+len(payload))
+	out[0] = byte(monitorIndex)
+	copy(out[1:], payload)
+	return out
+}
+
+// UntagMonitorPacket splits a tagged monitor payload into index + inner bytes.
+func UntagMonitorPacket(payload []byte) (monitorIndex int, inner []byte, ok bool) {
+	if len(payload) < 2 {
+		return 0, nil, false
+	}
+	return int(payload[0]), payload[1:], true
+}
+
+func IsVideoPacket(kind byte) bool {
+	return kind == TypeVideo || kind == TypeVideoMonitor
+}
+
+func IsJPEGPacket(kind byte) bool {
+	return kind == TypeJPEG || kind == TypeJPEGMonitor
+}
+
+func IsMediaPacket(kind byte) bool {
+	return IsVideoPacket(kind) || IsJPEGPacket(kind)
 }
 
 func DefaultMicEnabled() bool { return false }

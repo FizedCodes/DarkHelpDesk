@@ -3,6 +3,8 @@ package session
 import (
 	"sync"
 	"time"
+
+	"darkhelpdesk/streamer/internal/protocol"
 )
 
 const (
@@ -132,9 +134,24 @@ func (c *congestionController) snapshot() (scale float64, congested bool, droppe
 	return c.scale, c.congested, c.droppedVideo, c.lastVideoWrite, c.lastAudioWait
 }
 
+func (c *congestionController) isCongested() bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.congested
+}
+
 func videoPacketIsKeyframe(kind byte, payload []byte) bool {
-	if kind != 2 { // protocol.TypeVideo; JPEG frames are independently decodable
+	switch kind {
+	case protocol.TypeJPEG, protocol.TypeJPEGMonitor:
+		return true
+	case protocol.TypeVideo:
+		return len(payload) > 0 && payload[0] == 1
+	case protocol.TypeVideoMonitor:
+		return len(payload) > 1 && payload[1] == 1
+	default:
 		return true
 	}
-	return len(payload) > 0 && payload[0] == 1
 }

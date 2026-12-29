@@ -252,11 +252,17 @@ async function handleWebrtc(
       if (decision.drop) return;
     } else {
       const congested = bufferedAmount() > highWater;
-      if (congested) {
-        if (kind === MediaKind.audio || kind === MediaKind.audioADPCM) return;
-        if (kind === MediaKind.jpeg) return;
-        if (kind === MediaKind.videoH264 && (payload[0] ?? 0) !== 1) return;
-        if (kind === MediaKind.video && payload.byteLength > 0) return;
+      if (congested && isVideoMediaKind(kind)) {
+        const decision = decideVideoSend({
+          kind,
+          payload,
+          bufferedAmount: bufferedAmount(),
+          state: videoBackpressure,
+          now: Date.now(),
+        });
+        videoBackpressure = decision.state;
+        if (decision.requestKeyframe) writeStreamer({ type: "keyframe" });
+        if (decision.drop) return;
       }
     }
     const chunks = chunkMessage(kind, payload, nextMessageId++);
@@ -346,6 +352,10 @@ async function handleWebrtc(
           sendMedia(MediaKind.jpeg, packet.payload);
         } else if (packet.kind === PacketType.video) {
           sendMedia(MediaKind.videoH264, packet.payload);
+        } else if (packet.kind === PacketType.jpegMonitor) {
+          sendMedia(MediaKind.jpegMonitor, packet.payload);
+        } else if (packet.kind === PacketType.videoMonitor) {
+          sendMedia(MediaKind.videoH264Monitor, packet.payload);
         } else if (packet.kind === PacketType.audio) {
           sendMedia(MediaKind.audio, packet.payload);
         } else if (packet.kind === PacketType.audioADPCM) {

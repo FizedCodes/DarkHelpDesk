@@ -80,6 +80,7 @@ type gdiCapturer struct {
 	bgra       []byte
 	snaps      [2][]byte
 	snapI      int
+	lastHash   map[string]uint64
 }
 
 var (
@@ -207,7 +208,43 @@ func (c *gdiCapturer) Capture(monitorID string) (Frame, error) {
 	}
 	dst := c.snaps[i][:need]
 	copy(dst, bgra)
-	return Frame{Width: w, Height: h, BGRA: dst, X: x, Y: y}, nil
+	dirty := c.noteHash(monitorID, dst, w, h)
+	return Frame{Width: w, Height: h, BGRA: dst, X: x, Y: y, Dirty: dirty}, nil
+}
+
+func (c *gdiCapturer) noteHash(monitorID string, bgra []byte, width, height int) bool {
+	if c.lastHash == nil {
+		c.lastHash = map[string]uint64{}
+	}
+	key := monitorID
+	if key == "" {
+		key = "all"
+	}
+	next := FrameHash(bgra, width, height)
+	prev, seen := c.lastHash[key]
+	c.lastHash[key] = next
+	return !seen || prev != next
+}
+
+func (c *gdiCapturer) CaptureMonitors(monitorID string) ([]MonitorFrame, error) {
+	c.refreshMonitors(false)
+	mons := append([]protocol.Monitor(nil), c.monitors...)
+	if monitorID != "" && monitorID != "all" {
+		frame, err := c.Capture(monitorID)
+		if err != nil {
+			return nil, err
+		}
+		return []MonitorFrame{{ID: monitorID, Index: monitorIndexByID(mons, monitorID), Frame: frame}}, nil
+	}
+	out := make([]MonitorFrame, 0, len(mons))
+	for i, mon := range mons {
+		frame, err := c.Capture(mon.ID)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, MonitorFrame{ID: mon.ID, Index: i, Frame: frame})
+	}
+	return out, nil
 }
 
 func (c *gdiCapturer) ensureSurface(w, h int) error {

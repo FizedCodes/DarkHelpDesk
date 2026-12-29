@@ -35,7 +35,7 @@ func TestPacketWriterRequestsKeyframeWhenVideoDrops(t *testing.T) {
 	defer server.Close()
 	writer := newPacketWriter(server)
 	dropped := 0
-	writer.onVideoDrop = func() { dropped++ }
+	writer.onVideoDrop = func(int) { dropped++ }
 	writer.sendVideo(protocol.TypeVideo, []byte("frame-one"))
 	writer.sendVideo(protocol.TypeVideo, []byte("frame-two"))
 	if dropped == 0 {

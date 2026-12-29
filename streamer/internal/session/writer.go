@@ -10,33 +10,45 @@ import (
 	"darkhelpdesk/streamer/internal/protocol"
 )
 
-const viewerWriteTimeout = 8 * time.Second
+const (
+	viewerWriteTimeout = 8 * time.Second
+	maxMonitorSlots    = 8
+)
 
 type outboundPacket struct {
 	kind     byte
 	payload  []byte
 	queuedAt time.Time
+	monitor  int
 }
 
 type packetWriter struct {
-	conn        net.Conn
-	audio       chan outboundPacket
-	json        chan outboundPacket
-	video       chan outboundPacket
-	mu          sync.Mutex
-	onVideoDrop func()
-	connID      uint64
-	congest     *congestionController
+	conn              net.Conn
+	audio             chan outboundPacket
+	json              chan outboundPacket
+	video             [maxMonitorSlots]chan outboundPacket
+	videoNotify       chan struct{}
+	mu                sync.Mutex
+	stateMu           sync.Mutex
+	onVideoDrop       func(monitor int)
+	connID            uint64
+	congest           *congestionController
+	awaitingKeyframe  [maxMonitorSlots]bool
+	writingVideo      bool
 }
 
 func newPacketWriter(conn net.Conn) *packetWriter {
-	return &packetWriter{
-		conn:    conn,
-		audio:   make(chan outboundPacket, 8),
-		json:    make(chan outboundPacket, 8),
-		video:   make(chan outboundPacket, 1),
-		congest: newCongestionController(),
+	w := &packetWriter{
+		conn:        conn,
+		audio:       make(chan outboundPacket, 8),
+		json:        make(chan outboundPacket, 8),
+		videoNotify: make(chan struct{}, 1),
+		congest:     newCongestionController(),
 	}
+	for i := 0; i < maxMonitorSlots; i++ {
+		w.video[i] = make(chan outboundPacket, 1)
+	}
+	return w
 }
 
 func (w *packetWriter) BitrateScale() float64 {
@@ -44,6 +56,28 @@ func (w *packetWriter) BitrateScale() float64 {
 		return 1
 	}
 	return w.congest.bitrateScale()
+}
+
+// IsCongested is the pre-encode backpressure signal. Capture/encode should skip
+// the next frame while this is true so the H.264 reference chain stays intact.
+func (w *packetWriter) IsCongested() bool {
+	if w == nil {
+		return false
+	}
+	if w.audioQueued() || w.videoPending() {
+		return true
+	}
+	w.stateMu.Lock()
+	writing := w.writingVideo
+	w.stateMu.Unlock()
+	if writing {
+		return true
+	}
+	if w.congest == nil {
+		return false
+	}
+	_, congested, _, write, wait := w.congest.snapshot()
+	return congested || write >= congestedVideoWrite || wait >= audioQueueWaitLimit
 }
 
 func (w *packetWriter) sendAudio(payload []byte) {
@@ -71,25 +105,80 @@ func (w *packetWriter) sendAudioKind(kind byte, payload []byte) {
 }
 
 func (w *packetWriter) sendVideo(kind byte, payload []byte) {
-	pkt := outboundPacket{kind: kind, payload: payload, queuedAt: time.Now()}
-	dropped := false
+	w.sendMonitorVideo(0, kind, payload)
+}
+
+func (w *packetWriter) sendMonitorVideo(monitor int, kind byte, payload []byte) {
+	if monitor < 0 {
+		monitor = 0
+	}
+	if monitor >= maxMonitorSlots {
+		monitor = maxMonitorSlots - 1
+	}
+	keyframe := videoPacketIsKeyframe(kind, payload)
+	w.stateMu.Lock()
+	awaiting := w.awaitingKeyframe[monitor]
+	w.stateMu.Unlock()
+	if awaiting && !keyframe {
+		return
+	}
+	pkt := outboundPacket{kind: kind, payload: payload, queuedAt: time.Now(), monitor: monitor}
+	var queued *outboundPacket
 	select {
-	case <-w.video:
-		dropped = true
+	case pkt := <-w.video[monitor]:
+		queued = &pkt
 	default:
 	}
-	select {
-	case w.video <- pkt:
-	default:
-		dropped = true
+	if queued != nil {
+		w.noteVideoDrop(monitor)
+		if videoPacketIsKeyframe(queued.kind, queued.payload) && !keyframe {
+			select {
+			case w.video[monitor] <- *queued:
+				w.notifyVideo()
+			default:
+			}
+			return
+		}
+		if !keyframe {
+			return
+		}
 	}
-	if dropped {
-		if w.congest != nil {
-			w.congest.noteDrop()
+	select {
+	case w.video[monitor] <- pkt:
+		w.notifyVideo()
+	default:
+		w.noteVideoDrop(monitor)
+		if keyframe {
+			select {
+			case w.video[monitor] <- pkt:
+				w.notifyVideo()
+			default:
+			}
 		}
-		if w.onVideoDrop != nil {
-			w.onVideoDrop()
-		}
+	}
+	if keyframe {
+		w.stateMu.Lock()
+		w.awaitingKeyframe[monitor] = false
+		w.stateMu.Unlock()
+	}
+}
+
+func (w *packetWriter) noteVideoDrop(monitor int) {
+	w.stateMu.Lock()
+	w.awaitingKeyframe[monitor] = true
+	w.stateMu.Unlock()
+	if w.congest != nil {
+		w.congest.noteDrop()
+	}
+	if w.onVideoDrop != nil {
+		w.onVideoDrop(monitor)
+	}
+}
+
+func (w *packetWriter) notifyVideo() {
+	select {
+	case w.videoNotify <- struct{}{}:
+	default:
 	}
 }
 
@@ -113,6 +202,15 @@ func (w *packetWriter) audioQueued() bool {
 	return len(w.audio) > 0
 }
 
+func (w *packetWriter) videoPending() bool {
+	for i := 0; i < maxMonitorSlots; i++ {
+		if len(w.video[i]) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func (w *packetWriter) drainAudio() bool {
 	for {
 		select {
@@ -133,6 +231,17 @@ func (w *packetWriter) drainAudio() bool {
 	}
 }
 
+func (w *packetWriter) takeVideo() (outboundPacket, bool) {
+	for i := 0; i < maxMonitorSlots; i++ {
+		select {
+		case pkt := <-w.video[i]:
+			return pkt, true
+		default:
+		}
+	}
+	return outboundPacket{}, false
+}
+
 func (w *packetWriter) run(done <-chan struct{}) {
 	for {
 		select {
@@ -142,6 +251,12 @@ func (w *packetWriter) run(done <-chan struct{}) {
 		}
 		if !w.drainAudio() {
 			return
+		}
+		if pkt, ok := w.takeVideo(); ok {
+			if !w.writeVideo(pkt) {
+				return
+			}
+			continue
 		}
 		select {
 		case <-done:
@@ -166,32 +281,36 @@ func (w *packetWriter) run(done <-chan struct{}) {
 			if !w.write(pkt) {
 				return
 			}
-		case pkt := <-w.video:
-			if !w.drainAudio() {
-				return
-			}
-			keyframe := videoPacketIsKeyframe(pkt.kind, pkt.payload)
-			if w.congest != nil && w.congest.shouldSkipVideo(keyframe, w.audioQueued()) {
-				w.congest.noteDrop()
-				if w.onVideoDrop != nil {
-					w.onVideoDrop()
+		case <-w.videoNotify:
+			if pkt, ok := w.takeVideo(); ok {
+				if !w.writeVideo(pkt) {
+					return
 				}
-				continue
-			}
-			start := time.Now()
-			ok := w.write(pkt)
-			elapsed := time.Since(start)
-			if w.congest != nil {
-				w.congest.observeVideoWrite(elapsed, w.audioQueued(), 0)
-			}
-			if !ok {
-				return
-			}
-			if !w.drainAudio() {
-				return
 			}
 		}
 	}
+}
+
+func (w *packetWriter) writeVideo(pkt outboundPacket) bool {
+	if !w.drainAudio() {
+		return false
+	}
+	w.stateMu.Lock()
+	w.writingVideo = true
+	w.stateMu.Unlock()
+	start := time.Now()
+	ok := w.write(pkt)
+	elapsed := time.Since(start)
+	w.stateMu.Lock()
+	w.writingVideo = false
+	w.stateMu.Unlock()
+	if w.congest != nil {
+		w.congest.observeVideoWrite(elapsed, w.audioQueued(), 0)
+	}
+	if !ok {
+		return false
+	}
+	return w.drainAudio()
 }
 
 func (w *packetWriter) writeJSONNow(msg protocol.Message) {

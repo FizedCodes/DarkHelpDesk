@@ -36,6 +36,10 @@ type Server struct {
 	mixer        *mixer.State
 	jpeg         encode.Encoder
 	forceJPEG    bool
+	encoders     map[int]encode.Encoder
+	forceKeys    map[int]bool
+	sentMonitor  map[int]bool
+	activeMon    map[int]bool
 	mu           sync.Mutex
 	writeMu      sync.Mutex
 	running      bool
@@ -81,8 +85,12 @@ func New(opt Options) (*Server, error) {
 		jpeg:     encode.JPEG(),
 		audio:    aud,
 		input:    input.Open(),
-		mixer:    mixer.New(),
-		idleExit: func() { os.Exit(0) },
+		mixer:       mixer.New(),
+		encoders:    map[int]encode.Encoder{},
+		forceKeys:   map[int]bool{},
+		sentMonitor: map[int]bool{},
+		activeMon:   map[int]bool{},
+		idleExit:    func() { os.Exit(0) },
 	}, nil
 }
 
@@ -158,8 +166,8 @@ func (s *Server) handle(conn net.Conn) {
 		s.activeWriter = writer
 	}
 	s.mu.Unlock()
-	writer.onVideoDrop = func() {
-		s.enc.RequestKeyframe()
+	writer.onVideoDrop = func(monitor int) {
+		s.requestMonitorKeyframe(monitor)
 	}
 	go func() {
 		defer diag.Recover("writer")
@@ -243,15 +251,16 @@ func (s *Server) handleMessage(writer *packetWriter, msg protocol.Message) {
 		s.mu.Unlock()
 		if changed {
 			encode.ResetFallback(s.enc)
+			s.resetMonitorEncoders()
 			s.mu.Lock()
 			s.forceJPEG = false
 			s.mu.Unlock()
 		}
-		s.enc.RequestKeyframe()
+		s.requestAllKeyframes()
 	case "ping":
 		writer.sendJSON(protocol.Message{Type: "pong"})
 	case "keyframe":
-		s.enc.RequestKeyframe()
+		s.requestAllKeyframes()
 	case "fallback-jpeg":
 		reason := msg.Reason
 		if reason == "" {
@@ -350,24 +359,16 @@ func (s *Server) handleMessage(writer *packetWriter, msg protocol.Message) {
 	}
 }
 
-type capturedFrame struct {
-	frame   capture.Frame
+type capturedBatch struct {
+	frames  []capture.MonitorFrame
 	monitor string
 	quality int
 	lowData bool
-	sharp   bool
 	fps     int
 }
 
-type encodedFrame struct {
-	kind byte
-	data []byte
-}
-
 func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
-	latestCap := make(chan capturedFrame, 1)
-	latestEnc := make(chan encodedFrame, 1)
-	workers := 1
+	latestCap := make(chan capturedBatch, 1)
 	var wg sync.WaitGroup
 
 	wg.Add(1)
@@ -392,7 +393,6 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 			monitor := s.opt.Monitor
 			low := s.opt.LowData
 			slider := s.opt.Quality
-			sharp := s.opt.SharpText
 			s.mu.Unlock()
 			fps = encode.ClampFPS(fps)
 			if low && fps > 12 {
@@ -401,7 +401,7 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 			if setter, ok := s.cap.(interface{ SetFPS(int) }); ok {
 				setter.SetFPS(fps)
 			}
-			frame, err := s.cap.Capture(monitor)
+			frames, err := s.cap.CaptureMonitors(monitor)
 			if err != nil {
 				if time.Since(lastCaptureErr) >= 2*time.Second {
 					diag.Errorf("capture failed: %v", err)
@@ -409,7 +409,14 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 					writer.sendJSON(protocol.Message{Type: "status", CaptureWarn: "Screen capture failed: " + err.Error()})
 				}
 			} else {
-				if capture.FrameMostlyBlack(frame.BGRA, frame.Width, frame.Height) {
+				black := false
+				for _, item := range frames {
+					if capture.FrameMostlyBlack(item.Frame.BGRA, item.Frame.Width, item.Frame.Height) {
+						black = true
+						break
+					}
+				}
+				if black {
 					if blackSince.IsZero() {
 						blackSince = time.Now()
 					}
@@ -421,7 +428,7 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 				} else {
 					blackSince = time.Time{}
 				}
-				item := capturedFrame{frame: frame, monitor: monitor, quality: slider, lowData: low, sharp: sharp, fps: fps}
+				item := capturedBatch{frames: frames, monitor: monitor, quality: slider, lowData: low, fps: fps}
 				select {
 				case <-latestCap:
 				default:
@@ -446,72 +453,185 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 		}
 	}()
 
-	var encodeWG sync.WaitGroup
-	for i := 0; i < workers; i++ {
-		encodeWG.Add(1)
-		go func() {
-			defer diag.Recover("encode")
-			defer encodeWG.Done()
-			var scaleBuf []byte
-			for item := range latestCap {
-				quality := item.quality
-				if item.lowData && quality > 3 {
-					quality = 3
+	wg.Add(1)
+	go func() {
+		defer diag.Recover("encode")
+		defer wg.Done()
+		scaleBufs := map[int][]byte{}
+		for item := range latestCap {
+			if writer.IsCongested() {
+				continue
+			}
+			quality := item.quality
+			if item.lowData && quality > 3 {
+				quality = 3
+			}
+			s.mu.Lock()
+			forceJPEG := s.forceJPEG
+			s.mu.Unlock()
+			activity := make([]encode.MonitorActivity, len(item.frames))
+			for i, mon := range item.frames {
+				pending := s.keyframePending(mon.Index)
+				encodeNow := capture.ShouldEncodeMonitor(mon.Frame.Dirty, s.monitorSent(mon.Index), pending)
+				activity[i] = encode.MonitorActivity{Active: encodeNow && mon.Frame.Dirty}
+				s.setMonitorActive(mon.Index, activity[i].Active)
+			}
+			shares := encode.AllocateMonitorBitrateShares(activity)
+			tag := item.monitor == "" || item.monitor == "all" || len(item.frames) > 1
+			for i, mon := range item.frames {
+				pending := s.keyframePending(mon.Index)
+				if !capture.ShouldEncodeMonitor(mon.Frame.Dirty, s.monitorSent(mon.Index), pending) {
+					continue
 				}
-				width, height, bgra, nextBuf := encode.ScaleForViewportSharpInto(scaleBuf, item.frame.Width, item.frame.Height, item.frame.BGRA, item.monitor, quality, item.lowData, item.sharp)
-				scaleBuf = nextBuf
-				s.mu.Lock()
-				forceJPEG := s.forceJPEG
-				s.mu.Unlock()
-				encoder := s.enc
-				if forceJPEG {
-					encoder = s.jpeg
-				}
+				width, height, bgra, nextBuf := encode.ScaleMonitorInto(scaleBufs[mon.Index], mon.Frame.Width, mon.Frame.Height, mon.Frame.BGRA, item.lowData)
+				scaleBufs[mon.Index] = nextBuf
+				encoder := s.encoderFor(mon.Index, forceJPEG)
 				if setter, ok := encoder.(interface{ SetLowData(bool) }); ok {
 					setter.SetLowData(item.lowData)
 				}
 				if setter, ok := encoder.(interface{ SetFPS(int) }); ok {
 					setter.SetFPS(item.fps)
 				}
-				encode.SetBitrateScale(encoder, writer.BitrateScale())
+				share := 1.0
+				if i < len(shares) && shares[i] > 0 {
+					share = shares[i]
+				}
+				encode.SetBitrateScale(encoder, writer.BitrateScale()*share)
+				if pending {
+					encoder.RequestKeyframe()
+				}
 				encoded, err := encoder.Encode(width, height, bgra, quality)
 				if err != nil || encoded.Buffering || len(encoded.Bytes) == 0 {
 					continue
 				}
 				kind := protocol.TypeVideo
+				payload := encoded.Bytes
 				if encoded.JPEG {
 					kind = protocol.TypeJPEG
 				}
-				out := encodedFrame{kind: kind, data: encoded.Bytes}
-				select {
-				case <-latestEnc:
-				default:
+				if tag {
+					if encoded.JPEG {
+						kind = protocol.TypeJPEGMonitor
+					} else {
+						kind = protocol.TypeVideoMonitor
+					}
+					payload = protocol.TagMonitorPacket(mon.Index, encoded.Bytes)
 				}
-				select {
-				case latestEnc <- out:
-				default:
-				}
+				writer.sendMonitorVideo(mon.Index, kind, payload)
+				s.markMonitorSent(mon.Index, videoPacketIsKeyframe(kind, payload) || encoded.JPEG)
 			}
-		}()
-	}
-	wg.Add(1)
-	go func() {
-		defer diag.Recover("encode-wait")
-		defer wg.Done()
-		encodeWG.Wait()
-		close(latestEnc)
-	}()
-
-	wg.Add(1)
-	go func() {
-		defer diag.Recover("send-video")
-		defer wg.Done()
-		for item := range latestEnc {
-			writer.sendVideo(item.kind, item.data)
 		}
 	}()
 
 	wg.Wait()
+}
+
+func (s *Server) encoderFor(index int, jpeg bool) encode.Encoder {
+	if jpeg {
+		return s.jpeg
+	}
+	if index <= 0 {
+		return s.enc
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.encoders == nil {
+		s.encoders = map[int]encode.Encoder{}
+	}
+	if enc, ok := s.encoders[index]; ok && enc != nil {
+		return enc
+	}
+	enc := encode.Open()
+	s.encoders[index] = enc
+	return enc
+}
+
+func (s *Server) requestMonitorKeyframe(index int) {
+	s.mu.Lock()
+	if s.forceKeys == nil {
+		s.forceKeys = map[int]bool{}
+	}
+	s.forceKeys[index] = true
+	enc := s.enc
+	extra := s.encoders[index]
+	s.mu.Unlock()
+	if index <= 0 && enc != nil {
+		enc.RequestKeyframe()
+	}
+	if extra != nil {
+		extra.RequestKeyframe()
+	}
+}
+
+func (s *Server) requestAllKeyframes() {
+	s.mu.Lock()
+	if s.forceKeys == nil {
+		s.forceKeys = map[int]bool{}
+	}
+	s.forceKeys[0] = true
+	extras := make([]encode.Encoder, 0, len(s.encoders))
+	for index, enc := range s.encoders {
+		s.forceKeys[index] = true
+		if enc != nil {
+			extras = append(extras, enc)
+		}
+	}
+	enc := s.enc
+	s.mu.Unlock()
+	if enc != nil {
+		enc.RequestKeyframe()
+	}
+	for _, extra := range extras {
+		extra.RequestKeyframe()
+	}
+}
+
+func (s *Server) keyframePending(index int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.forceKeys[index]
+}
+
+func (s *Server) monitorSent(index int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sentMonitor[index]
+}
+
+func (s *Server) markMonitorSent(index int, keyframe bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.sentMonitor == nil {
+		s.sentMonitor = map[int]bool{}
+	}
+	s.sentMonitor[index] = true
+	if keyframe && s.forceKeys != nil {
+		s.forceKeys[index] = false
+	}
+}
+
+func (s *Server) setMonitorActive(index int, active bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.activeMon == nil {
+		s.activeMon = map[int]bool{}
+	}
+	s.activeMon[index] = active
+}
+
+func (s *Server) resetMonitorEncoders() {
+	s.mu.Lock()
+	extras := s.encoders
+	s.encoders = map[int]encode.Encoder{}
+	s.sentMonitor = map[int]bool{}
+	s.forceKeys = map[int]bool{}
+	s.mu.Unlock()
+	for _, enc := range extras {
+		if enc != nil {
+			encode.ResetFallback(enc)
+			enc.RequestKeyframe()
+		}
+	}
 }
 
 func (s *Server) pumpAudio(writer *packetWriter, done <-chan struct{}) {
@@ -691,6 +811,15 @@ func (s *Server) Close() {
 	s.enc.Close()
 	if s.jpeg != nil {
 		s.jpeg.Close()
+	}
+	s.mu.Lock()
+	extras := s.encoders
+	s.encoders = nil
+	s.mu.Unlock()
+	for _, enc := range extras {
+		if enc != nil {
+			enc.Close()
+		}
 	}
 	s.audio.Close()
 	s.cap.Close()

@@ -1188,18 +1188,17 @@ select {
 } /* @layer components */
 
 .desktop-stage-loader {
-  position: absolute;
-  inset: 0;
-  z-index: 30;
+  position: relative;
+  z-index: 5;
   display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 1rem;
-  background: rgba(8, 10, 14, 0.72);
+  align-items: stretch;
+  justify-content: flex-start;
+  padding: 0.35rem 0;
+  background: transparent;
 }
 
 .desktop-stage-loader .stage-loader {
-  width: min(28rem, 100%);
+  width: min(36rem, 100%);
 }
 
 .mobile-landscape-pill {

@@ -8,14 +8,32 @@ type Frame struct {
 	BGRA   []byte
 	X      int
 	Y      int
+	Dirty  bool
+}
+
+// MonitorFrame is one independently captured display.
+type MonitorFrame struct {
+	ID    string
+	Index int
+	Frame Frame
 }
 
 type Capturer interface {
 	Monitors() []protocol.Monitor
 	Capture(monitorID string) (Frame, error)
+	CaptureMonitors(monitorID string) ([]MonitorFrame, error)
 	Close()
 }
 
 func Open() (Capturer, error) {
 	return openPlatform()
+}
+
+func monitorIndexByID(mons []protocol.Monitor, id string) int {
+	for i, mon := range mons {
+		if mon.ID == id {
+			return i
+		}
+	}
+	return 0
 }

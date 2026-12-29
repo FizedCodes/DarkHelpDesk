@@ -45,6 +45,6 @@ describe("RD capture, lock, mixer, and mic bundle", () => {
     expect(mixer).toContain("Auto-duck desktop while speaking");
     expect(mixer).toContain("Voice isolation (fan filter)");
     expect(mixer).not.toContain("friend PC");
-    expect(page).toContain("Sharp Text");
+    expect(page).not.toContain("Sharp Text");
   });
 });

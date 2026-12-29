@@ -70,6 +70,7 @@ type dxgiOutput struct {
 	cache   []byte
 	filled  bool
 	gdi     bool
+	fresh   bool
 }
 
 func openPlatform() (Capturer, error) {
@@ -118,6 +119,44 @@ func (c *dxgiCapturer) Capture(monitorID string) (Frame, error) {
 		c.lastInit = time.Now()
 	}
 	return c.fallback.Capture(monitorID)
+}
+
+func (c *dxgiCapturer) CaptureMonitors(monitorID string) ([]MonitorFrame, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.locked {
+		runtime.LockOSThread()
+		c.locked = true
+	}
+	mons := c.fallback.Monitors()
+	now := time.Now()
+	needInit := c.lastInit.IsZero() || ((!c.ready || c.partial) && DXGIRetryDue(c.lastInit, now, len(mons), c.lastMonitors))
+	if needInit {
+		c.lastInit = now
+		c.lastMonitors = len(mons)
+		if err := c.initLocked(); err != nil {
+			c.ready = c.dxgiOutputCount() > 0
+			c.partial = true
+			c.logMode("gdi-fallback", err)
+		} else {
+			c.ready = true
+			c.partial = c.hasGDIOutputs()
+			if c.partial {
+				c.logMode("dxgi-partial", nil)
+			} else {
+				c.logMode("dxgi-multi", nil)
+			}
+		}
+	}
+	if c.ready {
+		frames, err := c.captureDXGIMonitors(monitorID)
+		if err == nil {
+			return frames, nil
+		}
+		c.partial = true
+		c.lastInit = time.Now()
+	}
+	return c.fallback.CaptureMonitors(monitorID)
 }
 
 func (c *dxgiCapturer) Close() {
@@ -227,7 +266,7 @@ func (c *dxgiCapturer) captureDXGI(monitorID string) (Frame, error) {
 				continue
 			}
 			if selected != nil && out.x == selected.X && out.y == selected.Y {
-				return Frame{Width: frame.Width, Height: frame.Height, BGRA: c.takeSnap(frame.BGRA), X: out.x, Y: out.y}, nil
+				return Frame{Width: frame.Width, Height: frame.Height, BGRA: c.takeSnap(frame.BGRA), X: out.x, Y: out.y, Dirty: frame.Dirty}, nil
 			}
 			continue
 		}
@@ -245,7 +284,7 @@ func (c *dxgiCapturer) captureDXGI(monitorID string) (Frame, error) {
 				continue
 			}
 			if selected != nil && out.x == selected.X && out.y == selected.Y {
-				return Frame{Width: frame.Width, Height: frame.Height, BGRA: c.takeSnap(frame.BGRA), X: out.x, Y: out.y}, nil
+				return Frame{Width: frame.Width, Height: frame.Height, BGRA: c.takeSnap(frame.BGRA), X: out.x, Y: out.y, Dirty: frame.Dirty}, nil
 			}
 			continue
 		}
@@ -259,7 +298,7 @@ func (c *dxgiCapturer) captureDXGI(monitorID string) (Frame, error) {
 		}
 		if selected != nil && out.x == selected.X && out.y == selected.Y && out.width == selected.Width && out.height == selected.Height {
 			matched = true
-			return Frame{Width: out.width, Height: out.height, BGRA: c.takeSnap(out.cache), X: out.x, Y: out.y}, nil
+			return Frame{Width: out.width, Height: out.height, BGRA: c.takeSnap(out.cache), X: out.x, Y: out.y, Dirty: out.fresh}, nil
 		}
 	}
 	if !wantAll && !matched {
@@ -279,7 +318,76 @@ func (c *dxgiCapturer) captureDXGI(monitorID string) (Frame, error) {
 	}
 	c.canvas = c.canvas[:need]
 	CompositeBGRA(c.canvas, width, height, minX, minY, frames)
-	return Frame{Width: width, Height: height, BGRA: c.takeSnap(c.canvas), X: minX, Y: minY}, nil
+	dirty := false
+	for i := range c.outputs {
+		if c.outputs[i].fresh {
+			dirty = true
+			break
+		}
+	}
+	return Frame{Width: width, Height: height, BGRA: c.takeSnap(c.canvas), X: minX, Y: minY, Dirty: dirty}, nil
+}
+
+func (c *dxgiCapturer) captureDXGIMonitors(monitorID string) ([]MonitorFrame, error) {
+	if len(c.outputs) == 0 {
+		return nil, fmt.Errorf("dxgi not ready")
+	}
+	mons := c.fallback.Monitors()
+	wantAll := monitorID == "" || monitorID == "all"
+	firstFrame := false
+	for i := range c.outputs {
+		if !c.outputs[i].gdi && !c.outputs[i].filled {
+			firstFrame = true
+			break
+		}
+	}
+	timeout := uintptr(AcquireTimeoutMS(c.fps, firstFrame))
+	out := make([]MonitorFrame, 0, len(c.outputs))
+	for i := range c.outputs {
+		item := &c.outputs[i]
+		id := monitorIDForRect(mons, item.x, item.y, item.width, item.height)
+		if id == "" && i < len(mons) {
+			id = mons[i].ID
+		}
+		index := monitorIndexByID(mons, id)
+		if !wantAll && id != monitorID {
+			if item.gdi {
+				continue
+			}
+			_ = c.refreshOutput(item, timeout)
+			continue
+		}
+		if item.gdi {
+			frame, err := c.fallback.Capture(id)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, MonitorFrame{ID: id, Index: index, Frame: Frame{Width: frame.Width, Height: frame.Height, BGRA: c.takeSnap(frame.BGRA), X: item.x, Y: item.y, Dirty: frame.Dirty}})
+			continue
+		}
+		if err := c.refreshOutput(item, timeout); err != nil {
+			frame, gdiErr := c.fallback.Capture(id)
+			if gdiErr != nil {
+				return nil, err
+			}
+			item.gdi = true
+			c.partial = true
+			out = append(out, MonitorFrame{ID: id, Index: index, Frame: Frame{Width: frame.Width, Height: frame.Height, BGRA: c.takeSnap(frame.BGRA), X: item.x, Y: item.y, Dirty: frame.Dirty}})
+			continue
+		}
+		if !item.filled || len(item.cache) < item.width*item.height*4 {
+			return nil, fmt.Errorf("dxgi output cache empty")
+		}
+		out = append(out, MonitorFrame{
+			ID:    id,
+			Index: index,
+			Frame: Frame{Width: item.width, Height: item.height, BGRA: c.takeSnap(item.cache), X: item.x, Y: item.y, Dirty: item.fresh},
+		})
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("dxgi monitor %s not duplicated", monitorID)
+	}
+	return out, nil
 }
 
 func monitorIDForRect(mons []protocol.Monitor, x, y, w, h int) string {
@@ -318,6 +426,7 @@ func (c *dxgiCapturer) refreshOutput(out *dxgiOutput, timeout uintptr) error {
 	hr := comCall(out.dup, 8, timeout, uintptr(unsafe.Pointer(&info)), uintptr(unsafe.Pointer(&resource)))
 	code := uint32(hr)
 	if code == dxgiErrorWaitTimeout {
+		out.fresh = false
 		if !out.filled {
 			return fmt.Errorf("dxgi timeout with empty cache")
 		}
@@ -330,6 +439,7 @@ func (c *dxgiCapturer) refreshOutput(out *dxgiOutput, timeout uintptr) error {
 		hr = comCall(out.dup, 8, timeout, uintptr(unsafe.Pointer(&info)), uintptr(unsafe.Pointer(&resource)))
 		code = uint32(hr)
 		if code == dxgiErrorWaitTimeout {
+			out.fresh = false
 			if !out.filled {
 				return fmt.Errorf("dxgi timeout after access lost")
 			}
@@ -386,6 +496,7 @@ func (c *dxgiCapturer) refreshOutput(out *dxgiOutput, timeout uintptr) error {
 		copy(out.cache[y*out.width*4:(y+1)*out.width*4], src[y*int(mapped.RowPitch):y*int(mapped.RowPitch)+out.width*4])
 	}
 	out.filled = true
+	out.fresh = true
 	return nil
 }
 

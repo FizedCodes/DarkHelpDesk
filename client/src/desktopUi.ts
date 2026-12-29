@@ -29,7 +29,7 @@ export function webrtcViewerUsesCrop(engine: "webrtc" | "vnc"): boolean {
   return engine === "vnc";
 }
 
-export const VIEWER_CANVAS_CLASS = "h-full w-full object-contain object-top";
+export const VIEWER_CANVAS_CLASS = "h-full max-h-full w-full object-contain object-center";
 
 export const MIXER_HOLD_MS = 1500;
 
@@ -42,8 +42,9 @@ export function sideBySideLayoutVisible(options: {
   status: string;
   hasFrame: boolean;
 }): boolean {
-  if (!options.sideBySide || !options.hasFrame) return false;
-  return options.status === "Live" || options.status === "Stalled" || options.status === "Disconnected";
+  if (!options.sideBySide) return false;
+  if (options.status === "Connecting" || options.status === "Live" || options.status === "Stalled") return true;
+  return options.status === "Disconnected" && options.hasFrame;
 }
 
 export function nativeCanvasHidden(options: { sideBySide: boolean; showPreview: boolean }): boolean {

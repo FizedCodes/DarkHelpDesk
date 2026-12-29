@@ -1,0 +1,88 @@
+package encode
+
+// MonitorMaxWidth caps an individual display. Standard 1080p stays native;
+// wider panels (4K) and Low-Data mode downscale that monitor only.
+func MonitorMaxWidth(lowData bool) int {
+	if lowData {
+		return 1280
+	}
+	return 1920
+}
+
+// ScaleMonitorInto downscales one monitor when it exceeds the per-display cap.
+func ScaleMonitorInto(dst []byte, width, height int, bgra []byte, lowData bool) (int, int, []byte, []byte) {
+	maxW := MonitorMaxWidth(lowData)
+	if width <= maxW || width <= 0 || height <= 0 {
+		return width, height, bgra, dst
+	}
+	dstW := maxW
+	dstH := height * dstW / width
+	if dstH < 1 {
+		dstH = 1
+	}
+	dstW &^= 1
+	dstH &^= 1
+	if dstW < 2 {
+		dstW = 2
+	}
+	if dstH < 2 {
+		dstH = 2
+	}
+	out := ScaleBGRAInto(dst, width, height, dstW, dstH, bgra)
+	return dstW, dstH, out, out
+}
+
+// MonitorActivity describes one display for shared bitrate allocation.
+type MonitorActivity struct {
+	Active bool
+}
+
+const (
+	activeBitrateShare = 0.80
+	idleBitrateShare   = 0.20
+)
+
+// AllocateMonitorBitrateShares splits the Quality bitrate budget across monitors.
+// A moving display receives about 80% while a static display keeps a small idle share.
+func AllocateMonitorBitrateShares(monitors []MonitorActivity) []float64 {
+	n := len(monitors)
+	if n == 0 {
+		return nil
+	}
+	shares := make([]float64, n)
+	if n == 1 {
+		shares[0] = 1
+		return shares
+	}
+	active := 0
+	for _, mon := range monitors {
+		if mon.Active {
+			active++
+		}
+	}
+	idle := n - active
+	if active == 0 {
+		each := 1 / float64(n)
+		for i := range shares {
+			shares[i] = each
+		}
+		return shares
+	}
+	if idle == 0 {
+		each := 1 / float64(active)
+		for i := range shares {
+			shares[i] = each
+		}
+		return shares
+	}
+	activeEach := activeBitrateShare / float64(active)
+	idleEach := idleBitrateShare / float64(idle)
+	for i, mon := range monitors {
+		if mon.Active {
+			shares[i] = activeEach
+		} else {
+			shares[i] = idleEach
+		}
+	}
+	return shares
+}

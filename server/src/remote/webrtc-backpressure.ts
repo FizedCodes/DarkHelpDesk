@@ -31,11 +31,37 @@ export function isAudioMediaKind(kind: number): boolean {
 }
 
 export function isVideoMediaKind(kind: number): boolean {
-  return kind === MediaKind.jpeg || kind === MediaKind.video || kind === MediaKind.videoH264;
+  return (
+    kind === MediaKind.jpeg ||
+    kind === MediaKind.video ||
+    kind === MediaKind.videoH264 ||
+    kind === MediaKind.jpegMonitor ||
+    kind === MediaKind.videoH264Monitor
+  );
+}
+
+export function monitorPacketIndex(kind: number, payload: Uint8Array): number {
+  if (kind === MediaKind.videoH264Monitor || kind === MediaKind.jpegMonitor) {
+    return payload[0] ?? 0;
+  }
+  return 0;
+}
+
+export function unwrapMonitorPayload(kind: number, payload: Uint8Array): Uint8Array {
+  if (kind === MediaKind.videoH264Monitor || kind === MediaKind.jpegMonitor) {
+    return payload.subarray(1);
+  }
+  return payload;
 }
 
 export function isH264Keyframe(kind: number, payload: Uint8Array): boolean {
-  return kind === MediaKind.videoH264 && (payload[0] ?? 0) === 1;
+  if (kind === MediaKind.videoH264) return (payload[0] ?? 0) === 1;
+  if (kind === MediaKind.videoH264Monitor) return (payload[1] ?? 0) === 1;
+  return false;
+}
+
+export function isJpegMediaKind(kind: number): boolean {
+  return kind === MediaKind.jpeg || kind === MediaKind.jpegMonitor || kind === MediaKind.video;
 }
 
 export function decideAudioRoute(options: {
