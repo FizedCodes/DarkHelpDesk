@@ -135,7 +135,7 @@ async function runScreenshotCapture(
           .then(() => true)
           .catch(() => false);
       }
-    });
+    }, { priority: true });
 
     jobs.patch(job.id, { screenshots: captured.saved, result: { monitors: captured.metadata.monitors } });
     if (cache) {
@@ -153,7 +153,7 @@ async function runScreenshotCapture(
     const message = cleanClixml(err instanceof Error ? err.message : String(err)) || "Screenshot failed";
     if (!remoteCleaned) {
       await ssh
-        .withSsh(host, (conn) => execCommand(conn, powershellCommand(captureCleanupScript(taskName)), { timeoutMs: 30_000 }))
+        .withSsh(host, (conn) => execCommand(conn, powershellCommand(captureCleanupScript(taskName)), { timeoutMs: 30_000, priority: true }), { priority: true })
         .catch(() => undefined);
     }
     await discardEmptySession(session.abs);

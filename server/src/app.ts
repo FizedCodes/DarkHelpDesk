@@ -629,10 +629,14 @@ export function createApp(ctx: AppContext): express.Express {
         return;
       }
       const device = await coalesce(ctx, `device:${host.id}`, () =>
-        ctx.ssh.withSsh(host, async (conn) => {
-          const output = await execCommand(conn, powershellCommand(DEVICE_QUERY_SCRIPT), { timeoutMs: 20_000 });
-          return parseDeviceOutput(output.stdout);
-        }),
+        ctx.ssh.withSsh(
+          host,
+          async (conn) => {
+            const output = await execCommand(conn, powershellCommand(DEVICE_QUERY_SCRIPT), { timeoutMs: 20_000 });
+            return parseDeviceOutput(output.stdout);
+          },
+          { dedupeKey: "device" },
+        ),
       );
       ctx.deviceCache.set(host.id, { at: Date.now(), device });
       ctx.probes.noteLockState(host.id, device.locked);

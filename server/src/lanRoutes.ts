@@ -133,7 +133,7 @@ export function registerLanRoutes(app: Express, ctx: LanRouteContext): void {
           mode === "remove-only"
             ? undefined
             : async (script) =>
-                ctx.ssh.withSsh(host, (conn) => execCommand(conn, powershellCommand(script), { timeoutMs: 45_000 })),
+                ctx.ssh.withSsh(host, (conn) => execCommand(conn, powershellCommand(script), { timeoutMs: 45_000, priority: true }), { priority: true }),
       });
       res.status(result.ok ? 200 : 502).json(result);
     } catch (err) {

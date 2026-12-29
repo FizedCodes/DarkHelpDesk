@@ -271,7 +271,7 @@ export class WebrtcSessionManager {
 
   async clearCache(host: FriendHost): Promise<void> {
     await this.stopHost(host.id);
-    await this.ssh.withSsh(host, (conn) => execCommand(conn, powershellCommand(webrtcClearCacheScript()), { timeoutMs: CLEANUP_TIMEOUT_MS }));
+    await this.ssh.withSsh(host, (conn) => execCommand(conn, powershellCommand(webrtcClearCacheScript()), { timeoutMs: CLEANUP_TIMEOUT_MS, priority: true }), { priority: true });
   }
 
   private async cleanup(host: FriendHost, conn: Client, taskName: string): Promise<boolean> {
@@ -281,7 +281,7 @@ export class WebrtcSessionManager {
       return true;
     } catch {
       try {
-        await this.ssh.withSsh(host, (fresh) => execCommand(fresh, script, { timeoutMs: CLEANUP_TIMEOUT_MS }));
+        await this.ssh.withSsh(host, (fresh) => execCommand(fresh, script, { timeoutMs: CLEANUP_TIMEOUT_MS, priority: true }), { priority: true });
         return true;
       } catch {
         return false;

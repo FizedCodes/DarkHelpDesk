@@ -26,10 +26,14 @@ export function registerProcessRoutes(app: Express, ctx: AppContext): void {
         ? await existing
         : await (() => {
             const pending = ctx.ssh
-              .withSsh(host, async (conn) => {
-                const output = await execCommand(conn, powershellCommand(LOAD_QUERY_SCRIPT), { timeoutMs: 20_000 });
-                return parseLoadOrPartial(`${output.stdout}\n${output.stderr}`);
-              })
+              .withSsh(
+                host,
+                async (conn) => {
+                  const output = await execCommand(conn, powershellCommand(LOAD_QUERY_SCRIPT), { timeoutMs: 20_000 });
+                  return parseLoadOrPartial(`${output.stdout}\n${output.stderr}`);
+                },
+                { dedupeKey: "load" },
+              )
               .finally(() => {
                 if (ctx.inflight.get(`load:${host.id}`) === pending) ctx.inflight.delete(`load:${host.id}`);
               });
@@ -51,10 +55,14 @@ export function registerProcessRoutes(app: Express, ctx: AppContext): void {
         ? await existing
         : await (() => {
             const pending = ctx.ssh
-              .withSsh(host, async (conn, route) => {
-                const output = await execCommand(conn, powershellCommand(PROCESS_QUERY_SCRIPT), { timeoutMs: QUERY_TIMEOUT_MS });
-                return { snapshot: parseProcessOutput(output.stdout), route };
-              })
+              .withSsh(
+                host,
+                async (conn, route) => {
+                  const output = await execCommand(conn, powershellCommand(PROCESS_QUERY_SCRIPT), { timeoutMs: QUERY_TIMEOUT_MS });
+                  return { snapshot: parseProcessOutput(output.stdout), route };
+                },
+                { dedupeKey: "processes" },
+              )
               .finally(() => {
                 if (ctx.inflight.get(key) === pending) ctx.inflight.delete(key);
               });
@@ -84,12 +92,17 @@ export function registerProcessRoutes(app: Express, ctx: AppContext): void {
         res.status(403).json({ error: `${name} (PID ${pid}) is a protected process and cannot be killed`, protected: true });
         return;
       }
-      const outcome = await ctx.ssh.withSsh(host, async (conn) => {
-        const output = await execCommand(conn, powershellCommand(killProcessScript({ pid, tree, expectedName: name })), {
-          timeoutMs: KILL_TIMEOUT_MS,
-        });
-        return parseKillOutput(`${output.stdout}\n${output.stderr}`);
-      });
+      const outcome = await ctx.ssh.withSsh(
+        host,
+        async (conn) => {
+          const output = await execCommand(conn, powershellCommand(killProcessScript({ pid, tree, expectedName: name })), {
+            timeoutMs: KILL_TIMEOUT_MS,
+            priority: true,
+          });
+          return parseKillOutput(`${output.stdout}\n${output.stderr}`);
+        },
+        { priority: true },
+      );
       switch (outcome.status) {
         case "ok":
           res.json({ ok: true, killed: outcome.killed, tree });

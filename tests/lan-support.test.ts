@@ -50,6 +50,7 @@ import {
   runUninstallSupport,
   silentUninstallCommand,
 } from "../server/src/uninstallSupport.js";
+import { decodeRemotePowerShell } from "../server/src/ssh/client.js";
 import { makeTempEnv, sampleHost } from "./helpers.js";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -282,7 +283,8 @@ describe("LAN sliding expiry", () => {
       { touchLastConnected: async (_id: string, iso: string) => saved.push(iso) },
       async (_conn, command) => {
         calls.push(command.command);
-        expect(command.stdin?.length ?? 0).toBeGreaterThan(20);
+        expect(command.command).toContain("-EncodedCommand");
+        expect(decodeRemotePowerShell(command)).toContain("lan-last-seen");
       },
     );
     expect(calls[0]).toContain("-EncodedCommand");

@@ -177,12 +177,12 @@ async function runSilentAction(
           jobs.append(job.id, formatted);
           void liveLog.append(formatted);
         },
-        { timeoutMs: SILENT_ACTION_TIMEOUT_MS },
+        { timeoutMs: SILENT_ACTION_TIMEOUT_MS, priority: true },
       );
       if (result.code && result.code !== 0) {
         throw new Error(`Silent action exited with code ${result.code}`);
       }
-    });
+    }, { priority: true });
     await emit("Silent action finished");
     await liveLog.append(formatBanner("END", "ACTION", host));
     return jobs.finish(job.id, "succeeded")!;
@@ -238,11 +238,11 @@ async function runVisibleAction(
         throw new Error(started.stderr.trim() || started.stdout.trim() || "Failed to start visible action");
       }
       await emit("Visible window launched on the remote desktop");
-      const cleanup = await execCommand(conn, powershellCommand(visibleCleanup(taskName), { watchdogMs: powershellWatchdogMs(CLEANUP_TIMEOUT_MS) }), { timeoutMs: CLEANUP_TIMEOUT_MS });
+      const cleanup = await execCommand(conn, powershellCommand(visibleCleanup(taskName), { watchdogMs: powershellWatchdogMs(CLEANUP_TIMEOUT_MS) }), { timeoutMs: CLEANUP_TIMEOUT_MS, priority: true });
       if (cleanup.stdout.trim()) {
         await emit(cleanup.stdout.trim());
       }
-    });
+    }, { priority: true });
     await emit("Scheduled task removed");
     await liveLog.append(formatBanner("END", "ACTION", host));
     return jobs.finish(job.id, "succeeded")!;
@@ -250,8 +250,8 @@ async function runVisibleAction(
     const message = err instanceof Error ? err.message : String(err);
     try {
       await ssh.withSsh(host, async (conn) => {
-        await execCommand(conn, powershellCommand(visibleCleanup(taskName), { watchdogMs: powershellWatchdogMs(CLEANUP_TIMEOUT_MS) }), { timeoutMs: CLEANUP_TIMEOUT_MS });
-      });
+        await execCommand(conn, powershellCommand(visibleCleanup(taskName), { watchdogMs: powershellWatchdogMs(CLEANUP_TIMEOUT_MS) }), { timeoutMs: CLEANUP_TIMEOUT_MS, priority: true });
+      }, { priority: true });
     } catch {
       // Best-effort cleanup if the first session already failed.
     }

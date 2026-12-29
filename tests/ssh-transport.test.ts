@@ -15,11 +15,13 @@ import {
   CMD_EXE_MAX_COMMAND_LINE,
   connectSsh,
   decodePowerShellStdin,
+  decodeRemotePowerShell,
   encodePowerShell,
   execCommand,
   execStream,
   MAX_REMOTE_COMMAND_LENGTH,
   openForward,
+  POWERSHELL_DIRECT_B64_LIMIT,
   POWERSHELL_STDIN_LOADER,
   powershellCommand,
   wrapPowerShellWatchdog,
@@ -57,17 +59,15 @@ describe("universal PowerShell self-exit watchdog", () => {
     const wrapped = wrapPowerShellWatchdog("Write-Output 1");
     expect(wrapped).toBe("Write-Output 1");
     expect(wrapped).not.toContain("System.Threading.Timer");
-    expect(decodePowerShellStdin(powershellCommand("Write-Output 1").stdin ?? "")).toBe(wrapped);
+    expect(decodeRemotePowerShell(powershellCommand("Write-Output 1"))).toBe(wrapped);
   });
 
   it("keeps a leading param() block first and does not inject a timer", () => {
     const wrapped = wrapPowerShellWatchdog("param([string]$Name)\nWrite-Output $Name", 310_000);
     expect(wrapped.startsWith("param([string]$Name)")).toBe(true);
     expect(wrapped).not.toContain("System.Threading.Timer");
-    expect(decodePowerShellStdin(powershellCommand("Write-Output scan", { watchdogMs: 610_000 }).stdin ?? "")).toBe(
-      "Write-Output scan",
-    );
-    expect(decodePowerShellStdin(scanCommand("Write-Output scan").stdin ?? "")).toContain("Write-Output scan");
+    expect(decodeRemotePowerShell(powershellCommand("Write-Output scan", { watchdogMs: 610_000 }))).toBe("Write-Output scan");
+    expect(decodeRemotePowerShell(scanCommand("Write-Output scan"))).toContain("Write-Output scan");
   });
 });
 
@@ -78,36 +78,53 @@ describe("remote PowerShell transport vs cmd.exe's 8,191-character limit", () =>
     expect(oldLength(REMOTE_SCRIPTS.silentScan)).toBeGreaterThan(CMD_EXE_MAX_COMMAND_LINE);
   });
 
-  it.each(Object.entries(REMOTE_SCRIPTS))("%s: command line stays short and the script travels intact over stdin", (_name, script) => {
+  it.each(Object.entries(REMOTE_SCRIPTS))("%s: stays within cmd.exe limits and delivers the script intact", (_name, script) => {
     const remote = powershellCommand(script);
-    expect(remote.command.length).toBeLessThan(1500);
+    const encoded = encodePowerShell(script);
     expect(remote.command.length).toBeLessThanOrEqual(MAX_REMOTE_COMMAND_LENGTH);
-    expect(remote.command).not.toContain(encodePowerShell(script));
-    expect(decodePowerShellStdin(remote.stdin ?? "")).toContain(script);
-    expect(decodePowerShellStdin(remote.stdin ?? "")).not.toContain("System.Threading.Timer");
+    expect(decodeRemotePowerShell(remote)).toContain(script);
+    expect(decodeRemotePowerShell(remote)).not.toContain("System.Threading.Timer");
+    if (encoded.length <= POWERSHELL_DIRECT_B64_LIMIT) {
+      expect(remote.stdin).toBeUndefined();
+      expect(remote.command).toContain("-InputFormat None");
+      expect(remote.command).toContain(encoded);
+    } else {
+      expect(remote.command.length).toBeLessThan(1500);
+      expect(remote.command).not.toContain(encoded);
+      expect(remote.stdin).toBe(`${encoded}\n`);
+      expect(decodePowerShellStdin(remote.stdin ?? "")).toContain(script);
+    }
   });
 
-  it("keeps the command line constant no matter how large the script is (50k+ chars)", () => {
+  it("sends oversized scripts over the timeout-guarded stdin loader", () => {
     const huge = `$x = @'\n${"A".repeat(50_000)}\n'@\nWrite-Output $x.Length`;
     const small = powershellCommand("Write-Output 1");
     const big = powershellCommand(huge);
-    expect(big.command).toBe(small.command);
+    expect(small.stdin).toBeUndefined();
+    expect(small.command).toContain("-InputFormat None");
+    expect(big.command).not.toBe(small.command);
     expect(big.command.length).toBeLessThan(CMD_EXE_MAX_COMMAND_LINE);
     expect(decodePowerShellStdin(big.stdin ?? "")).toContain(huge);
-    expect(scanCommand(huge).command).toBe(small.command);
+    expect(scanCommand(huge).command).toBe(big.command);
   });
 
   it("uses a loader that is safe under cmd.exe and PowerShell default shells and never opens a window", () => {
-    const { command } = powershellCommand("Write-Output 1");
-    expect(command).toMatch(/^powershell\.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -OutputFormat Text -EncodedCommand [A-Za-z0-9+/=]+$/);
-    expect(command).not.toMatch(/["'%^&|<>$`]/);
-    expect(command).not.toMatch(/-File|\.ps1|-WindowStyle/i);
+    const short = powershellCommand("Write-Output 1");
+    expect(short.command).toMatch(
+      /^powershell\.exe -InputFormat None -NoProfile -NonInteractive -ExecutionPolicy Bypass -OutputFormat Text -EncodedCommand [A-Za-z0-9+/=]+$/,
+    );
+    expect(short.command).not.toMatch(/["'%^&|<>$`]/);
+    expect(short.command).not.toMatch(/-File|\.ps1|-WindowStyle/i);
+    const huge = powershellCommand(`Write-Output '${"Z".repeat(4000)}'`);
+    expect(huge.command).toMatch(/^powershell\.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -OutputFormat Text -EncodedCommand [A-Za-z0-9+/=]+$/);
     expect(POWERSHELL_STDIN_LOADER).toContain("$ProgressPreference = 'SilentlyContinue'");
-    expect(POWERSHELL_STDIN_LOADER).toContain("[Console]::In.ReadToEnd()");
+    expect(POWERSHELL_STDIN_LOADER).toContain("ReadLineAsync()");
+    expect(POWERSHELL_STDIN_LOADER).toContain("Wait(5000)");
+    expect(POWERSHELL_STDIN_LOADER).not.toContain("ReadToEnd()");
     expect(POWERSHELL_STDIN_LOADER).not.toContain("System.Threading.Timer");
   });
 
-  it("execCommand pipes the script on stdin then EOF, and refuses an over-long command line before sending it", async () => {
+  it("execCommand pipes oversized scripts on stdin then EOF, and refuses an over-long command line before sending it", async () => {
     const conn = createFakeConn((script) => ({ stdout: script.includes("hello") ? "ok" : "?" }));
     const result = await execCommand(conn, powershellCommand(`Write-Output 'hello'\n${"# pad\n".repeat(5000)}`));
     expect(result).toMatchObject({ stdout: "ok", code: 0 });
@@ -132,8 +149,9 @@ const pwsh = ["pwsh", "/tmp/pwsh/pwsh"].find((bin) => spawnSync(bin, ["-NoProfil
 
 describe.skipIf(!pwsh)("stdin loader against a real PowerShell", () => {
   const run = (script: string) => {
-    const args = powershellCommand(script).command.split(" ").slice(1);
-    return spawnSync(pwsh as string, args, { input: powershellCommand(script).stdin, encoding: "utf8" });
+    const remote = powershellCommand(script);
+    const args = remote.command.split(" ").slice(1);
+    return spawnSync(pwsh as string, args, { input: remote.stdin, encoding: "utf8" });
   };
 
   it("runs multi-line scripts (here-strings, else on its own line, unicode) and preserves exit codes", () => {

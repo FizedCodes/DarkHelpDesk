@@ -219,7 +219,7 @@ export function registerRemoteRoutes(app: Express, ctx: AppContext, remote: Remo
   app.get("/api/hosts/:id/vnc/monitors", async (req, res, next) => {
     try {
       const host = await requireHost(ctx, String(req.params.id));
-      const monitors = await ctx.ssh.withSsh(host, (conn) => queryRemoteMonitors(conn, { host, ssh: ctx.ssh }));
+      const monitors = await ctx.ssh.withSsh(host, (conn) => queryRemoteMonitors(conn, { host, ssh: ctx.ssh }), { priority: true });
       res.json({ monitors });
     } catch (err) {
       next(err);
@@ -230,7 +230,9 @@ export function registerRemoteRoutes(app: Express, ctx: AppContext, remote: Remo
     try {
       const host = await requireHost(ctx, String(req.params.id));
       const remotePath = normalizeRemotePath(typeof req.query.path === "string" ? req.query.path : "C:\\");
-      const entries = await ctx.ssh.withSsh(host, (conn) => withSftp(conn, (sftp) => sftpList(sftp, remotePath)));
+      const entries = await ctx.ssh.withSsh(host, (conn) => withSftp(conn, (sftp) => sftpList(sftp, remotePath)), {
+        dedupeKey: `files:${remotePath}`,
+      });
       res.json(listingPayload(remotePath, entries));
     } catch (err) {
       next(err);
@@ -255,7 +257,7 @@ export function registerRemoteRoutes(app: Express, ctx: AppContext, remote: Remo
         const places = await ctx.ssh.withSsh(host, async (conn) => {
           const result = await execCommand(conn, powershellCommand(PLACES_SCRIPT), { timeoutMs: 20_000 });
           return parsePlacesOutput(result.stdout);
-        });
+        }, { dedupeKey: "places" });
         res.json({
           pins: places.pins.length > 0 ? places.pins : fallback.pins,
           drives: places.drives.length > 0 ? places.drives : fallback.drives,
@@ -334,6 +336,7 @@ Write-Output 'Root=C:\\'
           res.setHeader("Content-Length", String(stat.size));
           await sftpPipeFile(sftp, remotePath, res);
         }),
+        { priority: true },
       );
     } catch (err) {
       next(err);
@@ -351,6 +354,7 @@ Write-Output 'Root=C:\\'
       }
       const bytes = await ctx.ssh.withSsh(host, (conn) =>
         withSftp(conn, (sftp) => sftpWriteFromStream(sftp, remotePath, req, MAX_TRANSFER_BYTES)),
+        { priority: true },
       );
       res.json({ ok: true, path: remotePath, bytes });
     } catch (err) {
@@ -365,7 +369,7 @@ Write-Output 'Root=C:\\'
       const toName = String(req.body?.toName ?? "");
       const parent = fromPath.slice(0, fromPath.lastIndexOf("\\")) || fromPath;
       const toPath = joinRemotePath(parent.endsWith(":") ? `${parent}\\` : parent, toName);
-      await ctx.ssh.withSsh(host, (conn) => withSftp(conn, (sftp) => sftpRename(sftp, fromPath, toPath)));
+      await ctx.ssh.withSsh(host, (conn) => withSftp(conn, (sftp) => sftpRename(sftp, fromPath, toPath)), { priority: true });
       res.json({ ok: true, path: toPath });
     } catch (err) {
       next(err);
@@ -381,6 +385,7 @@ Write-Output 'Root=C:\\'
           const stat = await sftpStat(sftp, remotePath);
           await sftpDelete(sftp, remotePath, stat.isDirectory);
         }),
+        { priority: true },
       );
       res.json({ ok: true });
     } catch (err) {
@@ -392,7 +397,7 @@ Write-Output 'Root=C:\\'
     try {
       const host = await requireHost(ctx, String(req.params.id));
       const remotePath = normalizeRemotePath(String(req.body?.path ?? ""));
-      await ctx.ssh.withSsh(host, (conn) => withSftp(conn, (sftp) => sftpMkdir(sftp, remotePath)));
+      await ctx.ssh.withSsh(host, (conn) => withSftp(conn, (sftp) => sftpMkdir(sftp, remotePath)), { priority: true });
       res.json({ ok: true, path: remotePath });
     } catch (err) {
       next(err);
@@ -468,11 +473,14 @@ Write-Output 'Root=C:\\'
   app.post("/api/hosts/:id/network-check", async (req, res, next) => {
     try {
       const host = await requireHost(ctx, String(req.params.id));
-      const result = await ctx.ssh.withSsh(host, (conn) =>
-        runNetworkCheck(conn, {
-          zerotierIp: host.zerotierIp,
-          socks5Enabled: ctx.dashboard.getSocks5().enabled,
-        }),
+      const result = await ctx.ssh.withSsh(
+        host,
+        (conn) =>
+          runNetworkCheck(conn, {
+            zerotierIp: host.zerotierIp,
+            socks5Enabled: ctx.dashboard.getSocks5().enabled,
+          }),
+        { dedupeKey: "network" },
       );
       res.json({ result });
     } catch (err) {
@@ -486,7 +494,7 @@ Write-Output 'Root=C:\\'
       const gateway = await ctx.ssh.withSsh(host, async (conn) => {
         const result = await execCommand(conn, powershellCommand(GATEWAY_SCRIPT), { timeoutMs: 20_000 });
         return result.stdout.trim() || null;
-      });
+      }, { dedupeKey: "gateway" });
       res.json({ gateway });
     } catch (err) {
       next(err);

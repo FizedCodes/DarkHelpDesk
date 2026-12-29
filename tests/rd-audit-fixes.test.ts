@@ -21,10 +21,12 @@ describe("audit leak and reliability fixes", () => {
     vi.restoreAllMocks();
   });
 
-  it("reads stdin in the shared loader without a PowerShell timer ScriptBlock", () => {
-    expect(POWERSHELL_STDIN_WATCHDOG_MS).toBe(20_000);
+  it("reads oversized stdin with a 5s timeout and no PowerShell timer ScriptBlock", () => {
+    expect(POWERSHELL_STDIN_WATCHDOG_MS).toBe(5_000);
     expect(POWERSHELL_STDIN_LOADER).toContain("$ProgressPreference = 'SilentlyContinue'");
-    expect(POWERSHELL_STDIN_LOADER).toContain("[Console]::In.ReadToEnd()");
+    expect(POWERSHELL_STDIN_LOADER).toContain("ReadLineAsync()");
+    expect(POWERSHELL_STDIN_LOADER).toContain("Wait(5000)");
+    expect(POWERSHELL_STDIN_LOADER).not.toContain("ReadToEnd()");
     expect(POWERSHELL_STDIN_LOADER).not.toContain("System.Threading.Timer");
     expect(POWERSHELL_STDIN_LOADER).not.toContain("Register-ObjectEvent");
   });

@@ -288,13 +288,13 @@ async function executeRunFile(
     const script = runFileCleanupScript(workDir, taskName);
     try {
       await ssh.withSsh(host, async (conn) => {
-        await execCommand(conn, powershellCommand(script, { watchdogMs: 30_000 }), { timeoutMs: 30_000 });
-      });
+        await execCommand(conn, powershellCommand(script, { watchdogMs: 30_000 }), { timeoutMs: 30_000, priority: true });
+      }, { priority: true });
     } catch {
       try {
         await ssh.withSsh(host, async (conn) => {
-          await execCommand(conn, powershellCommand(script, { watchdogMs: 30_000 }), { timeoutMs: 30_000 });
-        });
+          await execCommand(conn, powershellCommand(script, { watchdogMs: 30_000 }), { timeoutMs: 30_000, priority: true });
+        }, { priority: true });
       } catch {
         await emit("Remote temp cleanup retry failed");
       }
@@ -347,7 +347,7 @@ async function executeRunFile(
           jobs.append(job.id, formatted);
           void liveLog.append(formatted);
         },
-        { timeoutMs: RUN_FILE_TIMEOUT_MS },
+        { timeoutMs: RUN_FILE_TIMEOUT_MS, priority: true },
       );
       exitCode = result.code;
       const reported = [...stdout].reverse().find((line) => /^Exit code:\s*-?\d+/.test(line));
@@ -355,7 +355,7 @@ async function executeRunFile(
         const parsed = Number(reported.replace(/^Exit code:\s*/, ""));
         if (Number.isFinite(parsed)) exitCode = parsed;
       }
-    });
+    }, { priority: true });
 
     const durationMs = Date.now() - started;
     const ok = exitCode === 0 || exitCode === null;

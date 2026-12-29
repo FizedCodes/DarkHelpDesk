@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 import { Writable } from "node:stream";
 import type { Client } from "ssh2";
-import { decodePowerShellStdin, POWERSHELL_STDIN_LOADER } from "../server/src/ssh/client.js";
+import { decodeRemotePowerShell } from "../server/src/ssh/client.js";
 
 export type FakeResult = { stdout?: string; stderr?: string; code?: number } | Error | "hang";
 
@@ -17,10 +17,7 @@ export interface FakeConn extends EventEmitter {
 }
 
 export function decodeScript(command: string, stdin = ""): string {
-  const match = command.match(/-EncodedCommand (\S+)/);
-  if (!match) return command;
-  const decoded = Buffer.from(match[1], "base64").toString("utf16le");
-  return decoded === POWERSHELL_STDIN_LOADER ? decodePowerShellStdin(stdin) : decoded;
+  return decodeRemotePowerShell(command, stdin);
 }
 
 /** Minimal ssh2 Client double: records decoded PowerShell and answers via `handler`. */
@@ -42,7 +39,7 @@ export function createFakeConn(handler: (script: string) => FakeResult = () => (
         stdin += chunk.toString();
         return true;
       },
-      // Like PowerShell reading `[Console]::In.ReadToEnd()`, nothing runs until stdin hits EOF.
+      // Direct -EncodedCommand runs after stdin EOF; oversized scripts wait for the payload line.
       end: (chunk?: string | Buffer) => {
         if (eof) return;
         eof = true;
