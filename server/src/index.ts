@@ -5,8 +5,10 @@ import { loadEnv } from "./env.js";
 import { attachVncBridge, createVncWss, upgradeVnc } from "./remote/bridge.js";
 import { attachWebrtcBridge, createWebrtcWss, upgradeWebrtc } from "./remote/webrtc-bridge.js";
 import { proxyPreviewUpgrade, proxyTunnelUpgrade } from "./remote/proxy.js";
+import { installServerLogging } from "./logs/serverLog.js";
 
 async function main(): Promise<void> {
+  installServerLogging();
   const env = loadEnv();
   const ctx = await createContext(env);
   const app = createApp(ctx);

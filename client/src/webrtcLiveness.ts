@@ -5,6 +5,10 @@ export const FIRST_FRAME_KEYFRAME_MS = 4000;
 export const KEYFRAME_DEBOUNCE_MS = 750;
 export const HEALTHY_RESET_MS = 20_000;
 export const STATS_INTERVAL_MS = 1000;
+export const DECODE_LAG_HOLD_MS = 1000;
+export const DECODE_LAG_MIN_FRAMES = 5;
+export const DECODE_LAG_MAX_FRAMES = 10;
+export const DECODE_LAG_MS = 1000;
 
 export type MediaTransport = "webrtc" | "ws";
 
@@ -58,6 +62,78 @@ export function shouldRequestKeyframe(options: { now: number; lastRequestAt: num
   return options.now - options.lastRequestAt >= debounceMs;
 }
 
+export function decodeFrameGap(received: number, decoded: number): number {
+  return Math.max(0, received - decoded);
+}
+
+export function decodeLagFrameThreshold(fps = 1): number {
+  const rate = Number.isFinite(fps) && fps > 0 ? fps : 1;
+  const oneSecondFrames = Math.max(1, Math.round(rate));
+  return Math.max(DECODE_LAG_MIN_FRAMES, Math.min(DECODE_LAG_MAX_FRAMES, oneSecondFrames));
+}
+
+export function estimateDecodeLagMs(options: { gap: number; fps?: number; queueSize?: number }): number {
+  const frames = Math.max(options.gap, options.queueSize ?? 0);
+  if (frames <= 0) return 0;
+  const fps = options.fps != null && options.fps > 0 ? options.fps : 1;
+  return Math.round((frames / fps) * 1000);
+}
+
+export function decodeLagDecision(options: {
+  now: number;
+  received: number;
+  decoded: number;
+  decodeQueueSize?: number;
+  fps?: number;
+  lagSince: number;
+  lastResyncAt: number;
+  holdMs?: number;
+  debounceMs?: number;
+}): { lagging: boolean; resync: boolean; lagSince: number; gap: number; lagMs: number; threshold: number } {
+  const gap = decodeFrameGap(options.received, options.decoded);
+  const queueSize = Math.max(0, options.decodeQueueSize ?? 0);
+  const threshold = decodeLagFrameThreshold(options.fps ?? 1);
+  const lagMs = estimateDecodeLagMs({ gap, fps: options.fps, queueSize });
+  const lagging = gap >= threshold || queueSize >= threshold || lagMs >= DECODE_LAG_MS;
+  if (!lagging) {
+    return { lagging: false, resync: false, lagSince: 0, gap, lagMs, threshold };
+  }
+  const lagSince = options.lagSince > 0 ? options.lagSince : options.now;
+  const holdMs = options.holdMs ?? DECODE_LAG_HOLD_MS;
+  const held = options.now - lagSince >= holdMs;
+  const resync = held && shouldRequestKeyframe({ now: options.now, lastRequestAt: options.lastResyncAt, debounceMs: options.debounceMs });
+  return { lagging: true, resync, lagSince, gap, lagMs, threshold };
+}
+
+export function decodeCatchingUp(options: {
+  received?: number;
+  decoded?: number;
+  decodeQueueSize?: number;
+  lagMs?: number;
+  catchingUp?: boolean;
+  fps?: number;
+}): boolean {
+  const gap = decodeFrameGap(options.received ?? 0, options.decoded ?? 0);
+  const threshold = decodeLagFrameThreshold(options.fps ?? 1);
+  if (gap >= threshold) return true;
+  if ((options.decodeQueueSize ?? 0) >= threshold) return true;
+  if ((options.lagMs ?? 0) >= DECODE_LAG_MS) return true;
+  return Boolean(options.catchingUp) && (gap > 0 || (options.decodeQueueSize ?? 0) > 0);
+}
+
+export function shouldResyncOnVisible(options: { wasHidden: boolean; visible: boolean }): boolean {
+  return options.wasHidden && options.visible;
+}
+
+export function shouldSkipVideoDraw(hidden: boolean): boolean {
+  return hidden;
+}
+
+export function rebaselineDecodeCounters(received: number, decoded: number): { received: number; decoded: number; gap: number } {
+  const next = Math.max(received, decoded);
+  return { received: next, decoded: next, gap: 0 };
+}
+
 export function statsSnapshot(options: {
   decodedByMonitor: Record<number, number>;
   bytes: number;
@@ -66,6 +142,8 @@ export function statsSnapshot(options: {
   received?: number;
   decoded?: number;
   decodeErrors?: number;
+  decodeQueueSize?: number;
+  catchingUp?: boolean;
 }): {
   fps: number;
   mbps: number;
@@ -74,6 +152,10 @@ export function statsSnapshot(options: {
   received?: number;
   decoded?: number;
   decodeErrors?: number;
+  gap?: number;
+  lagMs?: number;
+  decodeQueueSize?: number;
+  catchingUp?: boolean;
 } {
   const elapsed = Math.max(0.001, options.elapsedMs / 1000);
   const fpsByMonitor: Record<number, number> = {};
@@ -91,6 +173,14 @@ export function statsSnapshot(options: {
     received: options.received,
     decoded: options.decoded,
     decodeErrors: options.decodeErrors,
+    gap: decodeFrameGap(options.received ?? 0, options.decoded ?? 0),
+    lagMs: estimateDecodeLagMs({
+      gap: decodeFrameGap(options.received ?? 0, options.decoded ?? 0),
+      fps,
+      queueSize: options.decodeQueueSize,
+    }),
+    decodeQueueSize: options.decodeQueueSize,
+    catchingUp: options.catchingUp,
   };
 }
 

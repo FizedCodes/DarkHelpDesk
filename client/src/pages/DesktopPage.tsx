@@ -15,7 +15,8 @@ import { createReconnectController, VIEWER_REPLACED_MESSAGE, type ReconnectContr
 import { remoteDesktopProgressDetail } from "../webrtcTransport";
 import { closeDesktopAudio, desktopAudioState, subscribeDesktopAudioState, unlockDesktopAudio } from "../desktopAudio";
 import { primaryMonitorId, shouldShowUnmutePrompt } from "../desktopInput";
-import { MIXER_SLIDER_DEBOUNCE_MS, VIEWER_CANVAS_CLASS, canRefreshDisplays, formatLiveStats, holdMixerControls, mixerControlHeld, mixerDeltaMessages, mixerSliderOnlyChange, monitorPickerVisible, nativeCanvasHidden, readClickToTrack, sideBySideLayoutVisible, vncLiveStats, webrtcViewerUsesCrop, writeClickToTrack } from "../desktopUi";
+import { MIXER_SLIDER_DEBOUNCE_MS, VIEWER_CANVAS_CLASS, canRefreshDisplays, formatLiveStats, holdMixerControls, liveViewerStatusLabel, mixerControlHeld, mixerDeltaMessages, mixerSliderOnlyChange, monitorPickerVisible, nativeCanvasHidden, readClickToTrack, sideBySideLayoutVisible, vncLiveStats, webrtcViewerUsesCrop, writeClickToTrack } from "../desktopUi";
+import { decodeCatchingUp } from "../webrtcLiveness";
 import { withHostParam } from "../hostQuery";
 import {
   formatHotkey,
@@ -116,7 +117,19 @@ export function DesktopPage({
   const [streamerLocked, setStreamerLocked] = useState<boolean | null>(null);
   const [wideViewport, setWideViewport] = useState(() => (typeof window === "undefined" ? true : window.innerWidth >= 1024));
   const [transport, setTransport] = useState<"webrtc" | "ws" | null>(null);
-  const [liveStats, setLiveStats] = useState<{ fps: number; mbps: number; codec?: string; fpsByMonitor?: Record<number, number>; received?: number; decoded?: number; decodeErrors?: number } | null>(null);
+  const [liveStats, setLiveStats] = useState<{
+    fps: number;
+    mbps: number;
+    codec?: string;
+    fpsByMonitor?: Record<number, number>;
+    received?: number;
+    decoded?: number;
+    decodeErrors?: number;
+    gap?: number;
+    lagMs?: number;
+    decodeQueueSize?: number;
+    catchingUp?: boolean;
+  } | null>(null);
   const [audioSuspended, setAudioSuspended] = useState(false);
   const [localMuted, setLocalMuted] = useState(false);
   const [clipboardOpen, setClipboardOpen] = useState(false);
@@ -1143,6 +1156,17 @@ export function DesktopPage({
   const canDisconnect = Boolean(sessionId) || connecting || status === "Live" || status === "Stalled";
   const frozen = status === "Disconnected";
   const live = status === "Live";
+  const catchingUp = Boolean(
+    liveStats &&
+      decodeCatchingUp({
+        received: liveStats.received,
+        decoded: liveStats.decoded,
+        decodeQueueSize: liveStats.decodeQueueSize,
+        lagMs: liveStats.lagMs,
+        catchingUp: liveStats.catchingUp,
+        fps: liveStats.fps,
+      }),
+  );
   const showPreview = preview && !live && status !== "Stalled" && !(status === "Disconnected" && hasFrame);
   const showSideBySide = sideBySideLayoutVisible({ sideBySide, status, hasFrame });
   const showNativeTiles = nativeTiles && (live || status === "Stalled" || status === "Connecting" || connecting || (status === "Disconnected" && hasFrame));
@@ -1236,7 +1260,25 @@ export function DesktopPage({
             ☰
           </button>
         </div>
-      ) : (
+      ) : null}
+      {mobile && (live || status === "Stalled") ? (
+        <div className="rd-status-row">
+          <span className={`status-pill ${catchingUp ? "status-pill-catching" : "status-pill-live"}`}>
+            {liveViewerStatusLabel({
+              live,
+              catchingUp,
+              engine,
+              transport,
+              status,
+              showPreview,
+              replacedByViewer,
+              replacedMessage: VIEWER_REPLACED_MESSAGE,
+            })}
+          </span>
+          {liveStats ? <span className={`status-pill ${catchingUp ? "status-pill-catching" : "status-pill-live"}`}>{formatLiveStats(liveStats.fps, liveStats.mbps, liveStats.codec ?? "JPEG", liveStats)}</span> : null}
+        </div>
+      ) : null}
+      {!mobile ? (
       <div className="flex flex-wrap items-center gap-2">
         <div className="engine-toggle" role="group" aria-label="Remote Desktop engine">
           <button className={engine === "webrtc" ? "active" : ""} onClick={() => setEngine("webrtc")}>
@@ -1355,25 +1397,22 @@ export function DesktopPage({
           </button>
         ) : null}
       </div>
-      )}
+      ) : null}
       {!mobile ? (
         <div className="rd-status-row">
-          <span className={`status-pill ${live ? "status-pill-live" : showPreview ? "status-pill-preview" : `status-pill-${status.toLowerCase()}`}`}>
-            {live
-              ? `Live ${engine === "webrtc" ? (transport === "ws" ? "WebRTC (WS relay)" : "WebRTC") : "VNC"} Connected`
-              : showPreview
-                ? "Preview · Disconnected"
-                : status === "Connecting"
-                  ? "● Connecting"
-                  : status === "Stalled"
-                    ? "Stalled · Reconnecting..."
-                    : status === "Disconnected"
-                      ? replacedByViewer
-                        ? VIEWER_REPLACED_MESSAGE
-                        : "● Disconnected"
-                      : "Idle"}
+          <span className={`status-pill ${catchingUp ? "status-pill-catching" : live ? "status-pill-live" : showPreview ? "status-pill-preview" : `status-pill-${status.toLowerCase()}`}`}>
+            {liveViewerStatusLabel({
+              live,
+              catchingUp,
+              engine,
+              transport,
+              status,
+              showPreview,
+              replacedByViewer,
+              replacedMessage: VIEWER_REPLACED_MESSAGE,
+            })}
           </span>
-          {(live || status === "Stalled") && liveStats ? <span className="status-pill status-pill-live">{formatLiveStats(liveStats.fps, liveStats.mbps, liveStats.codec ?? "JPEG", liveStats)}</span> : null}
+          {(live || status === "Stalled") && liveStats ? <span className={`status-pill ${catchingUp ? "status-pill-catching" : "status-pill-live"}`}>{formatLiveStats(liveStats.fps, liveStats.mbps, liveStats.codec ?? "JPEG", liveStats)}</span> : null}
           {(streamerLocked ?? device?.locked) || device?.lidClosed || device?.displayOff || captureWarning ? (
             <span className="text-xs text-[var(--muted)]">
               {(streamerLocked ?? device?.locked) ? "This PC is locked. " : ""}
@@ -1585,7 +1624,7 @@ export function DesktopPage({
       ) : null}
       <div
         ref={stageRef}
-        className={`panel desktop-stage relative flex min-h-0 flex-1 flex-col overflow-hidden ${theaterMode || mobile ? "" : fitMode === "width" ? "desktop-stage-fit-width" : "desktop-stage-fit-window"} ${live ? "desktop-live bg-black" : "desktop-preview bg-[#0b1016]"}`}
+        className={`panel desktop-stage relative flex min-h-0 flex-1 flex-col overflow-hidden ${theaterMode || mobile ? "" : fitMode === "width" ? "desktop-stage-fit-width" : "desktop-stage-fit-window"} ${live ? "desktop-live" : "desktop-preview"}`}
         style={!mobile && !theaterMode && fitMode === "width" ? { aspectRatio: String(combinedMonitorAspect(orderedMonitors)), width: "100%", height: "auto" } : undefined}
         onClick={() => {
           if (landscapeTheater) setLandscapePillDimmed((prev) => !prev);
@@ -1627,14 +1666,14 @@ export function DesktopPage({
           </div>
         ) : null}
         {showNativeTiles ? (
-          <div className={`absolute inset-0 z-10 overflow-hidden bg-black ${frozen ? "opacity-50" : ""}`}>
+          <div className={`desktop-stage-surface absolute inset-0 z-10 overflow-hidden ${frozen ? "opacity-50" : ""}`}>
             {orderedMonitors.map((item) => {
               const width = Math.max(1, virtual.maxX - virtual.minX);
               const height = Math.max(1, virtual.maxY - virtual.minY);
               return (
                 <div
                   key={item.id}
-                  className="absolute overflow-hidden bg-black"
+                  className="desktop-stage-surface absolute overflow-hidden"
                   style={{
                     left: `${((item.x - virtual.minX) / width) * 100}%`,
                     top: `${((item.y - virtual.minY) / height) * 100}%`,
@@ -1657,7 +1696,7 @@ export function DesktopPage({
         {showSideBySide ? (
           <div
             ref={splitBoxRef}
-            className={`absolute inset-0 z-10 flex overflow-hidden bg-black p-2 ${orderedMonitors.length === 2 ? "" : "gap-2 overflow-auto"} ${frozen ? "opacity-50" : ""}`}
+            className={`desktop-stage-surface absolute inset-0 z-10 flex overflow-hidden p-2 ${orderedMonitors.length === 2 ? "" : "gap-2 overflow-auto"} ${frozen ? "opacity-50" : ""}`}
             onPointerMove={(event) => {
               if (!splitDragRef.current || !splitBoxRef.current) return;
               const rect = splitBoxRef.current.getBoundingClientRect();
@@ -1757,11 +1796,11 @@ export function DesktopPage({
                   </div>
                 ) : null}
                 <div
-                  className="relative min-w-0 flex-1 overflow-hidden rounded border border-[#2f5a28] bg-black"
+                  className="desktop-monitor-tile relative min-w-0 flex-1 overflow-hidden rounded"
                   style={{ aspectRatio: `${item.width} / ${item.height}` }}
                 >
                   <div className="absolute left-2 top-2 z-10 rounded bg-black/60 px-2 py-0.5 text-[10px]">
-                    {live ? `Live ${engine === "webrtc" ? "WebRTC" : "VNC"} Connected` : status === "Stalled" ? "Stalled · Reconnecting..." : "Disconnected — last frame"} · {item.width}×{item.height}
+                    {catchingUp ? "Catching up / resyncing" : live ? `Live ${engine === "webrtc" ? "WebRTC" : "VNC"} Connected` : status === "Stalled" ? "Stalled · Reconnecting..." : "Disconnected — last frame"} · {item.width}×{item.height}
                     {item.primary ? " · Primary" : ""}
                   </div>
                   <ZoomViewport
@@ -1786,7 +1825,7 @@ export function DesktopPage({
             onZoomChange={() => webrtcRef.current?.send({ type: "keyframe" })}
           >
             <div ref={screenRef} className={`h-full w-full ${engine === "webrtc" ? "hidden" : ""}`} />
-            <canvas ref={canvasRef} className={`${VIEWER_CANVAS_CLASS} ${engine === "webrtc" ? "" : "hidden"}`} />
+            <canvas ref={canvasRef} className={`desktop-viewer-canvas ${VIEWER_CANVAS_CLASS} ${engine === "webrtc" ? "" : "hidden"}`} />
           </ZoomViewport>
         </div>
         {frozen ? (
@@ -1905,5 +1944,5 @@ function MonitorTile({
     return () => window.cancelAnimationFrame(frame);
   }, [canvas, engine, monitor, source, virtual]);
 
-  return <canvas ref={canvasRef} data-monitor-tile="1" data-monitor-id={monitor.id} className="h-full w-full object-contain" />;
+  return <canvas ref={canvasRef} data-monitor-tile="1" data-monitor-id={monitor.id} className="desktop-viewer-canvas h-full w-full object-contain" />;
 }

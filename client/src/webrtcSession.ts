@@ -11,9 +11,14 @@ import {
   DECODE_STALL_MS,
   KEYFRAME_DEBOUNCE_MS,
   STATS_INTERVAL_MS,
+  decodeCatchingUp,
+  decodeLagDecision,
   decodeStallDecision,
+  rebaselineDecodeCounters,
   shouldReconnectForLiveness,
   shouldRequestKeyframe,
+  shouldResyncOnVisible,
+  shouldSkipVideoDraw,
   statsSnapshot,
   type MonitorDecodeState,
 } from "./webrtcLiveness";
@@ -92,7 +97,19 @@ export async function attachWebrtcViewer(options: {
   onStatus?: (payload: { type?: string; locked?: boolean; captureWarning?: string; monitors?: DesktopMonitorRect[] }) => void;
   onError: (message: string) => void;
   onTransport?: (mode: "webrtc" | "ws") => void;
-  onStats?: (stats: { fps: number; mbps: number; codec: string; fpsByMonitor?: Record<number, number>; received?: number; decoded?: number; decodeErrors?: number }) => void;
+  onStats?: (stats: {
+    fps: number;
+    mbps: number;
+    codec: string;
+    fpsByMonitor?: Record<number, number>;
+    received?: number;
+    decoded?: number;
+    decodeErrors?: number;
+    gap?: number;
+    lagMs?: number;
+    decodeQueueSize?: number;
+    catchingUp?: boolean;
+  }) => void;
   onStall?: () => void;
   onFrame?: () => void;
   onSessionGone?: () => void;
@@ -126,7 +143,14 @@ export async function attachWebrtcViewer(options: {
   let decoded = 0;
   let decodeErrors = 0;
   let statsAt = Date.now();
+  let lastFps = 1;
+  let catchingUp = false;
+  let pageHidden = typeof document !== "undefined" && document.visibilityState === "hidden";
+  let wasHidden = pageHidden;
   const decodedByMonitor: Record<number, number> = {};
+  const receivedByMonitor: Record<number, number> = {};
+  const decodedTotalByMonitor: Record<number, number> = {};
+  const lagSinceByMonitor: Record<number, number> = {};
   const monitorDecode = new Map<number, MonitorDecodeState>();
   const lastKeyframeAt = new Map<number, number>();
   let live = false;
@@ -185,12 +209,35 @@ export async function attachWebrtcViewer(options: {
   const noteReceived = (monitorIndex: number) => {
     const state = decodeState(monitorIndex);
     state.lastReceivedAt = Date.now();
+    receivedByMonitor[monitorIndex] = (receivedByMonitor[monitorIndex] ?? 0) + 1;
   };
   const noteDecoded = (monitorIndex: number) => {
     const state = decodeState(monitorIndex);
     state.lastDecodedAt = Date.now();
     state.keyframeAttempts = 0;
     decodedByMonitor[monitorIndex] = (decodedByMonitor[monitorIndex] ?? 0) + 1;
+    decodedTotalByMonitor[monitorIndex] = (decodedTotalByMonitor[monitorIndex] ?? 0) + 1;
+  };
+  const currentDecodeQueueSize = () => {
+    let queue = 0;
+    for (const state of monitorDecoders.values()) {
+      queue += state.decoder?.decodeQueueSize ?? 0;
+    }
+    return queue;
+  };
+  const rebaselineMonitor = (monitorIndex: number) => {
+    const next = rebaselineDecodeCounters(receivedByMonitor[monitorIndex] ?? 0, decodedTotalByMonitor[monitorIndex] ?? 0);
+    receivedByMonitor[monitorIndex] = next.received;
+    decodedTotalByMonitor[monitorIndex] = next.decoded;
+    lagSinceByMonitor[monitorIndex] = 0;
+  };
+  const rebaselineAll = () => {
+    const next = rebaselineDecodeCounters(received, decoded);
+    received = next.received;
+    decoded = next.decoded;
+    const indexes = new Set([...Object.keys(receivedByMonitor), ...Object.keys(decodedTotalByMonitor)].map(Number));
+    if (indexes.size === 0) indexes.add(0);
+    for (const index of indexes) rebaselineMonitor(index);
   };
   const noteVideo = (monitorIndex = 0) => {
     noteDecoded(monitorIndex);
@@ -207,24 +254,87 @@ export async function attachWebrtcViewer(options: {
     if (monitorIndex == null) sendControl({ type: "keyframe" });
     else sendControl({ type: "keyframe", monitorIndex });
   };
-  const emitStats = () => {
+  const emitStats = (force = false) => {
     const now = Date.now();
     const elapsed = now - statsAt;
-    if (elapsed < STATS_INTERVAL_MS) return;
-    options.onStats?.(
-      statsSnapshot({
-        decodedByMonitor,
-        bytes,
-        elapsedMs: elapsed,
-        codec,
-        received,
-        decoded,
-        decodeErrors,
-      }),
-    );
+    if (!force && elapsed < STATS_INTERVAL_MS) return;
+    const snapshot = statsSnapshot({
+      decodedByMonitor,
+      bytes,
+      elapsedMs: Math.max(elapsed, 1),
+      codec,
+      received,
+      decoded,
+      decodeErrors,
+      decodeQueueSize: currentDecodeQueueSize(),
+      catchingUp,
+    });
+    lastFps = snapshot.fps > 0 ? snapshot.fps : lastFps;
+    const laggingNow = decodeCatchingUp({
+      received,
+      decoded,
+      decodeQueueSize: snapshot.decodeQueueSize,
+      lagMs: snapshot.lagMs,
+      fps: lastFps,
+    });
+    if (laggingNow) catchingUp = true;
+    else if ((snapshot.gap ?? 0) === 0 && (snapshot.decodeQueueSize ?? 0) === 0) catchingUp = false;
+    options.onStats?.({ ...snapshot, catchingUp });
     bytes = 0;
     statsAt = now;
     for (const key of Object.keys(decodedByMonitor)) decodedByMonitor[Number(key)] = 0;
+  };
+  const resyncLiveVideo = (monitorIndex?: number) => {
+    const key = monitorIndex ?? -1;
+    const now = Date.now();
+    if (!shouldRequestKeyframe({ now, lastRequestAt: lastKeyframeAt.get(key) ?? 0, debounceMs: KEYFRAME_DEBOUNCE_MS })) {
+      return;
+    }
+    catchingUp = true;
+    resetDecoder(monitorIndex);
+    requestKeyframe(monitorIndex);
+    if (monitorIndex == null) rebaselineAll();
+    else {
+      rebaselineMonitor(monitorIndex);
+      const next = rebaselineDecodeCounters(received, decoded);
+      received = next.received;
+      decoded = next.decoded;
+    }
+    emitStats(true);
+  };
+  const maybeLagResync = (now: number) => {
+    const indexes = monitorDecoders.size > 0 ? [...monitorDecoders.keys()] : [0];
+    for (const monitorIndex of indexes) {
+      const decision = decodeLagDecision({
+        now,
+        received: receivedByMonitor[monitorIndex] ?? received,
+        decoded: decodedTotalByMonitor[monitorIndex] ?? decoded,
+        decodeQueueSize: decoderState(monitorIndex).decoder?.decodeQueueSize ?? 0,
+        fps: lastFps,
+        lagSince: lagSinceByMonitor[monitorIndex] ?? 0,
+        lastResyncAt: lastKeyframeAt.get(monitorIndex) ?? lastKeyframeAt.get(-1) ?? 0,
+      });
+      lagSinceByMonitor[monitorIndex] = decision.lagSince;
+      if (decision.lagging) catchingUp = true;
+      if (decision.resync) resyncLiveVideo(monitorIndex);
+    }
+    if (!catchingUp) {
+      catchingUp = decodeCatchingUp({
+        received,
+        decoded,
+        decodeQueueSize: currentDecodeQueueSize(),
+        fps: lastFps,
+      });
+    } else if (
+      !decodeCatchingUp({
+        received,
+        decoded,
+        decodeQueueSize: currentDecodeQueueSize(),
+        fps: lastFps,
+      })
+    ) {
+      catchingUp = false;
+    }
   };
   const clearIceGrace = () => {
     if (iceGraceTimer == null) return;
@@ -362,10 +472,12 @@ export async function attachWebrtcViewer(options: {
   const drawVideoFrame = (monitorIndex: number, frame: VideoFrame) => {
     decodeFailures = h264DecodeFailureCount(decodeFailures, "decoded");
     decoded += 1;
-    const canvas = canvasForMonitor(monitorIndex);
-    canvas.width = frame.displayWidth || frame.codedWidth;
-    canvas.height = frame.displayHeight || frame.codedHeight;
-    canvas.getContext("2d")?.drawImage(frame, 0, 0);
+    if (!shouldSkipVideoDraw(pageHidden)) {
+      const canvas = canvasForMonitor(monitorIndex);
+      canvas.width = frame.displayWidth || frame.codedWidth;
+      canvas.height = frame.displayHeight || frame.codedHeight;
+      canvas.getContext("2d")?.drawImage(frame, 0, 0);
+    }
     frame.close();
     noteVideo(monitorIndex);
   };
@@ -771,6 +883,7 @@ export async function attachWebrtcViewer(options: {
       options.onStall?.();
       return;
     }
+    maybeLagResync(now);
     for (const [monitorIndex, state] of monitorDecode) {
       const decision = decodeStallDecision({
         now,
@@ -938,10 +1051,31 @@ export async function attachWebrtcViewer(options: {
   controlRoot.addEventListener("mouseup", onUp);
   controlRoot.addEventListener("wheel", onWheel, { passive: false });
   controlRoot.addEventListener("contextmenu", onContextMenu);
+  const onVisibility = () => {
+    const hidden = document.visibilityState === "hidden";
+    if (hidden) {
+      pageHidden = true;
+      wasHidden = true;
+      return;
+    }
+    pageHidden = false;
+    if (shouldResyncOnVisible({ wasHidden, visible: true })) {
+      wasHidden = false;
+      resyncLiveVideo();
+    }
+  };
+  const onFocus = () => {
+    if (!shouldResyncOnVisible({ wasHidden, visible: document.visibilityState !== "hidden" })) return;
+    pageHidden = false;
+    wasHidden = false;
+    resyncLiveVideo();
+  };
   window.addEventListener("keydown", onKey);
   window.addEventListener("keyup", onKey);
   window.addEventListener("mousedown", onWindowDown);
   window.addEventListener("blur", onBlur);
+  document.addEventListener("visibilitychange", onVisibility);
+  window.addEventListener("focus", onFocus);
 
   return {
     send: (payload: unknown) => {
@@ -1002,6 +1136,8 @@ export async function attachWebrtcViewer(options: {
       window.removeEventListener("keyup", onKey);
       window.removeEventListener("mousedown", onWindowDown);
       window.removeEventListener("blur", onBlur);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("focus", onFocus);
       resetDecoder();
       try {
         channel.close();

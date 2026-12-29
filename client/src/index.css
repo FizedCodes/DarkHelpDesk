@@ -634,6 +634,31 @@ select {
   border-color: #2f5a28;
 }
 
+.desktop-stage,
+.desktop-stage-surface,
+.desktop-monitor-tile,
+.desktop-viewer-canvas,
+.desktop-stage canvas {
+  background: var(--panel);
+}
+
+.desktop-stage canvas,
+.desktop-viewer-canvas {
+  border: 0;
+  outline: none;
+  box-shadow: none;
+}
+
+.desktop-monitor-tile {
+  border: 0;
+}
+
+.status-pill-catching {
+  color: #f3dea6;
+  background: #2f2817;
+  border-color: #6b5a2c;
+}
+
 .sidebar-edge-toggle {
   position: absolute;
   top: 50%;
@@ -1111,7 +1136,7 @@ select {
   min-height: 0;
   flex: 2.4;
   overflow: hidden;
-  background: #000;
+  background: var(--panel);
 }
 
 .mobile-desktop-zoom-stage {
@@ -1478,7 +1503,7 @@ select {
       env(safe-area-inset-right)
       env(safe-area-inset-bottom)
       env(safe-area-inset-left);
-    background: #000;
+    background: var(--panel);
   }
 
   .mobile-shell-hub.mobile-landscape-theater .mobile-desktop-tab.hand-left {
@@ -1489,7 +1514,7 @@ select {
     display: flex !important;
     grid-column: 1 / -1;
     padding: 0.2rem 0.4rem;
-    background: #000;
+    background: var(--panel);
   }
 
   .mobile-shell-hub.mobile-landscape-theater .mobile-desktop-zoom-clip {
@@ -1557,7 +1582,7 @@ select {
     width: 100%;
     height: 100dvh;
     max-height: 100dvh;
-    background: #000;
+    background: var(--panel);
   }
 
   .mobile-shell-hub.mobile-landscape-theater .mobile-desktop-tab.is-landscape {
@@ -1578,7 +1603,7 @@ select {
   .mobile-shell-hub.mobile-landscape-theater .desktop-live,
   .mobile-shell-hub.mobile-landscape-theater .desktop-preview,
   .mobile-shell-hub.mobile-landscape-theater canvas {
-    background: #000;
+    background: var(--panel);
   }
 
   .mobile-shell-hub.mobile-landscape-theater canvas {

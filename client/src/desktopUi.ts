@@ -25,11 +25,53 @@ export function formatLiveStats(
   fps: number,
   mbps: number,
   codec = "JPEG",
-  extra?: { received?: number; decoded?: number; decodeErrors?: number },
+  extra?: {
+    received?: number;
+    decoded?: number;
+    decodeErrors?: number;
+    gap?: number;
+    lagMs?: number;
+    decodeQueueSize?: number;
+  },
 ): string {
   const base = `${Math.max(0, Math.round(fps))} FPS · ${mbps.toFixed(1)} Mbps · ${codec}`;
-  if (extra?.received == null && extra?.decoded == null && extra?.decodeErrors == null) return base;
-  return `${base} · rx ${extra.received ?? 0} · dec ${extra.decoded ?? 0} · err ${extra.decodeErrors ?? 0}`;
+  if (
+    extra?.received == null &&
+    extra?.decoded == null &&
+    extra?.decodeErrors == null &&
+    extra?.gap == null &&
+    extra?.lagMs == null &&
+    extra?.decodeQueueSize == null
+  ) {
+    return base;
+  }
+  const gap = extra.gap ?? Math.max(0, (extra.received ?? 0) - (extra.decoded ?? 0));
+  const lagMs = extra.lagMs ?? 0;
+  const queue = extra.decodeQueueSize ?? 0;
+  return `${base} · rx ${extra.received ?? 0} · dec ${extra.decoded ?? 0} · err ${extra.decodeErrors ?? 0} · gap ${gap} · lag ${lagMs}ms · q ${queue}`;
+}
+
+export function liveViewerStatusLabel(options: {
+  live: boolean;
+  catchingUp: boolean;
+  engine: "webrtc" | "vnc";
+  transport?: "webrtc" | "ws" | null;
+  status: string;
+  showPreview: boolean;
+  replacedByViewer: boolean;
+  replacedMessage: string;
+}): string {
+  if (options.catchingUp && (options.live || options.status === "Live" || options.status === "Stalled")) {
+    return "Catching up / resyncing";
+  }
+  if (options.live) {
+    return `Live ${options.engine === "webrtc" ? (options.transport === "ws" ? "WebRTC (WS relay)" : "WebRTC") : "VNC"} Connected`;
+  }
+  if (options.showPreview) return "Preview · Disconnected";
+  if (options.status === "Connecting") return "● Connecting";
+  if (options.status === "Stalled") return "Stalled · Reconnecting...";
+  if (options.status === "Disconnected") return options.replacedByViewer ? options.replacedMessage : "● Disconnected";
+  return "Idle";
 }
 
 export function vncCodecLabel(quality = 6): string {
