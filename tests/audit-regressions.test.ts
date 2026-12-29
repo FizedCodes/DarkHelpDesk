@@ -117,7 +117,7 @@ describe("audit regression fixes", () => {
     const wasapi = await readFile(path.join(root, "streamer/internal/audio/wasapi_windows.go"), "utf8");
     const hp = wasapi.indexOf("c.isolator.Highpass(mic)");
     const agc = wasapi.indexOf("c.voice.ProcessMic");
-    const iso = wasapi.indexOf("c.isolator.ProcessSpectral");
+    const iso = wasapi.indexOf("ApplyVoiceIsolation");
     const gate = wasapi.indexOf("c.voice.ApplyGate");
     expect(hp).toBeGreaterThan(-1);
     expect(agc).toBeGreaterThan(hp);

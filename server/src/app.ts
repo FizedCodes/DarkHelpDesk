@@ -9,6 +9,7 @@ import { readRunFileUpload, startRunFile } from "./actions/run-file.js";
 import { AuthService } from "./auth.js";
 import type { IncomingMessage } from "node:http";
 import { DashboardStore } from "./dashboard/store.js";
+import { DEFAULT_MIXER_PREFS, hostViewerPrefsSchema, ViewerPrefsStore, viewerPrefsPathFromDashboard } from "./viewerPrefs.js";
 import { startSilentScan } from "./diagnostics/runner.js";
 import { ProbeService } from "./hosts/probe.js";
 import { HostStore } from "./hosts/store.js";
@@ -48,6 +49,7 @@ export interface AppContext {
   jobs: JobStore;
   auth: AuthService;
   dashboard: DashboardStore;
+  viewerPrefs: ViewerPrefsStore;
   ssh: SshGateway;
   remote: RemoteServices;
   screenshots: ScreenshotCache;
@@ -62,6 +64,8 @@ export async function createContext(env: EnvConfig): Promise<AppContext> {
   await hosts.ensureFile();
   const dashboard = new DashboardStore(env.dashboardPath);
   await dashboard.load();
+  const viewerPrefs = new ViewerPrefsStore(viewerPrefsPathFromDashboard(env.dashboardPath));
+  await viewerPrefs.load();
   const archives = new ArchiveStore(env.logRoot);
   await archives.ensureRoot();
   const liveLog = new LiveLog(env.logRoot);
@@ -104,6 +108,7 @@ export async function createContext(env: EnvConfig): Promise<AppContext> {
     jobs,
     auth,
     dashboard,
+    viewerPrefs,
     ssh,
     remote,
     screenshots,
@@ -616,6 +621,30 @@ export function createApp(ctx: AppContext): express.Express {
       const rel = typeof req.query.path === "string" ? req.query.path : "";
       const abs = ctx.archives.resolve(rel);
       res.sendFile(abs);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get("/api/hosts/:id/viewer-prefs", async (req, res, next) => {
+    try {
+      const host = await requireHost(ctx, String(req.params.id));
+      const prefs = await ctx.viewerPrefs.getHost(host.id);
+      res.json({
+        prefs,
+        defaults: { mixer: DEFAULT_MIXER_PREFS, splitRatio: 0.5, fitMode: "window" },
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.put("/api/hosts/:id/viewer-prefs", async (req, res, next) => {
+    try {
+      const host = await requireHost(ctx, String(req.params.id));
+      const patch = hostViewerPrefsSchema.parse(req.body ?? {});
+      const prefs = await ctx.viewerPrefs.setHost(host.id, patch);
+      res.json({ prefs });
     } catch (err) {
       next(err);
     }

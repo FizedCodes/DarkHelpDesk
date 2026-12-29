@@ -28,7 +28,15 @@ import {
 import { screenshotCacheUrl, sortMonitorsByPhysical } from "../monitorLayout";
 import type { CachedCapture, DeviceIdentity, JobRecord, MonitorLayout } from "../types";
 import { ZoomViewport } from "../components/ZoomViewport";
-import { clampSplitRatio, SPLIT_DEFAULT } from "../desktopView";
+import { clampSplitRatio, SPLIT_DEFAULT, swapSplitRatio } from "../desktopView";
+import {
+  applyMixerPrefs,
+  applySavedSessions,
+  loadViewerPrefs,
+  mixerPrefsFromState,
+  saveViewerPrefs,
+  type FitMode,
+} from "../viewerPrefs";
 
 interface MonitorBounds {
   id: string;
@@ -125,8 +133,13 @@ export function DesktopPage({
   const [monitor, setMonitor] = useState("all");
   const [layout, setLayout] = useState<"native" | "side">("side");
   const [splitRatio, setSplitRatio] = useState(SPLIT_DEFAULT);
+  const [fitMode, setFitMode] = useState<FitMode>("window");
+  const [splitResetVisible, setSplitResetVisible] = useState(false);
   const splitDragRef = useRef(false);
+  const splitHoldTimer = useRef<number | null>(null);
   const splitBoxRef = useRef<HTMLDivElement>(null);
+  const prefsReadyRef = useRef(false);
+  const savedMixerPrefsRef = useRef<ReturnType<typeof mixerPrefsFromState> | null>(null);
   const [clipboard, setClipboard] = useState("");
   const [connecting, setConnecting] = useState(false);
   const [progress, setProgress] = useState<VncProgress | null>(null);
@@ -260,6 +273,10 @@ export function DesktopPage({
     setLiveStats(null);
     setMixer(DEFAULT_MIXER);
     setMixerOpen(false);
+    setSplitRatio(SPLIT_DEFAULT);
+    setFitMode("window");
+    prefsReadyRef.current = false;
+    savedMixerPrefsRef.current = null;
     setDevice(null);
     setStreamerLocked(null);
     setCaptureWarning(null);
@@ -284,6 +301,25 @@ export function DesktopPage({
 
   useEffect(() => {
     mobilePrimaryApplied.current = false;
+  }, [selected?.id]);
+
+  useEffect(() => {
+    const hostId = selected?.id;
+    if (!hostId) return;
+    let cancelled = false;
+    void loadViewerPrefs(hostId).then((prefs) => {
+      if (cancelled || hostIdRef.current !== hostId) return;
+      if (prefs.mixer) {
+        savedMixerPrefsRef.current = { ...mixerPrefsFromState(DEFAULT_MIXER), ...prefs.mixer, sessions: prefs.mixer.sessions ?? {} };
+        setMixer((prev) => applyMixerPrefs(prev, prefs.mixer));
+      }
+      if (typeof prefs.splitRatio === "number") setSplitRatio(clampSplitRatio(prefs.splitRatio));
+      if (prefs.fitMode === "width" || prefs.fitMode === "window") setFitMode(prefs.fitMode);
+      prefsReadyRef.current = true;
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [selected?.id]);
 
   useEffect(() => {
@@ -526,6 +562,34 @@ export function DesktopPage({
       return;
     }
     webrtcRef.current = handle;
+    const restore = mixerRef.current;
+    handle.send({ type: "mixer-master", master: restore.master, muted: restore.muted });
+    handle.send({
+      type: "mixer-mic",
+      captureMic: restore.captureMic,
+      micVolume: restore.micVolume,
+      micDevice: restore.micDevice,
+      micBoost: restore.micBoost,
+      micAgc: restore.micAgc,
+      autoDuck: restore.autoDuck,
+      voiceIsolation: restore.voiceIsolation,
+      voiceIsolationMode: restore.voiceIsolationMode,
+    });
+    handle.send({ type: "mixer-output", outputDevice: restore.outputDevice });
+    handle.setMaster(restore.master, restore.muted);
+    mixerHolds.current = holdMixerControls(mixerHolds.current, [
+      "master",
+      "muted",
+      "captureMic",
+      "micVolume",
+      "micBoost",
+      "micAgc",
+      "autoDuck",
+      "voiceIsolation",
+      "voiceIsolationMode",
+      "micDevice",
+      "outputDevice",
+    ]);
   };
 
   const waitForWebrtcSession = async () => {
@@ -741,6 +805,8 @@ export function DesktopPage({
       micAgc?: boolean;
       autoDuck?: boolean;
       voiceIsolation?: boolean;
+      voiceIsolationMode?: string;
+      rnnoiseAvailable?: boolean;
       detectedMic?: string;
       outputDevice?: string;
       master?: number;
@@ -755,7 +821,6 @@ export function DesktopPage({
       const now = Date.now();
       return {
         ...prev,
-        sessions: mixerControlHeld(holds, "sessions", now) ? prev.sessions : (payloadMixer.sessions ?? prev.sessions),
         mics: payloadMixer.mics ?? prev.mics,
         outputs: payloadMixer.outputs ?? prev.outputs,
         captureMic: mixerControlHeld(holds, "captureMic", now) ? prev.captureMic : (payloadMixer.captureMic ?? prev.captureMic),
@@ -765,7 +830,17 @@ export function DesktopPage({
         micAgc: mixerControlHeld(holds, "micAgc", now) ? prev.micAgc : (payloadMixer.micAgc ?? prev.micAgc),
         autoDuck: mixerControlHeld(holds, "autoDuck", now) ? prev.autoDuck : (payloadMixer.autoDuck ?? prev.autoDuck),
         voiceIsolation: mixerControlHeld(holds, "voiceIsolation", now) ? prev.voiceIsolation : (payloadMixer.voiceIsolation ?? prev.voiceIsolation),
+        voiceIsolationMode: mixerControlHeld(holds, "voiceIsolationMode", now)
+          ? prev.voiceIsolationMode
+          : payloadMixer.voiceIsolationMode === "standard"
+            ? "standard"
+            : (payloadMixer.voiceIsolationMode === "strong" ? "strong" : prev.voiceIsolationMode),
+        rnnoiseAvailable: payloadMixer.rnnoiseAvailable ?? prev.rnnoiseAvailable,
         detectedMic: payloadMixer.detectedMic ?? prev.detectedMic,
+        sessions: applySavedSessions(
+          mixerControlHeld(holds, "sessions", now) ? prev.sessions : (payloadMixer.sessions ?? prev.sessions),
+          savedMixerPrefsRef.current,
+        ),
         outputDevice: mixerControlHeld(holds, "outputDevice", now) ? prev.outputDevice : (payloadMixer.outputDevice ?? prev.outputDevice),
         master: mixerControlHeld(holds, "master", now) ? prev.master : (payloadMixer.master ?? prev.master),
         muted: mixerControlHeld(holds, "muted", now) ? prev.muted : (payloadMixer.muted ?? prev.muted),
@@ -796,12 +871,17 @@ export function DesktopPage({
     if (next.micAgc !== mixer.micAgc) keys.push("micAgc");
     if (next.autoDuck !== mixer.autoDuck) keys.push("autoDuck");
     if (next.voiceIsolation !== mixer.voiceIsolation) keys.push("voiceIsolation");
+    if (next.voiceIsolationMode !== mixer.voiceIsolationMode) keys.push("voiceIsolationMode");
     if (next.micDevice !== mixer.micDevice) keys.push("micDevice");
     if (next.outputDevice !== mixer.outputDevice) keys.push("outputDevice");
     if (JSON.stringify(next.sessions) !== JSON.stringify(mixer.sessions)) keys.push("sessions");
     mixerHolds.current = holdMixerControls(mixerHolds.current, keys);
     const prev = mixer;
     setMixer({ ...next, error: undefined });
+    if (selected?.id && prefsReadyRef.current) {
+      savedMixerPrefsRef.current = mixerPrefsFromState(next);
+      void saveViewerPrefs(selected.id, { mixer: savedMixerPrefsRef.current, splitRatio, fitMode });
+    }
     if (mixerSliderOnlyChange(prev, next)) {
       pendingMixerSend.current = next;
       if (mixerSendTimer.current != null) window.clearTimeout(mixerSendTimer.current);
@@ -993,7 +1073,7 @@ export function DesktopPage({
   const hideNativeCanvas = nativeCanvasHidden({ sideBySide: sideBySide || nativeTiles, showPreview });
 
   return (
-    <div className={`flex flex-col ${mobile ? "h-full min-h-0 gap-2" : `gap-3 ${popout || theaterMode ? "h-full" : "h-[calc(100vh-6rem)] max-h-[calc(100vh-6rem)] overflow-hidden"}`} ${mixerOpen && wideViewport && !mobile ? "rd-mixer-docked" : ""}`}>
+    <div className={`desktop-page flex flex-col ${mobile ? "h-full min-h-0 gap-2" : `gap-3 ${popout || theaterMode ? "h-full" : "desktop-page-scroll"}`} ${mixerOpen && wideViewport && !mobile ? "rd-mixer-docked" : ""} ${fitMode === "width" ? "fit-width" : "fit-window"}`}>
       {theaterMode || mobile ? null : (
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
@@ -1069,37 +1149,41 @@ export function DesktopPage({
         </div>
       ) : null}
       {mobile ? (
-        <div className="mobile-rd-bar">
-          <button className="btn btn-accent" onClick={() => void connect()} disabled={!selected || connecting}>
-            Connect
+        <div className="mobile-rd-bar mobile-rd-icon-bar">
+          <button className="btn btn-accent" onClick={() => void connect()} disabled={!selected || connecting} aria-label="Connect" title="Connect">
+            ●
           </button>
-          <button className="btn" onClick={() => void disconnect()} disabled={!canDisconnect}>
-            Disconnect
+          <button className="btn" onClick={() => void disconnect()} disabled={!canDisconnect} aria-label="Disconnect" title="Disconnect">
+            ■
           </button>
           {audioSuspended ? (
             <button
               className="btn"
+              aria-label="Unmute"
+              title="Unmute"
               onClick={() => {
                 unlockDesktopAudio();
                 setAudioSuspended(shouldShowUnmutePrompt(desktopAudioState()));
               }}
             >
-              Unmute
+              🔇
             </button>
           ) : (
             <button
               className="btn"
+              aria-label={localMuted ? "Unmute" : "Mute"}
+              title={localMuted ? "Unmute" : "Mute"}
               onClick={() => {
                 const next = !localMuted;
                 setLocalMuted(next);
                 webrtcRef.current?.setLocalMuted(next);
               }}
             >
-              {localMuted ? "Unmute" : "Mute"}
+              {localMuted ? "🔇" : "🔊"}
             </button>
           )}
-          <button className="btn" onClick={() => setControlsOpen(true)}>
-            Controls
+          <button className="btn" onClick={() => setControlsOpen(true)} aria-label="Controls" title="Controls">
+            ☰
           </button>
         </div>
       ) : (
@@ -1272,6 +1356,13 @@ export function DesktopPage({
           <button className="btn mobile-audio-pill" onClick={() => setMixerOpen(true)}>
             Audio
           </button>
+          <button
+            className={`btn mobile-viewonly-pill ${viewOnly ? "btn-accent" : ""}`}
+            aria-pressed={viewOnly}
+            onClick={() => setViewOnly((prev) => !prev)}
+          >
+            {viewOnly ? "View-Only" : "Control"}
+          </button>
         </div>
       ) : (
       <div className="flex flex-wrap items-center gap-2">
@@ -1317,6 +1408,16 @@ export function DesktopPage({
             </button>
           </div>
         ) : null}
+        <button
+          className="btn text-xs"
+          onClick={() => {
+            const next = fitMode === "window" ? "width" : "window";
+            setFitMode(next);
+            if (selected?.id) void saveViewerPrefs(selected.id, { fitMode: next, splitRatio });
+          }}
+        >
+          {fitMode === "window" ? "Fit to window" : "Fit to width"}
+        </button>
       </div>
       )}
       {mobile && controlsOpen ? portalMobileSheet(
@@ -1387,6 +1488,16 @@ export function DesktopPage({
               <input type="checkbox" checked={clickToTrack} onChange={(e) => setClickToTrack(e.target.checked)} />
               Click to track
             </label>
+            <button
+              className="btn w-full"
+              onClick={() => {
+                const next = fitMode === "window" ? "width" : "window";
+                setFitMode(next);
+                if (selected?.id) void saveViewerPrefs(selected.id, { fitMode: next, splitRatio });
+              }}
+            >
+              {fitMode === "window" ? "Fit to window" : "Fit to width"}
+            </button>
             <button className="btn w-full" onClick={() => setControlsOpen(false)}>
               Close
             </button>
@@ -1424,7 +1535,7 @@ export function DesktopPage({
       ) : null}
       <div
         ref={stageRef}
-        className={`panel relative flex min-h-0 flex-1 flex-col overflow-hidden ${theaterMode || mobile ? "" : "max-h-full"} ${live ? "desktop-live bg-black" : "desktop-preview bg-[#0b1016]"}`}
+        className={`panel desktop-stage relative flex min-h-0 flex-1 flex-col overflow-hidden ${theaterMode || mobile ? "" : fitMode === "width" ? "desktop-stage-fit-width" : "desktop-stage-fit-window"} ${live ? "desktop-live bg-black" : "desktop-preview bg-[#0b1016]"}`}
         onClick={() => {
           if (landscapeTheater) setLandscapePillDimmed((prev) => !prev);
         }}
@@ -1502,6 +1613,9 @@ export function DesktopPage({
               setSplitRatio(clampSplitRatio((event.clientX - rect.left) / Math.max(1, rect.width)));
             }}
             onPointerUp={() => {
+              if (splitDragRef.current && selected?.id) {
+                void saveViewerPrefs(selected.id, { splitRatio, fitMode });
+              }
               splitDragRef.current = false;
             }}
           >
@@ -1516,22 +1630,52 @@ export function DesktopPage({
                 }
               >
                 {index === 1 && orderedMonitors.length === 2 ? (
-                  <button
-                    type="button"
-                    className="side-split-handle"
-                    aria-label="Resize monitor split"
-                    onPointerDown={(event) => {
-                      event.preventDefault();
-                      event.stopPropagation();
-                      splitDragRef.current = true;
-                      event.currentTarget.setPointerCapture(event.pointerId);
-                    }}
-                    onDoubleClick={(event) => {
-                      event.preventDefault();
-                      event.stopPropagation();
-                      setSplitRatio(SPLIT_DEFAULT);
-                    }}
-                  />
+                  <div
+                    className="side-split-wrap"
+                    onMouseEnter={() => setSplitResetVisible(true)}
+                    onMouseLeave={() => setSplitResetVisible(false)}
+                  >
+                    <button
+                      type="button"
+                      className="side-split-handle"
+                      aria-label="Resize monitor split"
+                      onPointerDown={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        splitDragRef.current = true;
+                        event.currentTarget.setPointerCapture(event.pointerId);
+                        if (splitHoldTimer.current != null) window.clearTimeout(splitHoldTimer.current);
+                        splitHoldTimer.current = window.setTimeout(() => setSplitResetVisible(true), 450);
+                      }}
+                      onPointerUp={() => {
+                        if (splitHoldTimer.current != null) window.clearTimeout(splitHoldTimer.current);
+                        splitHoldTimer.current = null;
+                      }}
+                      onDoubleClick={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        const next = swapSplitRatio(splitRatio);
+                        setSplitRatio(next);
+                        if (selected?.id) void saveViewerPrefs(selected.id, { splitRatio: next, fitMode });
+                      }}
+                    />
+                    {splitResetVisible ? (
+                      <button
+                        type="button"
+                        className="side-split-reset"
+                        aria-label="Reset split to 50/50"
+                        onClick={(event) => {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          setSplitRatio(SPLIT_DEFAULT);
+                          setSplitResetVisible(false);
+                          if (selected?.id) void saveViewerPrefs(selected.id, { splitRatio: SPLIT_DEFAULT, fitMode });
+                        }}
+                      >
+                        50/50
+                      </button>
+                    ) : null}
+                  </div>
                 ) : null}
                 <div
                   className="relative min-w-0 flex-1 overflow-hidden rounded border border-[#2f5a28] bg-black"

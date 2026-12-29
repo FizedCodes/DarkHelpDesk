@@ -26,6 +26,7 @@ type State struct {
 	MicAGC         bool
 	AutoDuck       bool
 	VoiceIsolation bool
+	IsolationMode  string
 	MasterTouched  bool
 	DetectedMic    string
 	OutputDevice   string
@@ -48,6 +49,7 @@ type Snapshot struct {
 	MicAGC         bool
 	AutoDuck       bool
 	VoiceIsolation bool
+	IsolationMode  string
 	MasterTouched  bool
 	DetectedMic    string
 	OutputDevice   string
@@ -60,7 +62,7 @@ type Snapshot struct {
 }
 
 func New() *State {
-	return &State{Master: 100, MicVolume: 80, CaptureMic: true, MicAGC: true, AutoDuck: true, VoiceIsolation: true, MicDevice: "auto", OutputDevice: "auto"}
+	return &State{Master: 60, MicVolume: 80, CaptureMic: true, MicAGC: true, AutoDuck: true, VoiceIsolation: true, IsolationMode: "strong", MicDevice: "auto", OutputDevice: "auto"}
 }
 
 func (s *State) Snapshot() Snapshot {
@@ -76,6 +78,7 @@ func (s *State) Snapshot() Snapshot {
 		MicAGC:         s.MicAGC,
 		AutoDuck:       s.AutoDuck,
 		VoiceIsolation: s.VoiceIsolation,
+		IsolationMode:  s.IsolationMode,
 		MasterTouched:  s.MasterTouched,
 		DetectedMic:    s.DetectedMic,
 		OutputDevice:   s.OutputDevice,
@@ -121,6 +124,16 @@ func (s *State) SetVoiceIsolation(enabled bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.VoiceIsolation = enabled
+}
+
+func (s *State) SetVoiceIsolationMode(mode string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if mode == "standard" {
+		s.IsolationMode = "standard"
+		return
+	}
+	s.IsolationMode = "strong"
 }
 
 func (s *State) SetMic(enabled bool, volume int, device string) {

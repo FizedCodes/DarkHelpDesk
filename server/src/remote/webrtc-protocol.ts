@@ -30,6 +30,8 @@ export interface StreamerMessage {
   micAgc?: boolean;
   autoDuck?: boolean;
   voiceIsolation?: boolean;
+  voiceIsolationMode?: string;
+  rnnoiseAvailable?: boolean;
   detectedMic?: string;
   outputDevice?: string;
   master?: number;

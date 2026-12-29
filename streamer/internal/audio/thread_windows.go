@@ -177,6 +177,14 @@ func (t *threadCapturer) SetVoiceIsolation(enabled bool) {
 	})
 }
 
+func (t *threadCapturer) SetVoiceIsolationMode(mode string) {
+	t.dispatch(t.other, func() {
+		if t.inner != nil {
+			t.inner.SetVoiceIsolationMode(mode)
+		}
+	})
+}
+
 func (t *threadCapturer) Peaks() (int, int) {
 	var desktop, mic int
 	t.dispatch(t.other, func() {

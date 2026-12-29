@@ -485,10 +485,14 @@ func (s *Server) handleMessage(writer *packetWriter, msg protocol.Message) {
 		if msg.VoiceIsolation != nil {
 			s.mixer.SetVoiceIsolation(*msg.VoiceIsolation)
 		}
+		if msg.VoiceIsolationMode != "" {
+			s.mixer.SetVoiceIsolationMode(msg.VoiceIsolationMode)
+		}
 		s.audio.SetMicBoost(msg.MicBoost)
 		snap := s.mixer.Snapshot()
 		s.audio.SetVoiceFX(snap.MicAGC, snap.AutoDuck)
 		s.audio.SetVoiceIsolation(snap.VoiceIsolation)
+		s.audio.SetVoiceIsolationMode(snap.IsolationMode)
 	case "mixer-refresh":
 		s.refreshMixer()
 		s.writeMixer(writer)
@@ -892,6 +896,7 @@ func (s *Server) pumpAudio(writer *packetWriter, done <-chan struct{}) {
 			s.audio.SetMicBoost(snap.MicBoost)
 			s.audio.SetVoiceFX(snap.MicAGC, snap.AutoDuck)
 			s.audio.SetVoiceIsolation(snap.VoiceIsolation)
+			s.audio.SetVoiceIsolationMode(snap.IsolationMode)
 			pcm, err := s.audio.ReadPCM(snap.CaptureMic, snap.MicDevice, snap.MicVolume, snap.Master, snap.Muted)
 			if err != nil {
 				pcm = nil
@@ -1011,26 +1016,29 @@ func (s *Server) writeMixer(writer *packetWriter) {
 	agc := snap.MicAGC
 	duck := snap.AutoDuck
 	iso := snap.VoiceIsolation
+	rnn := audio.RNNoiseAvailable()
 	writer.sendJSON(protocol.Message{
-		Type:           "mixer",
-		Sessions:       sessions,
-		Mics:           mics,
-		Outputs:        outputs,
-		CaptureMic:     snap.CaptureMic,
-		MicVolume:      snap.MicVolume,
-		MicDevice:      snap.MicDevice,
-		MicBoost:       snap.MicBoost,
-		MicAGC:         &agc,
-		AutoDuck:       &duck,
-		VoiceIsolation: &iso,
-		DetectedMic:    snap.DetectedMic,
-		OutputDevice:   snap.OutputDevice,
-		Master:         &master,
-		Muted:          &muted,
-		DesktopPeak:    snap.DesktopPeak,
-		MicPeak:        snap.MicPeak,
-		MicGainDb:      audio.MicGainDb(snap.MicVolume, snap.MicBoost),
-		Error:          snap.Error,
+		Type:               "mixer",
+		Sessions:           sessions,
+		Mics:               mics,
+		Outputs:            outputs,
+		CaptureMic:         snap.CaptureMic,
+		MicVolume:          snap.MicVolume,
+		MicDevice:          snap.MicDevice,
+		MicBoost:           snap.MicBoost,
+		MicAGC:             &agc,
+		AutoDuck:           &duck,
+		VoiceIsolation:     &iso,
+		VoiceIsolationMode: snap.IsolationMode,
+		RNNoiseAvailable:   &rnn,
+		DetectedMic:        snap.DetectedMic,
+		OutputDevice:       snap.OutputDevice,
+		Master:             &master,
+		Muted:              &muted,
+		DesktopPeak:        snap.DesktopPeak,
+		MicPeak:            snap.MicPeak,
+		MicGainDb:          audio.MicGainDb(snap.MicVolume, snap.MicBoost),
+		Error:              snap.Error,
 	})
 }
 

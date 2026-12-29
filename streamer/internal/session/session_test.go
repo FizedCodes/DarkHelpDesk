@@ -23,15 +23,16 @@ func (f failMixerAudio) Refresh() ([]mixer.Session, []mixer.Mic, error) {
 func (f failMixerAudio) Outputs() []mixer.Mic {
 	return []mixer.Mic{{ID: "sonar-chat", Name: "SteelSeries Sonar - Chat"}}
 }
-func (f failMixerAudio) SetOutput(string) error      { return f.outputErr }
-func (f failMixerAudio) SetMicDevice(string) error   { return f.micErr }
-func (f failMixerAudio) CloseMic()                   {}
-func (f failMixerAudio) SetApp(int, int, bool) error { return nil }
-func (f failMixerAudio) SetMicBoost(bool)            {}
-func (f failMixerAudio) SetVoiceFX(bool, bool)       {}
-func (f failMixerAudio) SetVoiceIsolation(bool)      {}
-func (f failMixerAudio) Peaks() (int, int)           { return 0, 0 }
-func (f failMixerAudio) DetectedMic() string         { return "" }
+func (f failMixerAudio) SetOutput(string) error       { return f.outputErr }
+func (f failMixerAudio) SetMicDevice(string) error    { return f.micErr }
+func (f failMixerAudio) CloseMic()                    {}
+func (f failMixerAudio) SetApp(int, int, bool) error  { return nil }
+func (f failMixerAudio) SetMicBoost(bool)             {}
+func (f failMixerAudio) SetVoiceFX(bool, bool)        {}
+func (f failMixerAudio) SetVoiceIsolation(bool)       {}
+func (f failMixerAudio) SetVoiceIsolationMode(string) {}
+func (f failMixerAudio) Peaks() (int, int)            { return 0, 0 }
+func (f failMixerAudio) DetectedMic() string          { return "" }
 func (f failMixerAudio) ReadPCM(bool, string, int, int, bool) ([]int16, error) {
 	return make([]int16, 8), nil
 }

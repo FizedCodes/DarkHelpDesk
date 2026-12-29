@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
+import { DEFAULT_DESKTOP_VOLUME } from "../viewerPrefs";
 import { formatDesktopAudioDiagnostics, readDesktopAudioDiagnostics } from "../webrtcAudio";
 
 export interface MixerSession {
@@ -9,12 +10,15 @@ export interface MixerSession {
   muted: boolean;
   output?: string;
   hidePid?: boolean;
+  icon?: string;
 }
 
 export interface MixerMic {
   id: string;
   name: string;
 }
+
+export type IsolationMode = "standard" | "strong";
 
 export interface MixerState {
   master: number;
@@ -25,6 +29,8 @@ export interface MixerState {
   micAgc: boolean;
   autoDuck: boolean;
   voiceIsolation: boolean;
+  voiceIsolationMode: IsolationMode;
+  rnnoiseAvailable?: boolean;
   micDevice: string;
   detectedMic?: string;
   outputDevice: string;
@@ -39,7 +45,7 @@ export interface MixerState {
 }
 
 export const DEFAULT_MIXER: MixerState = {
-  master: 100,
+  master: DEFAULT_DESKTOP_VOLUME,
   muted: false,
   captureMic: true,
   micVolume: 80,
@@ -47,6 +53,7 @@ export const DEFAULT_MIXER: MixerState = {
   micAgc: true,
   autoDuck: true,
   voiceIsolation: true,
+  voiceIsolationMode: "strong",
   micDevice: "auto",
   outputDevice: "auto",
   sessions: [],
@@ -65,6 +72,11 @@ function formatGainDb(volume: number, boost: boolean, reported?: number): string
   return `${rounded > 0 ? "+" : ""}${rounded.toFixed(1)} dB`;
 }
 
+function sessionInitial(name: string): string {
+  const trimmed = name.trim();
+  return trimmed ? trimmed.slice(0, 1).toUpperCase() : "?";
+}
+
 export function AudioMixer({
   open,
   state,
@@ -79,6 +91,8 @@ export function AudioMixer({
   onRefresh: () => void;
 }) {
   const [diagnostics, setDiagnostics] = useState(() => formatDesktopAudioDiagnostics(readDesktopAudioDiagnostics()));
+  const strongAvailable = state.rnnoiseAvailable !== false;
+  const isolationMode = state.voiceIsolationMode === "standard" || !strongAvailable ? "standard" : "strong";
 
   useEffect(() => {
     if (!open) return;
@@ -107,6 +121,8 @@ export function AudioMixer({
             </button>
           </div>
         </div>
+      </div>
+      <div className="mixer-drawer-scroll">
         <label className="mb-3 block text-sm">
           Desktop Audio Volume · {state.master}%
           <input
@@ -156,7 +172,7 @@ export function AudioMixer({
           />
           Capture Mic
         </label>
-        <p className="mb-3 text-xs text-[var(--muted)]">Off by default. When off, the target microphone stays closed.</p>
+        <p className="mb-3 text-xs text-[var(--muted)]">On by default. When off, the target microphone stays closed.</p>
         <label className="mb-3 block text-sm">
           Mic Volume · {state.micVolume}% · {formatGainDb(state.micVolume, state.micBoost, state.micGainDb)}
           <input
@@ -207,7 +223,24 @@ export function AudioMixer({
           />
           Voice isolation (fan filter)
         </label>
-        <p className="mb-3 text-xs text-[var(--muted)]">On by default with Capture Mic. Strips steady laptop and desk fan noise without reopening the microphone.</p>
+        <label className="mb-2 block text-sm text-[var(--muted)]">
+          Isolation mode
+          <select
+            className="input mt-1"
+            value={isolationMode}
+            disabled={!state.captureMic || !state.voiceIsolation}
+            onChange={(e) => onChange({ ...state, voiceIsolationMode: e.target.value === "standard" ? "standard" : "strong" })}
+          >
+            <option value="standard">Standard spectral</option>
+            <option value="strong" disabled={!strongAvailable}>
+              Strong (AI)
+            </option>
+          </select>
+        </label>
+        <p className="mb-3 text-xs text-[var(--muted)]">
+          On by default with Capture Mic. Strong (AI) uses RNNoise when the streamer can load it, otherwise Standard spectral.
+          Steady laptop fan noise is suppressed while speech stays in the mix.
+        </p>
         <label className="mb-3 flex items-center gap-2 text-sm">
           <input
             type="checkbox"
@@ -236,39 +269,27 @@ export function AudioMixer({
             ))}
           </select>
         </label>
-      </div>
-      <div className="mixer-drawer-scroll">
         <div className="mb-3 text-xs uppercase tracking-[0.16em] text-[var(--muted)]">Per-app sessions</div>
         <p className="mb-3 text-xs text-[var(--muted)]">These sliders adjust app volumes on the remote PC.</p>
         {state.sessions.length === 0 ? (
           <p className="mb-4 text-sm text-[var(--muted)]">No active audio sessions yet. Connect WebRTC and press Refresh.</p>
         ) : (
-          <div className="mb-4 flex flex-col gap-3">
+          <div className="mixer-app-grid mb-4">
             {state.sessions.map((session) => (
-              <div key={session.pid} className="rounded-lg border border-[var(--line)] p-2">
-                <div className="mb-1 flex items-center justify-between gap-2 text-sm">
-                  <span>
-                    <span>
-                      {session.name}{" "}
-                      {session.hidePid || session.pid >= 1_000_000_000 ? null : (
-                        <span className="text-[var(--muted)]">PID {session.pid}</span>
-                      )}
-                    </span>
-                    {session.output ? <div className="text-[10px] text-[var(--muted)]">{session.output}</div> : null}
-                  </span>
-                  <label className="flex items-center gap-1 text-xs text-[var(--muted)]">
-                    <input
-                      type="checkbox"
-                      checked={session.muted}
-                      onChange={(e) =>
-                        onChange({
-                          ...state,
-                          sessions: state.sessions.map((item) => (item.pid === session.pid ? { ...item, muted: e.target.checked } : item)),
-                        })
-                      }
-                    />
-                    Mute
-                  </label>
+              <div key={session.pid} className="mixer-app-tile">
+                <div className="mixer-app-tile-head">
+                  {session.icon ? (
+                    <img src={session.icon} alt="" className="mixer-app-icon" />
+                  ) : (
+                    <span className="mixer-app-icon mixer-app-icon-fallback">{sessionInitial(session.name)}</span>
+                  )}
+                  <div className="min-w-0">
+                    <div className="truncate text-xs font-semibold">{session.name}</div>
+                    {session.hidePid || session.pid >= 1_000_000_000 ? null : (
+                      <div className="truncate text-[10px] text-[var(--muted)]">PID {session.pid}</div>
+                    )}
+                    {session.output ? <div className="truncate text-[10px] text-[var(--muted)]">{session.output}</div> : null}
+                  </div>
                 </div>
                 <input
                   className="w-full"
@@ -276,6 +297,7 @@ export function AudioMixer({
                   min={0}
                   max={100}
                   value={session.volume}
+                  aria-label={`${session.name} volume`}
                   onChange={(e) =>
                     onChange({
                       ...state,
@@ -285,6 +307,19 @@ export function AudioMixer({
                     })
                   }
                 />
+                <label className="mt-1 flex items-center gap-1 text-xs text-[var(--muted)]">
+                  <input
+                    type="checkbox"
+                    checked={session.muted}
+                    onChange={(e) =>
+                      onChange({
+                        ...state,
+                        sessions: state.sessions.map((item) => (item.pid === session.pid ? { ...item, muted: e.target.checked } : item)),
+                      })
+                    }
+                  />
+                  Mute
+                </label>
               </div>
             ))}
           </div>

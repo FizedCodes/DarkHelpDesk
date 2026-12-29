@@ -57,8 +57,9 @@ describe("independent per-monitor Remote Desktop streams", () => {
     const session = await readFile(path.join(root, "client/src/webrtcSession.ts"), "utf8");
     expect(page).not.toContain("Sharp Text");
     expect(page).not.toContain("sharpText");
-    expect(page).toContain("h-[calc(100vh-6rem)] max-h-[calc(100vh-6rem)] overflow-hidden");
-    expect(page).toContain("max-h-full");
+    expect(page).toContain("desktop-page-scroll");
+    expect(page).toContain("desktop-stage-fit-window");
+    expect(page).toContain("desktop-stage");
     const loaderAt = page.indexOf("desktop-stage-loader");
     const stageAt = page.indexOf("ref={stageRef}");
     expect(loaderAt).toBeGreaterThan(0);

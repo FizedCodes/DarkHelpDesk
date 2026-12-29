@@ -8,8 +8,11 @@ func TestMicStartsOn(t *testing.T) {
 	if !snap.CaptureMic {
 		t.Fatal("Capture Mic must default ON")
 	}
-	if snap.Master != 100 {
+	if snap.Master != 60 {
 		t.Fatalf("master=%d", snap.Master)
+	}
+	if snap.IsolationMode != "strong" {
+		t.Fatalf("isolation mode=%s", snap.IsolationMode)
 	}
 }
 

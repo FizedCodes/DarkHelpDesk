@@ -45,23 +45,19 @@ describe("mobile remote desktop trackpad and viewport zoom math", () => {
     expect(clampMagnifyZoom(2)).toBe(2);
     expect(clampMagnifyZoom(1.2)).toBe(MAGNIFY_MIN_ZOOM);
     expect(clampMagnifyZoom(4.4)).toBe(MAGNIFY_MAX_ZOOM);
-    expect(stepMagnifyZoom(2, 1)).toBe(2.5);
+    expect(stepMagnifyZoom(2, 1)).toBe(3);
     expect(stepMagnifyZoom(2, -1)).toBe(1.5);
     expect(stepMagnifyZoom(1.5, -1)).toBe(1.5);
-    expect(stepMagnifyZoom(4, 1)).toBe(4);
+    expect(stepMagnifyZoom(3, 1)).toBe(3);
 
     expect(viewportZoomTransform({ active: false, zoom: 2, nx: 0.25, ny: 0.75 })).toEqual({
       transform: "none",
       transformOrigin: "50% 50%",
     });
-    expect(viewportZoomTransform({ active: true, zoom: 2, nx: 0.25, ny: 0.75 })).toEqual({
-      transform: "scale(2)",
-      transformOrigin: "25% 75%",
-    });
-    expect(viewportZoomTransform({ active: true, zoom: 3.5, nx: 0, ny: 1 })).toEqual({
-      transform: "scale(3.5)",
-      transformOrigin: "0% 100%",
-    });
+    const centered = viewportZoomTransform({ active: true, zoom: 2, nx: 0.5, ny: 0.5, viewWidth: 390, viewHeight: 220 });
+    expect(centered.transformOrigin).toBe("0 0");
+    expect(centered.transform).toContain("scale(2)");
+    expect(centered.transform).toContain("translate(");
   });
 
   it("extracts newly typed characters from the hidden keyboard field", () => {
@@ -92,6 +88,9 @@ describe("mobile remote desktop trackpad and viewport zoom math", () => {
     expect(deck).not.toContain("requestAnimationFrame");
     expect(deck).not.toContain("setTimeout(() => keyboardRef.current?.focus()");
     expect(deck).toContain("viewportZoomTransform");
+    expect(deck).toContain("Reset");
+    expect(deck).not.toContain("setViewOnly(false);\n    setKeyboardOpen(true)");
+    expect(deck).not.toContain("if (snapshot.viewOnly) actions?.setViewOnly(false);\n    setKeyboardOpen(true);");
     expect(css).toContain(".mobile-desktop-zoom-clip");
     expect(css).toContain("position: fixed");
     expect(css).not.toContain("left: -9999px");

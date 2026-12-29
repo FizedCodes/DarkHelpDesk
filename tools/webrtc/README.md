@@ -2,7 +2,7 @@
 
 Lab loads `tools/webrtc/dhd-webrtc.exe`. DarkHelpDesk never commits the binary.
 
-Build on a machine with Go 1.22+:
+Build on a machine with Go 1.26+:
 
 ```bash
 ./scripts/build-webrtc-streamer.sh

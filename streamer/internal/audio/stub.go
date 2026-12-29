@@ -17,15 +17,16 @@ func (s *stubCapturer) Refresh() ([]mixer.Session, []mixer.Mic, error) {
 func (s *stubCapturer) Outputs() []mixer.Mic {
 	return []mixer.Mic{{ID: "default", Name: "Default Output"}}
 }
-func (s *stubCapturer) SetOutput(string) error      { return nil }
-func (s *stubCapturer) SetMicDevice(string) error   { return nil }
-func (s *stubCapturer) CloseMic()                   {}
-func (s *stubCapturer) SetApp(int, int, bool) error { return nil }
-func (s *stubCapturer) SetMicBoost(bool)            {}
-func (s *stubCapturer) SetVoiceFX(bool, bool)       {}
-func (s *stubCapturer) SetVoiceIsolation(bool)      {}
-func (s *stubCapturer) Peaks() (int, int)           { return 800, 0 }
-func (s *stubCapturer) DetectedMic() string         { return "Default Microphone" }
+func (s *stubCapturer) SetOutput(string) error       { return nil }
+func (s *stubCapturer) SetMicDevice(string) error    { return nil }
+func (s *stubCapturer) CloseMic()                    {}
+func (s *stubCapturer) SetApp(int, int, bool) error  { return nil }
+func (s *stubCapturer) SetMicBoost(bool)             {}
+func (s *stubCapturer) SetVoiceFX(bool, bool)        {}
+func (s *stubCapturer) SetVoiceIsolation(bool)       {}
+func (s *stubCapturer) SetVoiceIsolationMode(string) {}
+func (s *stubCapturer) Peaks() (int, int)            { return 800, 0 }
+func (s *stubCapturer) DetectedMic() string          { return "Default Microphone" }
 
 func (s *stubCapturer) ReadPCM(captureMic bool, _ string, micVolume int, master int, muted bool) ([]int16, error) {
 	s.tick++

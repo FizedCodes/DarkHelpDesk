@@ -23,7 +23,17 @@ interface PointerSample {
   startY: number;
 }
 
-export function MobileTrackpadDeck({ active }: { active: boolean }) {
+export function MobileTrackpadDeck({
+  active,
+  landscape = false,
+  handedness = "right",
+  onSwapHands,
+}: {
+  active: boolean;
+  landscape?: boolean;
+  handedness?: "left" | "right";
+  onSwapHands?: () => void;
+}) {
   const { snapshot, actions } = useDesktopSession();
   const deckRef = useRef<HTMLDivElement>(null);
   const padRef = useRef<HTMLDivElement>(null);
@@ -85,12 +95,16 @@ export function MobileTrackpadDeck({ active }: { active: boolean }) {
 
   const applyViewportZoom = () => {
     const stage = document.querySelector<HTMLElement>(".mobile-desktop-zoom-stage");
+    const clip = document.querySelector<HTMLElement>(".mobile-desktop-zoom-clip");
     if (!stage) return;
+    const rect = clip?.getBoundingClientRect();
     const next = viewportZoomTransform({
       active: magnifyRef.current,
       zoom: zoomRef.current,
       nx: cursorRef.current.nx,
       ny: cursorRef.current.ny,
+      viewWidth: rect?.width || stage.clientWidth || 1,
+      viewHeight: rect?.height || stage.clientHeight || 1,
     });
     stage.style.transform = next.transform;
     stage.style.transformOrigin = next.transformOrigin;
@@ -242,9 +256,16 @@ export function MobileTrackpadDeck({ active }: { active: boolean }) {
       setKeyboardOpen(false);
       return;
     }
-    if (snapshot.viewOnly) actions?.setViewOnly(false);
     setKeyboardOpen(true);
     keyboardRef.current?.focus({ preventScroll: true });
+  };
+
+  const resetMagnify = () => {
+    magnifyRef.current = false;
+    zoomRef.current = MAGNIFY_DEFAULT_ZOOM;
+    setMagnify(false);
+    setZoom(MAGNIFY_DEFAULT_ZOOM);
+    applyViewportZoom();
   };
 
   const toggleMagnify = () => {
@@ -266,35 +287,83 @@ export function MobileTrackpadDeck({ active }: { active: boolean }) {
     applyViewportZoom();
   };
 
+  const controls = (
+    <div className={`mobile-rd-controls ${landscape ? "is-landscape" : ""}`}>
+      <button className={`btn ${keyboardOpen ? "btn-accent" : ""}`} onClick={toggleKeyboard}>
+        Keyboard
+      </button>
+      <button className={`btn ${magnify ? "btn-accent" : ""}`} onClick={toggleMagnify}>
+        Magnify
+      </button>
+      {magnify ? (
+        <>
+          <button className="btn" onClick={() => bumpZoom(-1)} aria-label="Zoom out">
+            −
+          </button>
+          <button className="btn" onClick={() => bumpZoom(1)} aria-label="Zoom in">
+            +
+          </button>
+          <button className="btn" onClick={resetMagnify}>
+            Reset
+          </button>
+        </>
+      ) : (
+        <>
+          <button className="btn" disabled={!controlEnabled} onClick={() => sendClick(0, 1)}>
+            Left Click
+          </button>
+          <button className="btn" disabled={!controlEnabled} onClick={() => sendClick(2, 1)}>
+            Right Click
+          </button>
+        </>
+      )}
+      {landscape ? (
+        <button className="btn" onClick={onSwapHands}>
+          {handedness === "left" ? "Left hand" : "Right hand"}
+        </button>
+      ) : null}
+    </div>
+  );
+
+  const pad = (
+    <div
+      ref={padRef}
+      className={`mobile-trackpad ${webrtcReady ? "" : "is-disabled"}`}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerUp}
+      onPointerCancel={onPointerUp}
+    >
+      <div className="mobile-trackpad-label">Trackpad</div>
+      {!webrtcReady ? <div className="mobile-trackpad-hint">Connect WebRTC to use the trackpad.</div> : null}
+      {webrtcReady && snapshot.viewOnly ? (
+        <button
+          className="mobile-enable-control"
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={(event) => {
+            event.stopPropagation();
+            actions?.setViewOnly(false);
+          }}
+        >
+          Enable Control
+        </button>
+      ) : null}
+    </div>
+  );
+
   return (
-    <div ref={deckRef} className="mobile-trackpad-deck">
-      <div className="mobile-rd-controls">
-        <button className={`btn ${keyboardOpen ? "btn-accent" : ""}`} onClick={toggleKeyboard}>
-          Keyboard
-        </button>
-        <button className={`btn ${magnify ? "btn-accent" : ""}`} onClick={toggleMagnify}>
-          Magnify
-        </button>
-        {magnify ? (
-          <>
-            <button className="btn" onClick={() => bumpZoom(-1)} aria-label="Zoom out">
-              −
-            </button>
-            <button className="btn" onClick={() => bumpZoom(1)} aria-label="Zoom in">
-              +
-            </button>
-          </>
-        ) : (
-          <>
-            <button className="btn" disabled={!controlEnabled} onClick={() => sendClick(0, 1)}>
-              Left Click
-            </button>
-            <button className="btn" disabled={!controlEnabled} onClick={() => sendClick(2, 1)}>
-              Right Click
-            </button>
-          </>
-        )}
-      </div>
+    <div ref={deckRef} className={`mobile-trackpad-deck ${landscape ? `is-landscape hand-${handedness}` : ""}`}>
+      {landscape ? (
+        <>
+          <div className="mobile-landscape-side mobile-landscape-side-pad">{pad}</div>
+          <div className="mobile-landscape-side mobile-landscape-side-controls">{controls}</div>
+        </>
+      ) : (
+        <>
+          {controls}
+          {pad}
+        </>
+      )}
 
       <input
         ref={keyboardRef}
@@ -317,30 +386,6 @@ export function MobileTrackpadDeck({ active }: { active: boolean }) {
         }}
         onBlur={() => setKeyboardOpen(false)}
       />
-
-      <div
-        ref={padRef}
-        className={`mobile-trackpad ${webrtcReady ? "" : "is-disabled"}`}
-        onPointerDown={onPointerDown}
-        onPointerMove={onPointerMove}
-        onPointerUp={onPointerUp}
-        onPointerCancel={onPointerUp}
-      >
-        <div className="mobile-trackpad-label">Trackpad</div>
-        {!webrtcReady ? <div className="mobile-trackpad-hint">Connect WebRTC to use the trackpad.</div> : null}
-        {webrtcReady && snapshot.viewOnly ? (
-          <button
-            className="mobile-enable-control"
-            onPointerDown={(event) => event.stopPropagation()}
-            onClick={(event) => {
-              event.stopPropagation();
-              actions?.setViewOnly(false);
-            }}
-          >
-            Enable Control
-          </button>
-        ) : null}
-      </div>
 
       <div ref={cursorDotRef} className="mobile-cursor-dot" style={{ display: "none" }} />
     </div>

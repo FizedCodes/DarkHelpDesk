@@ -201,7 +201,7 @@ function DesktopLayout({
         </header>
         <main className={`min-h-0 min-w-0 flex-1 overflow-auto ${compactChrome ? "p-1" : "p-4 md:p-6"}`}>
           {keepDesktop ? (
-            <div className={onDesktop ? "h-full" : "hidden"} aria-hidden={!onDesktop}>
+            <div className={onDesktop ? (compactChrome ? "h-full" : "min-h-full") : "hidden"} aria-hidden={!onDesktop}>
               <DesktopPage persist />
             </div>
           ) : null}

@@ -4,9 +4,10 @@ export const TRACKPAD_TAP_MAX_PX = 10;
 export const TRACKPAD_TAP_MAX_MS = 280;
 export const TRACKPAD_DOUBLE_TAP_MS = 320;
 export const TRACKPAD_MOVE_SEND_MS = 16;
+export const MAGNIFY_STEPS = [1.5, 2, 3] as const;
 export const MAGNIFY_DEFAULT_ZOOM = 2;
 export const MAGNIFY_MIN_ZOOM = 1.5;
-export const MAGNIFY_MAX_ZOOM = 4;
+export const MAGNIFY_MAX_ZOOM = 3;
 export const MAGNIFY_ZOOM_STEP = 0.5;
 
 export interface NormalizedCursor {
@@ -58,12 +59,43 @@ export function twoFingerScrollDelta(dy: number): number {
 
 export function clampMagnifyZoom(zoom: number): number {
   if (!Number.isFinite(zoom)) return MAGNIFY_DEFAULT_ZOOM;
-  const stepped = Math.round(zoom / MAGNIFY_ZOOM_STEP) * MAGNIFY_ZOOM_STEP;
-  return Math.min(MAGNIFY_MAX_ZOOM, Math.max(MAGNIFY_MIN_ZOOM, stepped));
+  let best: number = MAGNIFY_STEPS[0];
+  let dist = Math.abs(zoom - best);
+  for (const step of MAGNIFY_STEPS) {
+    const next = Math.abs(zoom - step);
+    if (next < dist) {
+      best = step;
+      dist = next;
+    }
+  }
+  return best;
 }
 
 export function stepMagnifyZoom(zoom: number, direction: 1 | -1): number {
-  return clampMagnifyZoom(zoom + direction * MAGNIFY_ZOOM_STEP);
+  const current = clampMagnifyZoom(zoom);
+  const index = MAGNIFY_STEPS.indexOf(current as (typeof MAGNIFY_STEPS)[number]);
+  const next = Math.min(MAGNIFY_STEPS.length - 1, Math.max(0, (index < 0 ? 1 : index) + direction));
+  return MAGNIFY_STEPS[next] ?? MAGNIFY_DEFAULT_ZOOM;
+}
+
+export function cursorFollowPan(options: {
+  zoom: number;
+  nx: number;
+  ny: number;
+  viewWidth: number;
+  viewHeight: number;
+}): { panX: number; panY: number } {
+  const zoom = clampMagnifyZoom(options.zoom);
+  const width = Math.max(1, options.viewWidth);
+  const height = Math.max(1, options.viewHeight);
+  const cursorX = clamp01(options.nx) * width;
+  const cursorY = clamp01(options.ny) * height;
+  const panX = width / 2 - cursorX * zoom;
+  const panY = height / 2 - cursorY * zoom;
+  return {
+    panX: Math.min(0, Math.max(width * (1 - zoom), panX)),
+    panY: Math.min(0, Math.max(height * (1 - zoom), panY)),
+  };
 }
 
 export function viewportZoomTransform(options: {
@@ -71,14 +103,23 @@ export function viewportZoomTransform(options: {
   zoom: number;
   nx: number;
   ny: number;
+  viewWidth?: number;
+  viewHeight?: number;
 }): ViewportZoomTransform {
   if (!options.active) {
     return { transform: "none", transformOrigin: "50% 50%" };
   }
   const zoom = clampMagnifyZoom(options.zoom);
+  const pan = cursorFollowPan({
+    zoom,
+    nx: options.nx,
+    ny: options.ny,
+    viewWidth: options.viewWidth ?? 1,
+    viewHeight: options.viewHeight ?? 1,
+  });
   return {
-    transform: `scale(${zoom})`,
-    transformOrigin: `${clamp01(options.nx) * 100}% ${clamp01(options.ny) * 100}%`,
+    transform: `translate(${pan.panX}px, ${pan.panY}px) scale(${zoom})`,
+    transformOrigin: "0 0",
   };
 }
 
