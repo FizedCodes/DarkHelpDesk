@@ -17,6 +17,7 @@ export interface StreamerMessage {
   sdp?: string;
   candidate?: unknown;
   monitor?: string;
+  monitorIndex?: number;
   fps?: number;
   bitrate?: number;
   lowData?: boolean;

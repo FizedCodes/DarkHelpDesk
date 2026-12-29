@@ -176,6 +176,13 @@ async function handleWebrtc(
   const highWater = 1_000_000;
   const lowWater = 256_000;
   let videoBackpressure: VideoBackpressureState = { awaitingKeyframeAfterDrop: false, lastKeyframeRequestAt: 0 };
+  let lastKeyframeRequestAt = 0;
+  let framesDc = 0;
+  let bytesDc = 0;
+  let framesWs = 0;
+  let bytesWs = 0;
+  let jsonWs = 0;
+  let keyframeRequests = 0;
   webrtcLog(`bridge open session=${sessionId} conn=${bridgeId}`);
 
   const bufferedAmount = () => {
@@ -209,14 +216,27 @@ async function handleWebrtc(
     if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(payload));
   };
 
+  const notifyTransport = (mode: "webrtc" | "ws") => {
+    sendBrowser({ type: "transport", mode });
+  };
+
   const enableWsRelay = () => {
     if (wsRelay) return;
     wsRelay = true;
-    sendBrowser({ type: "transport", mode: "ws" });
+    notifyTransport("ws");
   };
 
   const writeStreamer = (message: StreamerMessage) => {
     if (stream.writable) stream.write(encodeJson(message));
+  };
+
+  const requestStreamerKeyframe = (reason: string) => {
+    const now = Date.now();
+    if (now - lastKeyframeRequestAt < 750) return;
+    lastKeyframeRequestAt = now;
+    keyframeRequests += 1;
+    webrtcLog(`keyframe request session=${sessionId} conn=${bridgeId} reason=${reason}`);
+    writeStreamer({ type: "keyframe" });
   };
 
   const sendChunks = (target: WebSocket, kind: number, payload: Buffer) => {
@@ -249,7 +269,7 @@ async function handleWebrtc(
         now: Date.now(),
       });
       videoBackpressure = decision.state;
-      if (decision.requestKeyframe) writeStreamer({ type: "keyframe" });
+      if (decision.requestKeyframe) requestStreamerKeyframe("ws-backpressure");
       if (decision.drop) return;
     } else {
       const congested = bufferedAmount() > highWater;
@@ -262,9 +282,19 @@ async function handleWebrtc(
           now: Date.now(),
         });
         videoBackpressure = decision.state;
-        if (decision.requestKeyframe) writeStreamer({ type: "keyframe" });
+        if (decision.requestKeyframe) requestStreamerKeyframe("dc-backpressure");
         if (decision.drop) return;
       }
+    }
+    if (kind === MediaKind.json) {
+      if (dataChannelOpen && channel?.readyState === "open") {
+        const chunks = chunkMessage(kind, payload, nextMessageId++);
+        for (const chunk of chunks) channel.send(chunk);
+      } else if (socket.readyState === socket.OPEN) {
+        jsonWs += 1;
+        socket.send(payload.toString("utf8"));
+      }
+      return;
     }
     if (!(dataChannelOpen && channel?.readyState === "open")) {
       enableWsRelay();
@@ -273,8 +303,12 @@ async function handleWebrtc(
     for (const chunk of chunks) {
       if (dataChannelOpen && channel?.readyState === "open") {
         channel.send(chunk);
+        framesDc += 1;
+        bytesDc += chunk.byteLength;
       } else if (socket.readyState === socket.OPEN) {
         socket.send(chunk, () => maybeResumeStream());
+        framesWs += 1;
+        bytesWs += chunk.byteLength;
       }
     }
     maybePauseStream();
@@ -293,6 +327,8 @@ async function handleWebrtc(
     armChannelBackpressure(next);
     next.onopen = () => {
       dataChannelOpen = true;
+      wsRelay = false;
+      notifyTransport("webrtc");
       sendMedia(MediaKind.json, Buffer.from(JSON.stringify({ type: "ready", engine: "webrtc" }), "utf8"));
     };
     next.onclose = () => markChannelClosed("close");
@@ -413,7 +449,9 @@ async function handleWebrtc(
   const close = (reason: string) => {
     if (closed) return;
     closed = true;
-    webrtcLog(`bridge close session=${sessionId} conn=${bridgeId}: ${reason}`);
+    webrtcLog(
+      `bridge close session=${sessionId} conn=${bridgeId}: ${reason} framesDc=${framesDc} bytesDc=${bytesDc} framesWs=${framesWs} bytesWs=${bytesWs} jsonWs=${jsonWs} keyframes=${keyframeRequests}`,
+    );
     forgetActiveViewer(sessionId, socket);
     sessions.markDetached?.(sessionId);
     clearTimeout(fallbackTimer);
@@ -439,7 +477,7 @@ async function handleWebrtc(
   });
   stream.on("error", (err: Error) => close(`tunnel error: ${err.message}`));
 
-  writeStreamer({ type: "keyframe" });
+  requestStreamerKeyframe("viewer-attach");
   sendBrowser({ type: "hello", sessionId, engine: "webrtc", micDefault: true });
 }
 

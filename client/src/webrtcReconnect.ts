@@ -1,6 +1,7 @@
-export const RECONNECT_BACKOFF_MS = [500, 1000, 2000, 4000] as const;
+export const RECONNECT_BACKOFF_MS = [500, 1000, 2000, 4000, 8000] as const;
 export const MAX_RECONNECT_ATTEMPTS = RECONNECT_BACKOFF_MS.length;
 export const RECONNECT_DEBOUNCE_MS = 250;
+export const HEALTHY_RESET_MS = 20_000;
 
 export type ReconnectReason = "stall" | "disconnect" | "error" | "session-gone";
 export const VIEWER_REPLACED_CODE = 4009;
@@ -21,6 +22,7 @@ export interface ReconnectControllerOptions {
   maxAttempts?: number;
   backoffMs?: readonly number[];
   debounceMs?: number;
+  healthyResetMs?: number;
   clock?: ReconnectClock;
   closeViewer: () => void;
   startViewer: (generation: number, reason: ReconnectReason) => Promise<void> | void;
@@ -57,11 +59,13 @@ export function createReconnectController(options: ReconnectControllerOptions): 
   const maxAttempts = options.maxAttempts ?? MAX_RECONNECT_ATTEMPTS;
   const backoffMs = options.backoffMs ?? RECONNECT_BACKOFF_MS;
   const debounceMs = options.debounceMs ?? RECONNECT_DEBOUNCE_MS;
+  const healthyResetMs = options.healthyResetMs ?? HEALTHY_RESET_MS;
   const clock = options.clock ?? defaultClock;
 
   let generation = 0;
   let attempts = 0;
   let pending: number | null = null;
+  let healthyTimer: number | null = null;
   let lastTriggerAt = 0;
   let disposed = false;
   let inFlight = false;
@@ -75,6 +79,12 @@ export function createReconnectController(options: ReconnectControllerOptions): 
     pending = null;
   };
 
+  const cancelHealthy = () => {
+    if (healthyTimer == null) return;
+    clock.cancel(healthyTimer);
+    healthyTimer = null;
+  };
+
   const closeViewer = () => {
     options.closeViewer();
   };
@@ -85,6 +95,7 @@ export function createReconnectController(options: ReconnectControllerOptions): 
     generation += 1;
     const gen = generation;
     generationLive = false;
+    cancelHealthy();
     inFlight = true;
     try {
       const startFresh = Boolean(options.startFreshSession) && (reason === "session-gone" || needFresh);
@@ -107,6 +118,7 @@ export function createReconnectController(options: ReconnectControllerOptions): 
       disposed = false;
       replaced = false;
       cancelPending();
+      cancelHealthy();
       attempts = 0;
       generationLive = false;
       needFresh = false;
@@ -115,10 +127,17 @@ export function createReconnectController(options: ReconnectControllerOptions): 
     },
     noteLive: (value) => {
       if (disposed || value !== generation) return false;
-      attempts = 0;
+      const firstLive = !generationLive;
       generationLive = true;
       needFresh = false;
       cancelPending();
+      if (firstLive) {
+        cancelHealthy();
+        healthyTimer = clock.schedule(() => {
+          healthyTimer = null;
+          if (!disposed && generationLive) attempts = 0;
+        }, healthyResetMs);
+      }
       options.onLive?.();
       return true;
     },
@@ -130,6 +149,8 @@ export function createReconnectController(options: ReconnectControllerOptions): 
       if (inFlight && now - lastTriggerAt < debounceMs) return;
       lastTriggerAt = now;
       if (!generationLive && attempts >= 1) needFresh = true;
+      generationLive = false;
+      cancelHealthy();
       if (reason === "session-gone") needFresh = true;
       if (attempts >= maxAttempts) {
         cancelPending();
@@ -150,10 +171,12 @@ export function createReconnectController(options: ReconnectControllerOptions): 
     markReplaced: () => {
       replaced = true;
       cancelPending();
+      cancelHealthy();
     },
     dispose: () => {
       disposed = true;
       cancelPending();
+      cancelHealthy();
       closeViewer();
       generation += 1;
     },

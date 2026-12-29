@@ -104,7 +104,7 @@ export function DesktopPage({
   const [streamerLocked, setStreamerLocked] = useState<boolean | null>(null);
   const [wideViewport, setWideViewport] = useState(() => (typeof window === "undefined" ? true : window.innerWidth >= 1024));
   const [transport, setTransport] = useState<"webrtc" | "ws" | null>(null);
-  const [liveStats, setLiveStats] = useState<{ fps: number; mbps: number; codec?: string; received?: number; decoded?: number; decodeErrors?: number } | null>(null);
+  const [liveStats, setLiveStats] = useState<{ fps: number; mbps: number; codec?: string; fpsByMonitor?: Record<number, number>; received?: number; decoded?: number; decodeErrors?: number } | null>(null);
   const [audioSuspended, setAudioSuspended] = useState(false);
   const [localMuted, setLocalMuted] = useState(false);
   const [clipboardOpen, setClipboardOpen] = useState(false);
@@ -482,7 +482,6 @@ export function DesktopPage({
       onStall: () => {
         if (replacedRef.current) return;
         if (!reconnectRef.current?.isCurrent(generation)) return;
-        setLiveStats((prev) => ({ fps: 0, mbps: prev?.mbps ?? 0, codec: prev?.codec ?? "H.264" }));
         reconnectRef.current.requestReconnect("stall", generation);
       },
       onSessionGone: () => {
@@ -598,7 +597,6 @@ export function DesktopPage({
       },
       onStalled: () => {
         setStatus("Stalled");
-        setLiveStats((prev) => ({ fps: 0, mbps: prev?.mbps ?? 0, codec: prev?.codec ?? "H.264" }));
       },
       onExhausted: () => exhaustReconnect(),
     });

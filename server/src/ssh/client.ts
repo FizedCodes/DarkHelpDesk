@@ -109,12 +109,46 @@ export interface ConnectOptions {
 const sshErrorLogAt = new Map<string, number>();
 const SSH_ERROR_LOG_GAP_MS = 5000;
 
-function logSessionError(target: SshTarget, err: Error): void {
+export interface SshConnLogState {
+  id: string;
+  closingIntentionally: boolean;
+}
+
+const sshConnLogState = new WeakMap<Client, SshConnLogState>();
+
+export function registerSshConnLog(conn: Client, id: string): SshConnLogState {
+  const state = { id, closingIntentionally: false };
+  sshConnLogState.set(conn, state);
+  return state;
+}
+
+export function markSshClosingIntentionally(conn: Client): void {
+  const state = sshConnLogState.get(conn);
+  if (state) state.closingIntentionally = true;
+}
+
+export function sshSessionErrorLogLevel(conn: Client | undefined, err: Error): "debug" | "warn" {
+  const state = conn ? sshConnLogState.get(conn) : undefined;
+  if (state?.closingIntentionally && /ECONNRESET|EPIPE|connection closed|socket hang up/i.test(err.message)) {
+    return "debug";
+  }
+  return "warn";
+}
+
+function logSessionError(target: SshTarget, err: Error, conn?: Client): void {
+  const state = conn ? sshConnLogState.get(conn) : undefined;
+  const connId = state?.id ?? "none";
+  if (sshSessionErrorLogLevel(conn, err) === "debug") {
+    console.debug(
+      `[${new Date().toISOString()}] [ssh] conn=${connId} ${target.username}@${target.host}:${target.port} idle close: ${err.message}`,
+    );
+    return;
+  }
   const key = `${target.username}@${target.host}:${target.port}:${err.message}`;
   const now = Date.now();
   if (now - (sshErrorLogAt.get(key) ?? 0) < SSH_ERROR_LOG_GAP_MS) return;
   sshErrorLogAt.set(key, now);
-  console.warn(`[${new Date().toISOString()}] [ssh] ${target.username}@${target.host}:${target.port} session error: ${err.message}`);
+  console.warn(`[${new Date().toISOString()}] [ssh] conn=${connId} ${target.username}@${target.host}:${target.port} session error: ${err.message}`);
 }
 
 /**
@@ -149,7 +183,7 @@ export function connectSsh(target: SshTarget, privateKey: Buffer, timeoutMs = 15
         reject(new SshError(err.message));
         return;
       }
-      (options.onSessionError ?? ((e: Error) => logSessionError(target, e)))(err);
+      (options.onSessionError ?? ((e: Error) => logSessionError(target, e, conn)))(err);
       conn.end();
     });
     conn.once("handshake", () => {
@@ -463,6 +497,7 @@ export class SshGateway {
 
   private dropPooled(pooled: PooledSsh): void {
     pooled.closed = true;
+    markSshClosingIntentionally(pooled.conn);
     if (pooled.idleTimer) clearTimeout(pooled.idleTimer);
     const list = (this.pool.get(pooled.hostId) ?? []).filter((item) => item !== pooled);
     if (list.length > 0) this.pool.set(pooled.hostId, list);
@@ -514,6 +549,7 @@ export class SshGateway {
       refs: 1,
       closed: false,
     };
+    registerSshConnLog(pooled.conn, pooled.connKey);
     resolved.conn.on("close", () => {
       pooled.closed = true;
       if (pooled.idleTimer) clearTimeout(pooled.idleTimer);
@@ -543,9 +579,11 @@ export class SshGateway {
     pooled.idleTimer = setTimeout(() => {
       if (pooled.refs > 0 || pooled.closed) return;
       pooled.closed = true;
+      markSshClosingIntentionally(pooled.conn);
       const list = (this.pool.get(pooled.hostId) ?? []).filter((item) => item !== pooled);
       if (list.length > 0) this.pool.set(pooled.hostId, list);
       else this.pool.delete(pooled.hostId);
+      console.debug(`[${new Date().toISOString()}] [ssh] conn=${pooled.connKey} idle pool close`);
       pooled.conn.end();
     }, this.poolIdleMs);
     pooled.idleTimer.unref?.();

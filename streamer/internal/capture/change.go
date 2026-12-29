@@ -33,7 +33,12 @@ func FrameChanged(prev, next []byte, width, height int) bool {
 // ShouldEncodeMonitor decides whether a captured monitor needs NV12 conversion
 // and H.264 encode. Unchanged displays stay idle unless a keyframe is pending.
 func ShouldEncodeMonitor(dirty, everSent, keyframePending bool) bool {
-	if keyframePending || !everSent {
+	return ShouldEncodeMonitorEx(dirty, everSent, keyframePending, false, false)
+}
+
+// ShouldEncodeMonitorEx also encodes a retained dirty change or a periodic idle refresh.
+func ShouldEncodeMonitorEx(dirty, everSent, keyframePending, pendingDirty, idleRefresh bool) bool {
+	if keyframePending || !everSent || pendingDirty || idleRefresh {
 		return true
 	}
 	return dirty

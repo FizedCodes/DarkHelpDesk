@@ -147,8 +147,9 @@ describe("live H.264, 48 kHz audio, outputs, and canvas alignment", () => {
   });
 
   it("marks a live stream stalled after missed heartbeats and decays FPS", () => {
-    expect(streamStalled({ now: 5_000, lastBeat: 2_000 })).toBe(true);
+    expect(streamStalled({ now: 8_000, lastBeat: 2_000 })).toBe(true);
     expect(streamStalled({ now: 3_000, lastBeat: 2_000 })).toBe(false);
+    expect(streamStalled({ now: 5_000, lastBeat: 2_000 })).toBe(false);
   });
 
   it("draws side-by-side WebRTC tiles from the live canvas and holds mixer controls", async () => {

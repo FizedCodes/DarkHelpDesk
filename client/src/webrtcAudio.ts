@@ -189,7 +189,8 @@ export function schedulePlayTime(options: {
   return options.nextPlayTime;
 }
 
-export const STALL_TIMEOUT_MS = 2800;
+export const STALL_TIMEOUT_MS = 6000;
+export const DECODE_STALL_TIMEOUT_MS = 10_000;
 
 export function streamStalled(options: { now: number; lastBeat: number; timeoutMs?: number }): boolean {
   if (options.lastBeat <= 0) return false;
@@ -198,7 +199,7 @@ export function streamStalled(options: { now: number; lastBeat: number; timeoutM
 
 export function videoStalled(options: { now: number; lastVideo: number; timeoutMs?: number }): boolean {
   if (options.lastVideo <= 0) return false;
-  return options.now - options.lastVideo >= (options.timeoutMs ?? STALL_TIMEOUT_MS);
+  return options.now - options.lastVideo >= (options.timeoutMs ?? DECODE_STALL_TIMEOUT_MS);
 }
 
 export const ICE_GRACE_MS = 2750;

@@ -1,11 +1,22 @@
 import {
   ChunkAssembler,
+  FIRST_FRAME_KEYFRAME_MS,
   MediaKind,
   VIEWER_TIMEOUT_MS,
   WS_FALLBACK_MS,
   shouldFallbackToWebSocket,
   viewerConnectTimedOut,
 } from "./webrtcTransport";
+import {
+  DECODE_STALL_MS,
+  KEYFRAME_DEBOUNCE_MS,
+  STATS_INTERVAL_MS,
+  decodeStallDecision,
+  shouldReconnectForLiveness,
+  shouldRequestKeyframe,
+  statsSnapshot,
+  type MonitorDecodeState,
+} from "./webrtcLiveness";
 import { audioContextNeedsResume, desktopAudioContext, unlockDesktopAudio } from "./desktopAudio";
 import { createWheelScaler, isMacViewer, mapViewerKeyEvent } from "./desktopInput";
 import {
@@ -34,8 +45,6 @@ import {
   setDesktopAudioContextState,
   setDesktopAudioPlayerMode,
   shouldPreferBufferAudioPlayer,
-  streamStalled,
-  videoStalled,
   type HtmlAudioRoute,
   type PcmPlayer,
 } from "./webrtcAudio";
@@ -83,7 +92,7 @@ export async function attachWebrtcViewer(options: {
   onStatus?: (payload: { type?: string; locked?: boolean; captureWarning?: string; monitors?: DesktopMonitorRect[] }) => void;
   onError: (message: string) => void;
   onTransport?: (mode: "webrtc" | "ws") => void;
-  onStats?: (stats: { fps: number; mbps: number; codec: string; received?: number; decoded?: number; decodeErrors?: number }) => void;
+  onStats?: (stats: { fps: number; mbps: number; codec: string; fpsByMonitor?: Record<number, number>; received?: number; decoded?: number; decodeErrors?: number }) => void;
   onStall?: () => void;
   onFrame?: () => void;
   onSessionGone?: () => void;
@@ -112,12 +121,14 @@ export async function attachWebrtcViewer(options: {
   let htmlAudioRoute: HtmlAudioRoute | null = null;
   let player: PcmPlayer | null = null;
   let localMuted = false;
-  let frames = 0;
   let bytes = 0;
   let received = 0;
   let decoded = 0;
   let decodeErrors = 0;
   let statsAt = Date.now();
+  const decodedByMonitor: Record<number, number> = {};
+  const monitorDecode = new Map<number, MonitorDecodeState>();
+  const lastKeyframeAt = new Map<number, number>();
   let live = false;
   let closed = false;
   let transport: "webrtc" | "ws" = "webrtc";
@@ -160,16 +171,60 @@ export async function attachWebrtcViewer(options: {
   };
   const startedAt = Date.now();
   let lastBeat = Date.now();
-  let lastVideo = 0;
   let iceGraceTimer: number | null = null;
   const noteBeat = () => {
     lastBeat = Date.now();
   };
-  const noteVideo = () => {
-    lastVideo = Date.now();
-    noteBeat();
+  const decodeState = (monitorIndex: number): MonitorDecodeState => {
+    const existing = monitorDecode.get(monitorIndex);
+    if (existing) return existing;
+    const created: MonitorDecodeState = { lastReceivedAt: 0, lastDecodedAt: 0, keyframeAttempts: 0 };
+    monitorDecode.set(monitorIndex, created);
+    return created;
+  };
+  const noteReceived = (monitorIndex: number) => {
+    const state = decodeState(monitorIndex);
+    state.lastReceivedAt = Date.now();
+  };
+  const noteDecoded = (monitorIndex: number) => {
+    const state = decodeState(monitorIndex);
+    state.lastDecodedAt = Date.now();
+    state.keyframeAttempts = 0;
+    decodedByMonitor[monitorIndex] = (decodedByMonitor[monitorIndex] ?? 0) + 1;
+  };
+  const noteVideo = (monitorIndex = 0) => {
+    noteDecoded(monitorIndex);
     options.onFrame?.();
     if (!live) markLive(transport);
+  };
+  const requestKeyframe = (monitorIndex?: number) => {
+    const key = monitorIndex ?? -1;
+    const now = Date.now();
+    if (!shouldRequestKeyframe({ now, lastRequestAt: lastKeyframeAt.get(key) ?? 0, debounceMs: KEYFRAME_DEBOUNCE_MS })) {
+      return;
+    }
+    lastKeyframeAt.set(key, now);
+    if (monitorIndex == null) sendControl({ type: "keyframe" });
+    else sendControl({ type: "keyframe", monitorIndex });
+  };
+  const emitStats = () => {
+    const now = Date.now();
+    const elapsed = now - statsAt;
+    if (elapsed < STATS_INTERVAL_MS) return;
+    options.onStats?.(
+      statsSnapshot({
+        decodedByMonitor,
+        bytes,
+        elapsedMs: elapsed,
+        codec,
+        received,
+        decoded,
+        decodeErrors,
+      }),
+    );
+    bytes = 0;
+    statsAt = now;
+    for (const key of Object.keys(decodedByMonitor)) decodedByMonitor[Number(key)] = 0;
   };
   const clearIceGrace = () => {
     if (iceGraceTimer == null) return;
@@ -219,7 +274,6 @@ export async function attachWebrtcViewer(options: {
     options.onTransport?.(mode);
     if (!live) {
       live = true;
-      sendControl({ type: "keyframe" });
     }
     options.onLive();
   };
@@ -242,22 +296,14 @@ export async function attachWebrtcViewer(options: {
     transport = "ws";
     options.onTransport?.("ws");
     sendSignal({ type: "transport", mode: "ws" });
-    sendControl({ type: "keyframe" });
+    requestKeyframe();
   };
 
-  const noteFrame = (payloadBytes: number, nextCodec: string) => {
+  const noteFrame = (payloadBytes: number, nextCodec: string, monitorIndex = 0) => {
     codec = nextCodec;
-    frames += 1;
     bytes += payloadBytes;
-    noteVideo();
-    const now = Date.now();
-    if (now - statsAt >= 1000) {
-      const elapsed = (now - statsAt) / 1000;
-      options.onStats?.({ fps: frames / elapsed, mbps: (bytes * 8) / elapsed / 1_000_000, codec, received, decoded, decodeErrors });
-      frames = 0;
-      bytes = 0;
-      statsAt = now;
-    }
+    noteReceived(monitorIndex);
+    noteVideo(monitorIndex);
   };
 
   const applyLocalGain = () => {
@@ -321,7 +367,7 @@ export async function attachWebrtcViewer(options: {
     canvas.height = frame.displayHeight || frame.codedHeight;
     canvas.getContext("2d")?.drawImage(frame, 0, 0);
     frame.close();
-    noteVideo();
+    noteVideo(monitorIndex);
   };
 
   const resetDecoder = (monitorIndex?: number) => {
@@ -377,7 +423,7 @@ export async function attachWebrtcViewer(options: {
     const next = nextH264DecodeFailure(decodeFailures, reason);
     decodeFailures = next.consecutive;
     resetDecoder(monitorIndex);
-    sendControl({ type: "keyframe" });
+    requestKeyframe(monitorIndex);
     if (next.fallback) {
       decoderFailed = true;
       sendControl({ type: "fallback-jpeg", reason: next.reason });
@@ -428,7 +474,7 @@ export async function attachWebrtcViewer(options: {
       configureSelectedDecoder(monitorIndex, selected);
       state.configuredCodec = nextCodec;
       state.waitingForKeyframe = true;
-      sendControl({ type: "keyframe" });
+      requestKeyframe(monitorIndex);
       const pending = state.pendingFrame;
       state.pendingFrame = null;
       if (pending && annexBHasIdrSpsPps(pending.annexB)) {
@@ -455,16 +501,7 @@ export async function attachWebrtcViewer(options: {
       );
       decodeFailures = h264DecodeFailureCount(decodeFailures, "queued");
       codec = "H.264";
-      frames += 1;
       bytes += payloadBytes;
-      const now = Date.now();
-      if (now - statsAt >= 1000) {
-        const elapsed = (now - statsAt) / 1000;
-        options.onStats?.({ fps: frames / elapsed, mbps: (bytes * 8) / elapsed / 1_000_000, codec, received, decoded, decodeErrors });
-        frames = 0;
-        bytes = 0;
-        statsAt = now;
-      }
     } catch (err) {
       failDecode(monitorIndex, err instanceof Error ? err.message : String(err));
     }
@@ -473,22 +510,23 @@ export async function attachWebrtcViewer(options: {
   const drawH264 = (payload: Uint8Array, monitorIndex = 0) => {
     const frame = parseH264Frame(payload);
     if (!frame) return;
+    noteReceived(monitorIndex);
     const state = decoderState(monitorIndex);
     if (decoderFailed) {
-      sendControl({ type: "keyframe" });
+      requestKeyframe(monitorIndex);
       return;
     }
     if (state.configuring) {
       if (annexBHasIdrSpsPps(frame.annexB)) state.pendingFrame = frame;
       else {
         state.waitingForKeyframe = true;
-        sendControl({ type: "keyframe" });
+        requestKeyframe(monitorIndex);
       }
       return;
     }
     const plan = h264DecodePlan({ decoderReady: state.decoderReady, waitingForKeyframe: state.waitingForKeyframe, annexB: frame.annexB });
     if (plan.action === "wait-keyframe") {
-      sendControl({ type: "keyframe" });
+      requestKeyframe(monitorIndex);
       return;
     }
     state.waitingForKeyframe = false;
@@ -528,7 +566,7 @@ export async function attachWebrtcViewer(options: {
     if (target === "jpeg") {
       const media = unwrapMonitorMedia(frame.kind, frame.payload);
       drawJpeg(canvasForMonitor(media.monitorIndex), media.payload);
-      noteFrame(media.payload.byteLength, "JPEG");
+      noteFrame(media.payload.byteLength, "JPEG", media.monitorIndex);
     }
   };
 
@@ -599,7 +637,9 @@ export async function attachWebrtcViewer(options: {
   openAudioSocket();
 
   channel.onopen = () => {
-    sendControl({ type: "keyframe" });
+    transport = "webrtc";
+    options.onTransport?.("webrtc");
+    requestKeyframe();
   };
   channel.onclose = () => {
     if (closed) return;
@@ -640,7 +680,7 @@ export async function attachWebrtcViewer(options: {
     if (iceStateFailed(pc.iceConnectionState)) options.onStall?.();
   };
   pc.onconnectionstatechange = () => {
-    if (pc.connectionState === "connected" && channel.readyState === "open") sendControl({ type: "keyframe" });
+    if (pc.connectionState === "connected" && channel.readyState === "open") requestKeyframe();
     if ((pc.connectionState === "failed" || pc.connectionState === "disconnected") && !live) {
       enableWsFallback();
       return;
@@ -677,7 +717,7 @@ export async function attachWebrtcViewer(options: {
     };
     if (msg.type === "hello") {
       sendControl({ type: "config", monitor: options.monitor ?? "all", quality: options.quality ?? 6, fps: options.fps === 60 ? 60 : 30 });
-      sendControl({ type: "keyframe" });
+      requestKeyframe();
       if (!canUseWebCodecs()) sendControl({ type: "fallback-jpeg", reason: "WebCodecs VideoDecoder unavailable" });
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
@@ -692,9 +732,9 @@ export async function attachWebrtcViewer(options: {
       await pc.addIceCandidate(msg.candidate);
       return;
     }
-    if (msg.type === "transport" && msg.mode === "ws") {
-      transport = "ws";
-      options.onTransport?.("ws");
+    if (msg.type === "transport" && (msg.mode === "ws" || msg.mode === "webrtc")) {
+      transport = msg.mode;
+      options.onTransport?.(msg.mode);
       return;
     }
     handleJson(msg);
@@ -724,11 +764,28 @@ export async function attachWebrtcViewer(options: {
   const pingTimer = window.setInterval(() => {
     if (closed) return;
     sendControl({ type: "ping" });
+    emitStats();
     if (!live) return;
     const now = Date.now();
-    if (videoStalled({ now, lastVideo }) || streamStalled({ now, lastBeat })) {
-      options.onStats?.({ fps: 0, mbps: 0, codec });
+    if (shouldReconnectForLiveness({ live, now, lastBeat })) {
       options.onStall?.();
+      return;
+    }
+    for (const [monitorIndex, state] of monitorDecode) {
+      const decision = decodeStallDecision({
+        now,
+        lastReceivedAt: state.lastReceivedAt,
+        lastDecodedAt: state.lastDecodedAt,
+        keyframeAttempts: state.keyframeAttempts,
+        stallMs: DECODE_STALL_MS,
+      });
+      if (decision.requestKeyframe) {
+        state.keyframeAttempts += 1;
+        requestKeyframe(monitorIndex);
+      } else if (decision.reconnect) {
+        options.onStall?.();
+        return;
+      }
     }
   }, 1000);
   const fallbackTimer = window.setTimeout(() => {
@@ -738,9 +795,9 @@ export async function attachWebrtcViewer(options: {
   }, WS_FALLBACK_MS);
   const firstFrameKeyframeTimer = window.setTimeout(() => {
     if (closed || live) return;
-    sendControl({ type: "keyframe" });
+    requestKeyframe();
     enableWsFallback();
-  }, 8000);
+  }, FIRST_FRAME_KEYFRAME_MS);
   const viewerTimer = window.setTimeout(() => {
     if (viewerConnectTimedOut({ live, elapsedMs: Date.now() - startedAt })) {
       options.onError("WebRTC connected but no video frame arrived. Retry, request a keyframe, or fall back to VNC.");

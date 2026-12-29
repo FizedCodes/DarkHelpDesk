@@ -106,10 +106,7 @@ func (c *congestionController) shouldSkipVideo(keyframe bool, audioQueued bool) 
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if audioQueued {
-		c.congested = true
-		return !keyframe
-	}
+	_ = audioQueued
 	return c.congested && !keyframe
 }
 

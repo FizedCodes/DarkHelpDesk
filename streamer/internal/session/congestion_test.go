@@ -10,6 +10,9 @@ func TestCongestionControllerDropsDeltaFramesAndThrottlesBitrate(t *testing.T) {
 	if c.shouldSkipVideo(false, false) {
 		t.Fatal("idle link should keep delta frames")
 	}
+	if c.shouldSkipVideo(false, true) {
+		t.Fatal("queued audio must not by itself skip delta video")
+	}
 	c.observeVideoWrite(25*time.Millisecond, false, 0)
 	scale, congested, _, write, _ := c.snapshot()
 	if !congested {
@@ -26,9 +29,6 @@ func TestCongestionControllerDropsDeltaFramesAndThrottlesBitrate(t *testing.T) {
 	}
 	if c.shouldSkipVideo(true, false) {
 		t.Fatal("keyframes should still be eligible while congested")
-	}
-	if !c.shouldSkipVideo(false, true) {
-		t.Fatal("queued audio must skip delta video immediately")
 	}
 	for i := 0; i < 20; i++ {
 		c.observeVideoWrite(3*time.Millisecond, false, 0)

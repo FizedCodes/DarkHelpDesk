@@ -2,7 +2,8 @@ export const CHUNK_MAGIC = "DHC1";
 export const CHUNK_THRESHOLD = 64 * 1024;
 export const CHUNK_PAYLOAD = 60 * 1024;
 export const WS_FALLBACK_MS = 4500;
-export const VIEWER_TIMEOUT_MS = 18000;
+export const VIEWER_TIMEOUT_MS = 12000;
+export const FIRST_FRAME_KEYFRAME_MS = 4000;
 
 export const MediaKind = {
   json: 1,

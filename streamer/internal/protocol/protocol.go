@@ -28,6 +28,7 @@ type Message struct {
 	SDP            string          `json:"sdp,omitempty"`
 	Candidate      json.RawMessage `json:"candidate,omitempty"`
 	Monitor        string          `json:"monitor,omitempty"`
+	MonitorIndex   *int            `json:"monitorIndex,omitempty"`
 	FPS            int             `json:"fps,omitempty"`
 	Quality        int             `json:"quality,omitempty"`
 	Bitrate        int             `json:"bitrate,omitempty"`

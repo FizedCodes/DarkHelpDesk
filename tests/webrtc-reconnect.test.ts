@@ -84,6 +84,10 @@ describe("WebRTC reconnect controller and stall recovery", () => {
     expect(controller.attempts()).toBe(1);
 
     controller.noteLive(controller.generation());
+    expect(controller.attempts()).toBe(1);
+    clock.advance(19_999);
+    expect(controller.attempts()).toBe(1);
+    clock.advance(1);
     expect(controller.attempts()).toBe(0);
     controller.requestReconnect("stall", controller.generation());
     expect(controller.attempts()).toBe(1);
@@ -242,7 +246,7 @@ describe("WebRTC reconnect controller and stall recovery", () => {
   });
 
   it("tracks frozen video separately from ping/pong and grants ICE a grace period", async () => {
-    expect(videoStalled({ now: 5_000, lastVideo: 2_000 })).toBe(true);
+    expect(videoStalled({ now: 13_000, lastVideo: 2_000 })).toBe(true);
     expect(videoStalled({ now: 3_000, lastVideo: 2_000 })).toBe(false);
     expect(iceStateNeedsGrace("disconnected")).toBe(true);
     expect(iceStateFailed("failed")).toBe(true);
@@ -250,7 +254,8 @@ describe("WebRTC reconnect controller and stall recovery", () => {
     expect(ICE_GRACE_MS).toBeLessThanOrEqual(3000);
 
     const session = await readFile(path.join(root, "client/src/webrtcSession.ts"), "utf8");
-    expect(session).toContain("videoStalled");
+    expect(session).toContain("shouldReconnectForLiveness");
+    expect(session).toContain("decodeStallDecision");
     expect(session).toContain("scheduleIceGrace");
     expect(session).toContain("ICE_GRACE_MS");
     expect(session).toContain("createDesktopAudioPlayer");

@@ -12,9 +12,15 @@ func TestWriterSkipsPreEncodeWhenCongested(t *testing.T) {
 	if writer.IsCongested() {
 		t.Fatal("fresh writer should not be congested")
 	}
-	writer.sendMonitorVideo(0, protocol.TypeVideo, []byte{1, 0, 0, 0, 0, 0, 0, 0, 1, 9})
+	writer.SetFrameBudget(8)
+	writer.sendMonitorVideo(0, protocol.TypeVideo, []byte{1, 0, 0, 0, 0, 0, 0, 0, 1, 9, 8, 7, 6, 5, 4, 3, 2})
 	if !writer.IsCongested() {
-		t.Fatal("a pending video slot must signal pre-encode congestion")
+		t.Fatal("queued video above 2x the per-frame budget must signal congestion")
+	}
+	writer2 := newPacketWriter(nil)
+	writer2.sendAudio([]byte("aud"))
+	if writer2.IsCongested() {
+		t.Fatal("queued audio must not by itself skip video")
 	}
 }
 
