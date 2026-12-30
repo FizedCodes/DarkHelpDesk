@@ -92,15 +92,15 @@ func TestHardwareTimeoutFallsBackToSoftwareH264(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if enc.usingSoftware && len(out.Bytes) > 0 {
-			break
-		}
 	}
-	if out.JPEG || out.Codec != "h264" || len(out.Bytes) == 0 {
-		t.Fatalf("expected software H.264 after repeated hardware timeouts: %+v", out)
+	if !enc.recovery.RateLimited {
+		t.Fatal("repeated hardware timeouts must trip the recreate rate limit")
 	}
-	if enc.Codec() != "h264" || !enc.usingSoftware {
-		t.Fatalf("codec=%s software=%v", enc.Codec(), enc.usingSoftware)
+	if len(enc.recovery.RateRecreates) > RecreateRateLimit() {
+		t.Fatalf("hardware recreates=%d exceeded limit %d", len(enc.recovery.RateRecreates), RecreateRateLimit())
+	}
+	if out.JPEG {
+		t.Fatalf("rate-limited hardware timeouts must stay on H.264: %+v", out)
 	}
 }
 

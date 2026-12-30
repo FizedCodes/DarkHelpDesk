@@ -35,6 +35,25 @@ func TestSelectHardwareEncoderPrefersNVENCAmongMatchingAdapter(t *testing.T) {
 	}
 }
 
+func TestSelectHardwareEncoderFallsBackOnceWithoutLUID(t *testing.T) {
+	cands := []HWEncoderCandidate{
+		{Name: "NVIDIA H.264 Encoder MFT"},
+		{Name: "Intel Quick Sync Video H.264 Encoder MFT"},
+	}
+	var cache EncoderSelection
+	got, reason, ok := SelectHardwareEncoderOnce(&cache, cands, 0, 0)
+	if !ok || got.Name != "NVIDIA H.264 Encoder MFT" {
+		t.Fatalf("missing LUID must fall back to the first activatable MFT, got %+v", got)
+	}
+	if reason == "" || !cache.Ready {
+		t.Fatal("fallback choice must be cached")
+	}
+	again, _, _ := SelectHardwareEncoderOnce(&cache, []HWEncoderCandidate{{Name: "Intel Quick Sync Video H.264 Encoder MFT"}}, 0, 0)
+	if again.Name != got.Name {
+		t.Fatal("encoder selection must not change after the first decision")
+	}
+}
+
 func TestAdapterLUIDPacksHighAndLow(t *testing.T) {
 	if AdapterLUID(0x11, 0x22) != 0x2200000011 {
 		t.Fatalf("packed LUID = %#x", AdapterLUID(0x11, 0x22))

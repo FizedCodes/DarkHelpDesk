@@ -22,7 +22,12 @@ type threadEncoder struct {
 type encodeCall struct {
 	width, height, quality int
 	bgra                   []byte
+	gpu                    GPUFrame
+	useGPU                 bool
 	keyframe               bool
+	bind                   bool
+	luid                   uint64
+	vendor                 uint32
 	close                  bool
 	reply                  chan encodeResult
 }
@@ -71,19 +76,39 @@ func (e *threadEncoder) loop(open func() (Encoder, error), ready chan error) {
 			call.reply <- encodeResult{}
 			continue
 		}
-		out, err := inner.Encode(call.width, call.height, call.bgra, call.quality)
+		if call.bind {
+			BindEncoderAdapter(inner, call.luid, call.vendor)
+			call.reply <- encodeResult{}
+			continue
+		}
+		var out Encoded
+		var err error
+		if call.useGPU {
+			if gpu, ok := inner.(GPUEncoder); ok {
+				out, err = gpu.EncodeGPU(call.gpu, call.bgra, call.quality)
+			} else {
+				out, err = inner.Encode(call.width, call.height, call.bgra, call.quality)
+			}
+		} else {
+			out, err = inner.Encode(call.width, call.height, call.bgra, call.quality)
+		}
 		call.reply <- encodeResult{out: out, err: err}
 	}
 }
 
-func (e *threadEncoder) Encode(width, height int, bgra []byte, quality int) (Encoded, error) {
+func (e *threadEncoder) submit(call encodeCall) encodeResult {
 	reply := make(chan encodeResult, 1)
+	call.reply = reply
 	select {
 	case <-e.closed:
-		return Encoded{}, fmt.Errorf("encoder closed")
-	case e.reqs <- encodeCall{width: width, height: height, bgra: bgra, quality: quality, reply: reply}:
+		return encodeResult{err: fmt.Errorf("encoder closed")}
+	case e.reqs <- call:
 	}
-	res := <-reply
+	return <-reply
+}
+
+func (e *threadEncoder) Encode(width, height int, bgra []byte, quality int) (Encoded, error) {
+	res := e.submit(encodeCall{width: width, height: height, bgra: bgra, quality: quality})
 	return res.out, res.err
 }
 
@@ -117,14 +142,12 @@ func (e *threadEncoder) Path() string {
 }
 
 func (e *threadEncoder) BindAdapter(luid uint64, vendorID uint32) {
-	BindEncoderAdapter(e.inner, luid, vendorID)
+	_ = e.submit(encodeCall{bind: true, luid: luid, vendor: vendorID})
 }
 
 func (e *threadEncoder) EncodeGPU(frame GPUFrame, bgra []byte, quality int) (Encoded, error) {
-	if gpu, ok := e.inner.(GPUEncoder); ok {
-		return gpu.EncodeGPU(frame, bgra, quality)
-	}
-	return e.Encode(frame.Width, frame.Height, bgra, quality)
+	res := e.submit(encodeCall{useGPU: true, gpu: frame, width: frame.Width, height: frame.Height, bgra: bgra, quality: quality})
+	return res.out, res.err
 }
 
 func (e *threadEncoder) Close() {

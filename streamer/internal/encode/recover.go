@@ -10,6 +10,8 @@ const (
 	hwRecreateLimit            = 4
 	hwRecreateWindow           = 3 * time.Minute
 	hwRetryAfter               = 60 * time.Second
+	hwRecreateRateLimit        = 3
+	hwRecreateRateWindow       = 30 * time.Second
 )
 
 // HWRecovery tracks hardware encoder resets, software fallback, and later HW retry.
@@ -19,6 +21,8 @@ type HWRecovery struct {
 	UsingSoftware bool
 	SoftwareSince time.Time
 	LastBackoff   time.Duration
+	RateRecreates []time.Time
+	RateLimited   bool
 }
 
 // TransientHardwareError reports MFT timeouts and retryable ProcessOutput failures.
@@ -27,9 +31,43 @@ func TransientHardwareError(err error) bool {
 		return false
 	}
 	msg := strings.ToLower(err.Error())
+	if strings.Contains(msg, "need_more_input") || strings.Contains(msg, "need more input") || strings.Contains(msg, "0xc00d6d72") {
+		return false
+	}
 	return strings.Contains(msg, "timed out waiting for mft event") ||
 		strings.Contains(msg, "processoutput 0x8000ffff")
 }
+
+func (r *HWRecovery) pruneRate(now time.Time) {
+	kept := r.RateRecreates[:0]
+	for _, at := range r.RateRecreates {
+		if now.Sub(at) <= hwRecreateRateWindow {
+			kept = append(kept, at)
+		}
+	}
+	r.RateRecreates = kept
+}
+
+// AllowRecreate reports whether another hardware rebuild is allowed.
+func (r *HWRecovery) AllowRecreate(now time.Time) bool {
+	r.pruneRate(now)
+	return len(r.RateRecreates) < hwRecreateRateLimit
+}
+
+func (r *HWRecovery) noteRecreate(now time.Time) bool {
+	if !r.AllowRecreate(now) {
+		r.RateLimited = true
+		return false
+	}
+	r.RateRecreates = append(r.RateRecreates, now)
+	return true
+}
+
+// RecreateRateLimit is the maximum hardware rebuilds allowed in the rate window.
+func RecreateRateLimit() int { return hwRecreateRateLimit }
+
+// RecreateRateWindow is the hardware rebuild rate-limit window.
+func RecreateRateWindow() time.Duration { return hwRecreateRateWindow }
 
 func (r *HWRecovery) prune(now time.Time) {
 	kept := r.Recreates[:0]
@@ -52,6 +90,17 @@ func (r *HWRecovery) OnSuccess() {
 // threshold and repeated recreates inside the window.
 func (r *HWRecovery) NoteFailure(now time.Time) (recreate bool, fallback bool, backoff time.Duration) {
 	r.Consecutive++
+	if !r.AllowRecreate(now) {
+		r.RateLimited = true
+		r.LastBackoff = 0
+		if r.Consecutive >= hardwareFallbackAfterCount {
+			r.UsingSoftware = true
+			r.SoftwareSince = now
+			return false, true, 0
+		}
+		return false, false, 0
+	}
+	r.noteRecreate(now)
 	if r.Consecutive < hardwareFallbackAfterCount {
 		r.LastBackoff = 20 * time.Millisecond
 		return true, false, r.LastBackoff

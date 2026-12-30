@@ -30,6 +30,20 @@ func TestAcquireTimeoutForPaceUsesIdleWait(t *testing.T) {
 	}
 }
 
+func TestActiveChangingFramesKeepRequestedCaptureRate(t *testing.T) {
+	quiet := 0
+	for i := 0; i < 60; i++ {
+		fps := StaticCaptureFPS(60, quiet, true)
+		if fps != 60 {
+			t.Fatalf("active frame %d captured at %d FPS, want 60", i, fps)
+		}
+		quiet = NextQuietFrames(quiet, true)
+		if AcquireTimeoutForPace(fps, false, fps < 60) != 8 {
+			t.Fatal("active 60 FPS capture must keep the short DXGI wait")
+		}
+	}
+}
+
 func TestNextQuietFramesResetsOnDirty(t *testing.T) {
 	if NextQuietFrames(7, true) != 0 {
 		t.Fatal("a dirty frame must reset the quiet counter")

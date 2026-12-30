@@ -52,6 +52,7 @@ type Server struct {
 	jpeg         encode.Encoder
 	forceJPEG    bool
 	encoders     map[int]encode.Encoder
+	boundAdapter map[int]uint64
 	forceKeys    map[int]bool
 	sentMonitor  map[int]bool
 	activeMon    map[int]bool
@@ -99,21 +100,22 @@ func New(opt Options) (*Server, error) {
 	mix := mixer.New()
 	diag.Printf("session ready codec=%s output=auto mic=auto captureMic=%v", enc.Codec(), mix.Snapshot().CaptureMic)
 	return &Server{
-		opt:         opt,
-		cap:         cap,
-		enc:         enc,
-		jpeg:        encode.JPEG(),
-		audio:       aud,
-		input:       input.Open(),
-		mixer:       mix,
-		encoders:    map[int]encode.Encoder{},
-		forceKeys:   map[int]bool{},
-		sentMonitor: map[int]bool{},
-		activeMon:   map[int]bool{},
-		sendState:   map[int]*monitorSendState{},
-		lastKeyAt:   map[int]time.Time{},
-		counters:    map[int]*monitorCounters{},
-		idleExit:    func() { os.Exit(0) },
+		opt:          opt,
+		cap:          cap,
+		enc:          enc,
+		jpeg:         encode.JPEG(),
+		audio:        aud,
+		input:        input.Open(),
+		mixer:        mix,
+		encoders:     map[int]encode.Encoder{},
+		boundAdapter: map[int]uint64{},
+		forceKeys:    map[int]bool{},
+		sentMonitor:  map[int]bool{},
+		activeMon:    map[int]bool{},
+		sendState:    map[int]*monitorSendState{},
+		lastKeyAt:    map[int]time.Time{},
+		counters:     map[int]*monitorCounters{},
+		idleExit:     func() { os.Exit(0) },
 	}, nil
 }
 
@@ -543,7 +545,7 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 			if low && fps > 12 {
 				fps = 12
 			}
-			paceFPS := capture.StaticCaptureFPS(fps, quietFrames, false)
+			paceFPS := capture.StaticCaptureFPS(fps, quietFrames, quietFrames == 0)
 			idle := paceFPS < fps
 			if setter, ok := s.cap.(interface{ SetFPS(int) }); ok {
 				setter.SetFPS(paceFPS)
@@ -561,7 +563,7 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 						dirty = true
 					}
 					if item.Frame.AdapterLUID != 0 {
-						encode.BindEncoderAdapter(s.encoderFor(item.Index, false), item.Frame.AdapterLUID, item.Frame.AdapterVendor)
+						s.bindMonitorAdapter(item.Index, item.Frame.AdapterLUID, item.Frame.AdapterVendor)
 					}
 				}
 				s.logCounters()
@@ -743,6 +745,28 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 	wg.Wait()
 }
 
+func (s *Server) bindMonitorAdapter(index int, luid uint64, vendor uint32) {
+	if luid == 0 {
+		return
+	}
+	s.mu.Lock()
+	if s.boundAdapter == nil {
+		s.boundAdapter = map[int]uint64{}
+	}
+	already := s.boundAdapter[index] == luid
+	s.mu.Unlock()
+	if already {
+		return
+	}
+	encode.BindEncoderAdapter(s.encoderFor(index, false), luid, vendor)
+	s.mu.Lock()
+	if s.boundAdapter == nil {
+		s.boundAdapter = map[int]uint64{}
+	}
+	s.boundAdapter[index] = luid
+	s.mu.Unlock()
+}
+
 func (s *Server) encoderFor(index int, jpeg bool) encode.Encoder {
 	if jpeg {
 		return s.jpeg
@@ -908,6 +932,7 @@ func (s *Server) resetMonitorEncoders() {
 	s.mu.Lock()
 	extras := s.encoders
 	s.encoders = map[int]encode.Encoder{}
+	s.boundAdapter = map[int]uint64{}
 	s.sentMonitor = map[int]bool{}
 	s.forceKeys = map[int]bool{}
 	s.sendState = map[int]*monitorSendState{}

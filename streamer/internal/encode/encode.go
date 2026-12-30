@@ -215,17 +215,12 @@ func (e *fallbackEncoder) EncodeGPU(frame GPUFrame, bgra []byte, quality int) (E
 	if encoder != nil && !e.usingJPEG {
 		if gpu, ok := encoder.(GPUEncoder); ok {
 			out, err := gpu.EncodeGPU(frame, bgra, quality)
-			if err == nil && (out.Buffering || len(out.Bytes) > 0) {
+			if err == nil {
 				e.fails = 0
 				e.recovery.OnSuccess()
-				e.gpuConvert = true
-				return out, nil
-			}
-			if err == nil && len(out.Bytes) == 0 && out.Buffering {
 				return out, nil
 			}
 		}
-		e.gpuConvert = false
 		return e.encodeH264Locked(encoder, frame.Width, frame.Height, bgra, quality, true)
 	}
 	return e.software.Encode(frame.Width, frame.Height, bgra, quality)
@@ -268,6 +263,10 @@ func (e *fallbackEncoder) encodeH264Locked(encoder Encoder, srcW, srcH int, src 
 	diag.Errorf("h264 encode failed consecutive=%d: %s", e.fails, e.reason)
 	if !e.usingSoftware && TransientHardwareError(err) {
 		recreate, fallback, backoff := e.recovery.NoteFailure(time.Now())
+		if e.recovery.RateLimited && !recreate && !fallback {
+			diag.Errorf("hardware encoder recreate rate limit reached: at most %d rebuilds per %s", RecreateRateLimit(), RecreateRateWindow())
+			return Encoded{Codec: encoder.Codec(), Buffering: true, Width: width, Height: height}, nil
+		}
 		if recreate {
 			diag.Printf("encoder=hw-h264 recreate after transient failure consecutive=%d backoff=%s: %s", e.recovery.Consecutive, backoff, e.reason)
 			if e.hardware != nil {

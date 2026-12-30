@@ -613,6 +613,7 @@ type texture2DDesc struct {
 
 var (
 	iidDXGIDevice   = guid(0x54ec77fa, 0x1377, 0x44e6, 0x8c, 0x32, 0x88, 0xfd, 0x5f, 0x44, 0xc8, 0x4c)
+	iidDXGIAdapter1 = guid(0x29038f61, 0x3839, 0x4626, 0x91, 0xfd, 0x08, 0x68, 0x79, 0x01, 0x1a, 0x05)
 	iidDXGIOutput1  = guid(0x00cddea8, 0x939b, 0x4b83, 0xa3, 0x40, 0xa6, 0x85, 0x22, 0x66, 0x66, 0xcc)
 	iidDXGIFactory1 = guid(0x770aae78, 0xf26f, 0x4dba, 0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87)
 	iidTexture2D    = guid(0x6f15aaf2, 0xd208, 0x4e89, 0x9a, 0xb4, 0x48, 0x95, 0x35, 0xd3, 0x4f, 0x9c)
@@ -759,6 +760,47 @@ func AdapterLUID(low uint32, high int32) uint64 {
 	return uint64(low) | uint64(uint32(high))<<32
 }
 
+func adapterLUIDFromOutputParent(adapter uintptr) (uint64, uint32, bool) {
+	if adapter == 0 {
+		return 0, 0, false
+	}
+	adapter1, err := queryInterface(adapter, &iidDXGIAdapter1)
+	if err != nil || adapter1 == 0 {
+		return 0, 0, false
+	}
+	defer release(adapter1)
+	return adapterDescLUID(adapter1)
+}
+
+func adapterLUIDFromDXGIOutput(output uintptr) (uint64, uint32, bool) {
+	if output == 0 {
+		return 0, 0, false
+	}
+	var adapter1 uintptr
+	iid := iidDXGIAdapter1
+	if hr := comCall(output, 6, uintptr(unsafe.Pointer(&iid)), uintptr(unsafe.Pointer(&adapter1))); hr != 0 || adapter1 == 0 { // GetParent
+		return 0, 0, false
+	}
+	defer release(adapter1)
+	return adapterDescLUID(adapter1)
+}
+
+func adapterDescLUID(adapter1 uintptr) (uint64, uint32, bool) {
+	if adapter1 == 0 {
+		return 0, 0, false
+	}
+	var desc dxgiAdapterDesc1
+	if hr := comCall(adapter1, 10, uintptr(unsafe.Pointer(&desc))); hr != 0 { // GetDesc1
+		return 0, 0, false
+	}
+	luid := AdapterLUID(desc.AdapterLuidLow, desc.AdapterLuidHigh)
+	if luid == 0 && desc.VendorID == 0 {
+		return 0, 0, false
+	}
+	diag.Printf("dxgi adapter luid=%#x vendor=0x%x", luid, desc.VendorID)
+	return luid, desc.VendorID, true
+}
+
 func duplicateAdapterOutputs(dev dxgiDevice, seen map[[2]int]bool, luid uint64, vendor uint32) ([]dxgiOutput, error) {
 	dxgiDev, err := queryInterface(dev.device, &iidDXGIDevice)
 	if err != nil {
@@ -770,6 +812,9 @@ func duplicateAdapterOutputs(dev dxgiDevice, seen map[[2]int]bool, luid uint64, 
 		return nil, fmt.Errorf("GetAdapter 0x%x", hr)
 	}
 	defer release(adapter)
+	if readLUID, readVendor, ok := adapterLUIDFromOutputParent(adapter); ok {
+		luid, vendor = readLUID, readVendor
+	}
 
 	var outputs []dxgiOutput
 	for index := 0; ; index++ {
@@ -795,6 +840,10 @@ func duplicateAdapterOutputs(dev dxgiDevice, seen map[[2]int]bool, luid uint64, 
 		}
 		width := int(desc.Desktop.Right - desc.Desktop.Left)
 		height := int(desc.Desktop.Bottom - desc.Desktop.Top)
+		outLUID, outVendor := luid, vendor
+		if readLUID, readVendor, ok := adapterLUIDFromDXGIOutput(output); ok {
+			outLUID, outVendor = readLUID, readVendor
+		}
 		item := dxgiOutput{
 			device:        dev.device,
 			context:       dev.context,
@@ -802,8 +851,8 @@ func duplicateAdapterOutputs(dev dxgiDevice, seen map[[2]int]bool, luid uint64, 
 			height:        height,
 			x:             int(desc.Desktop.Left),
 			y:             int(desc.Desktop.Top),
-			adapterLUID:   luid,
-			adapterVendor: vendor,
+			adapterLUID:   outLUID,
+			adapterVendor: outVendor,
 		}
 		if desc.Rotation > 1 || width <= 0 || height <= 0 {
 			release(output)

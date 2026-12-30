@@ -88,8 +88,8 @@ func SelectHardwareEncoder(cands []HWEncoderCandidate, captureLUID uint64, captu
 		reasonPrefix = "adapter vendor match"
 	}
 	if len(pool) == 0 {
-		pool = append(pool, cands...)
-		reasonPrefix = "no adapter match; using preferred hardware MFT"
+		// PR #19 fallback: first activatable hardware MFT, chosen once and cached by the caller.
+		return cands[0], "no adapter match; fallback to first activatable hardware MFT", true
 	}
 	best := pool[0]
 	bestRank := vendorRank(EncoderVendor(best.Name))
@@ -102,10 +102,28 @@ func SelectHardwareEncoder(cands []HWEncoderCandidate, captureLUID uint64, captu
 	}
 	vendor := EncoderVendor(best.Name)
 	reason := reasonPrefix + "; prefer " + vendor + " among matching adapters"
-	if captureLUID != 0 && best.AdapterLUID != 0 && best.AdapterLUID != captureLUID && reasonPrefix == "adapter LUID match" {
-		reason = "adapter LUID match"
-	}
 	return best, reason, true
+}
+
+// EncoderSelection caches the hardware MFT chosen at encoder start.
+type EncoderSelection struct {
+	Chosen HWEncoderCandidate
+	Reason string
+	Ready  bool
+}
+
+// SelectHardwareEncoderOnce returns the cached choice after the first decision.
+func SelectHardwareEncoderOnce(cache *EncoderSelection, cands []HWEncoderCandidate, captureLUID uint64, captureVendor uint32) (HWEncoderCandidate, string, bool) {
+	if cache != nil && cache.Ready {
+		return cache.Chosen, cache.Reason, true
+	}
+	chosen, reason, ok := SelectHardwareEncoder(cands, captureLUID, captureVendor)
+	if ok && cache != nil {
+		cache.Chosen = chosen
+		cache.Reason = reason
+		cache.Ready = true
+	}
+	return chosen, reason, ok
 }
 
 // AdapterLUID packs a Windows LUID into a uint64.
