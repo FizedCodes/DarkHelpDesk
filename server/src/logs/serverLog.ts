@@ -132,7 +132,9 @@ export function installServerLogging(options: {
   const startedAt = Date.now();
 
   const write = (level: string, args: unknown[]) => {
-    const text = `[${new Date().toISOString()}] ${level} ${args.map(formatLogArg).join(" ")}`;
+    const joined = args.map(formatLogArg).join(" ");
+    if (isDotenvStartupLine(joined)) level = "info";
+    const text = `[${new Date().toISOString()}] ${level} ${joined}`;
     log.append(text);
     const stream = level === "error" || level === "warn" ? process.stderr : process.stdout;
     try {
@@ -176,6 +178,11 @@ export function installServerLogging(options: {
   };
   write("info", [`[server] logging started file=${filePath}`]);
   return installed;
+}
+
+export function isDotenvStartupLine(text: string): boolean {
+  const trimmed = text.trim();
+  return trimmed.includes("injected env") || trimmed.includes("[dotenv");
 }
 
 function formatLogArg(value: unknown): string {

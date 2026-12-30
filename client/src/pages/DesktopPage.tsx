@@ -15,7 +15,7 @@ import { createReconnectController, VIEWER_REPLACED_MESSAGE, type ReconnectContr
 import { remoteDesktopProgressDetail } from "../webrtcTransport";
 import { closeDesktopAudio, desktopAudioState, subscribeDesktopAudioState, unlockDesktopAudio } from "../desktopAudio";
 import { primaryMonitorId, shouldShowUnmutePrompt } from "../desktopInput";
-import { MIXER_SLIDER_DEBOUNCE_MS, VIEWER_CANVAS_CLASS, canRefreshDisplays, formatLiveStats, holdMixerControls, liveViewerStatusLabel, mixerControlHeld, mixerDeltaMessages, mixerSliderOnlyChange, monitorPickerVisible, nativeCanvasHidden, readClickToTrack, sideBySideLayoutVisible, vncLiveStats, webrtcViewerUsesCrop, writeClickToTrack } from "../desktopUi";
+import { MIXER_SLIDER_DEBOUNCE_MS, VIEWER_CANVAS_CLASS, canRefreshDisplays, formatLiveStats, holdMixerControls, liveViewerStatusLabel, mixerControlHeld, mixerDeltaMessages, mixerSliderOnlyChange, monitorPickerVisible, nativeCanvasHidden, readClickToTrack, sideBySideLayoutVisible, vncLiveStats, vncSingleMonitorNote, webrtcViewerUsesCrop, writeClickToTrack } from "../desktopUi";
 import { decodeCatchingUp } from "../webrtcLiveness";
 import { withHostParam } from "../hostQuery";
 import {
@@ -129,6 +129,8 @@ export function DesktopPage({
     lagMs?: number;
     decodeQueueSize?: number;
     catchingUp?: boolean;
+    encodePath?: string;
+    capturePath?: string;
   } | null>(null);
   const [audioSuspended, setAudioSuspended] = useState(false);
   const [localMuted, setLocalMuted] = useState(false);
@@ -1185,6 +1187,9 @@ export function DesktopPage({
       </div>
       )}
       {engine === "vnc" && tools && !tools.ready ? <div className="panel p-3 text-sm text-[var(--warn)]">{tools.hint}</div> : null}
+      {vncSingleMonitorNote(engine, monitor, monitors.length) ? (
+        <div className="panel p-3 text-sm text-[var(--muted)]">{vncSingleMonitorNote(engine, monitor, monitors.length)}</div>
+      ) : null}
       {engine === "webrtc" && webrtcTools && !webrtcTools.ready ? (
         <div className="panel p-3 text-sm text-[var(--warn)]">{webrtcTools.hint}</div>
       ) : null}

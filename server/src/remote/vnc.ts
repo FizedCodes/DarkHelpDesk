@@ -330,7 +330,20 @@ function psQuote(value: string): string {
   return value.replace(/'/g, "''");
 }
 
-/** TightVNC service-mode settings (HKLM\SOFTWARE\TightVNC\Server). */
+/**
+ * TightVNC service-mode settings (HKLM\SOFTWARE\TightVNC\Server).
+ * TightVNC 2.x has no documented ShareRect / single-monitor capture option, and
+ * the bundled tools/vnc binaries must stay unchanged. The RFB server therefore
+ * always encodes the full virtual desktop; the browser crops to one monitor.
+ */
+
+/** Reports whether the active VNC server can clip to one monitor without replacing tools/vnc. */
+export function vncSupportsSingleMonitorClip(_kind: "tight" | "ultra" | null): boolean {
+  // Neither bundled TightVNC nor the UltraVNC start path exposes a documented
+  // single-monitor clip without replacing tools/vnc, which this change leaves intact.
+  return false;
+}
+
 export function tightVncRegistryValues(passwordHex: string): Array<{ name: string; type: "DWord" | "Binary"; value: number | string }> {
   return [
     { name: "AcceptRfbConnections", type: "DWord", value: 1 },

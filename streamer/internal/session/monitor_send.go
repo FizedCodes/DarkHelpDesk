@@ -3,7 +3,7 @@ package session
 import "time"
 
 const (
-	idleRefreshInterval = time.Second
+	idleRefreshInterval = 2 * time.Second
 	keyframeDebounce    = 750 * time.Millisecond
 	videoQueueLatency   = 150 * time.Millisecond
 	defaultFrameBudget  = 32 * 1024

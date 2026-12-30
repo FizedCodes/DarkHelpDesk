@@ -38,18 +38,21 @@ func TestSkippedDirtyChangeIsRetainedAndLaterEncoded(t *testing.T) {
 	}
 }
 
-func TestIdleRefreshEmittedOncePerSecond(t *testing.T) {
+func TestIdleRefreshEmittedOncePerTwoSeconds(t *testing.T) {
 	state := &monitorSendState{}
 	now := time.Now()
 	state.noteCapture(false, []byte{1, 2, 3, 4}, 1, 1)
 	state.noteSent(now, true)
 	if state.shouldEncode(false, false, now.Add(400*time.Millisecond)) {
-		t.Fatal("static monitor must stay idle before the 1s refresh")
+		t.Fatal("static monitor must stay idle before the 2s refresh")
 	}
-	if !state.idleRefreshDue(now.Add(time.Second)) {
-		t.Fatal("idle refresh must be due after 1s")
+	if state.idleRefreshDue(now.Add(time.Second)) {
+		t.Fatal("idle refresh must wait longer than the old 1s interval")
 	}
-	if !state.shouldEncode(false, false, now.Add(time.Second)) {
+	if !state.idleRefreshDue(now.Add(2 * time.Second)) {
+		t.Fatal("idle refresh must be due after 2s")
+	}
+	if !state.shouldEncode(false, false, now.Add(2*time.Second)) {
 		t.Fatal("idle refresh must encode a lightweight update")
 	}
 	if !capture.ShouldEncodeMonitorEx(false, true, false, false, true) {

@@ -109,6 +109,8 @@ export async function attachWebrtcViewer(options: {
     lagMs?: number;
     decodeQueueSize?: number;
     catchingUp?: boolean;
+    encodePath?: string;
+    capturePath?: string;
   }) => void;
   onStall?: () => void;
   onFrame?: () => void;
@@ -157,6 +159,8 @@ export async function attachWebrtcViewer(options: {
   let closed = false;
   let transport: "webrtc" | "ws" = "webrtc";
   let codec = "JPEG";
+  let encodePath = "";
+  let capturePath = "";
   let decoderFailed = !canUseWebCodecs();
   let decodeFailures = 0;
   const configCache = new Map<string, SelectedH264DecoderConfig | null>();
@@ -268,6 +272,8 @@ export async function attachWebrtcViewer(options: {
       decodeErrors,
       decodeQueueSize: currentDecodeQueueSize(),
       catchingUp,
+      encodePath,
+      capturePath,
     });
     lastFps = snapshot.fps > 0 ? snapshot.fps : lastFps;
     const laggingNow = decodeCatchingUp({
@@ -352,7 +358,7 @@ export async function attachWebrtcViewer(options: {
     }, ICE_GRACE_MS);
   };
 
-  const handleJson = (payload: { type?: string; codec?: string; reason?: string; error?: string; locked?: boolean; captureWarning?: string; monitors?: DesktopMonitorRect[] }) => {
+  const handleJson = (payload: { type?: string; codec?: string; reason?: string; error?: string; locked?: boolean; captureWarning?: string; monitors?: DesktopMonitorRect[]; encodePath?: string; capturePath?: string }) => {
     const kind = classifyWebrtcJson(payload);
     if (payload.monitors && payload.monitors.length > 0) {
       streamMonitors = payload.monitors;
@@ -367,7 +373,11 @@ export async function attachWebrtcViewer(options: {
       return;
     }
     if (kind === "heartbeat" || kind === "codec") noteBeat();
-    if (kind === "codec" && payload.codec) options.onCodec?.(payload.codec, payload.reason);
+    if (kind === "codec" && payload.codec) {
+      if (payload.encodePath) encodePath = payload.encodePath;
+      if (payload.capturePath) capturePath = payload.capturePath;
+      options.onCodec?.(payload.codec, payload.reason);
+    }
     if (kind === "fatal-error" && payload.error) options.onError(payload.error);
     if (kind === "replaced" || isViewerReplaced({ type: payload.type })) {
       if (closed) return;
@@ -657,7 +667,7 @@ export async function attachWebrtcViewer(options: {
     if (!frame) return;
     if (frame.kind === MediaKind.json) {
       try {
-        handleJson(JSON.parse(new TextDecoder().decode(frame.payload)) as { type?: string; codec?: string; reason?: string; error?: string; locked?: boolean; captureWarning?: string; monitors?: DesktopMonitorRect[] });
+        handleJson(JSON.parse(new TextDecoder().decode(frame.payload)) as { type?: string; codec?: string; reason?: string; error?: string; locked?: boolean; captureWarning?: string; monitors?: DesktopMonitorRect[]; encodePath?: string; capturePath?: string });
       } catch {
         // Ignore malformed mixer payloads.
       }
@@ -763,7 +773,7 @@ export async function attachWebrtcViewer(options: {
   channel.onmessage = (msg) => {
     if (typeof msg.data === "string") {
       try {
-        handleJson(JSON.parse(msg.data) as { type?: string; codec?: string; reason?: string; error?: string; locked?: boolean; captureWarning?: string; monitors?: DesktopMonitorRect[] });
+        handleJson(JSON.parse(msg.data) as { type?: string; codec?: string; reason?: string; error?: string; locked?: boolean; captureWarning?: string; monitors?: DesktopMonitorRect[]; encodePath?: string; capturePath?: string });
       } catch {
         // ignore
       }

@@ -3,12 +3,16 @@ package capture
 import "darkhelpdesk/streamer/internal/protocol"
 
 type Frame struct {
-	Width  int
-	Height int
-	BGRA   []byte
-	X      int
-	Y      int
-	Dirty  bool
+	Width         int
+	Height        int
+	BGRA          []byte
+	X             int
+	Y             int
+	Dirty         bool
+	GPUTexture    uintptr
+	GPUDevice     uintptr
+	AdapterLUID   uint64
+	AdapterVendor uint32
 }
 
 // MonitorFrame is one independently captured display.

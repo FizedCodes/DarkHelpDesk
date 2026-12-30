@@ -66,6 +66,8 @@ type Message struct {
 	Error              string          `json:"error,omitempty"`
 	Codec              string          `json:"codec,omitempty"`
 	Reason             string          `json:"reason,omitempty"`
+	EncodePath         string          `json:"encodePath,omitempty"`
+	CapturePath        string          `json:"capturePath,omitempty"`
 	Width              int             `json:"width,omitempty"`
 	Height             int             `json:"height,omitempty"`
 	Sessions           []AudioSession  `json:"sessions,omitempty"`

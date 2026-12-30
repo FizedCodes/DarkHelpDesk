@@ -144,6 +144,8 @@ export function statsSnapshot(options: {
   decodeErrors?: number;
   decodeQueueSize?: number;
   catchingUp?: boolean;
+  encodePath?: string;
+  capturePath?: string;
 }): {
   fps: number;
   mbps: number;
@@ -156,6 +158,8 @@ export function statsSnapshot(options: {
   lagMs?: number;
   decodeQueueSize?: number;
   catchingUp?: boolean;
+  encodePath?: string;
+  capturePath?: string;
 } {
   const elapsed = Math.max(0.001, options.elapsedMs / 1000);
   const fpsByMonitor: Record<number, number> = {};
@@ -181,6 +185,8 @@ export function statsSnapshot(options: {
     }),
     decodeQueueSize: options.decodeQueueSize,
     catchingUp: options.catchingUp,
+    encodePath: options.encodePath,
+    capturePath: options.capturePath,
   };
 }
 

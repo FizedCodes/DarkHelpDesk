@@ -112,6 +112,21 @@ func (e *threadEncoder) Codec() string {
 	return "h264"
 }
 
+func (e *threadEncoder) Path() string {
+	return EncoderPath(e.inner)
+}
+
+func (e *threadEncoder) BindAdapter(luid uint64, vendorID uint32) {
+	BindEncoderAdapter(e.inner, luid, vendorID)
+}
+
+func (e *threadEncoder) EncodeGPU(frame GPUFrame, bgra []byte, quality int) (Encoded, error) {
+	if gpu, ok := e.inner.(GPUEncoder); ok {
+		return gpu.EncodeGPU(frame, bgra, quality)
+	}
+	return e.Encode(frame.Width, frame.Height, bgra, quality)
+}
+
 func (e *threadEncoder) Close() {
 	e.once.Do(func() {
 		close(e.closed)

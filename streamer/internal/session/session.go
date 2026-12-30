@@ -531,6 +531,7 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 		var lastCaptureErr time.Time
 		var lastBlackLog time.Time
 		var blackSince time.Time
+		quietFrames := 0
 		for {
 			s.mu.Lock()
 			fps := s.opt.FPS
@@ -542,16 +543,32 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 			if low && fps > 12 {
 				fps = 12
 			}
+			paceFPS := capture.StaticCaptureFPS(fps, quietFrames, false)
+			idle := paceFPS < fps
 			if setter, ok := s.cap.(interface{ SetFPS(int) }); ok {
-				setter.SetFPS(fps)
+				setter.SetFPS(paceFPS)
+			}
+			if setter, ok := s.cap.(interface{ SetIdle(bool) }); ok {
+				setter.SetIdle(idle)
 			}
 			frames, err := s.cap.CaptureMonitors(monitor)
+			dirty := false
 			if err == nil {
 				for _, item := range frames {
 					atomic.AddUint64(&s.counterFor(item.Index).captured, 1)
 					s.noteMonitorCapture(item)
+					if item.Frame.Dirty {
+						dirty = true
+					}
+					if item.Frame.AdapterLUID != 0 {
+						encode.BindEncoderAdapter(s.encoderFor(item.Index, false), item.Frame.AdapterLUID, item.Frame.AdapterVendor)
+					}
 				}
 				s.logCounters()
+			}
+			quietFrames = capture.NextQuietFrames(quietFrames, dirty)
+			if dirty {
+				paceFPS = fps
 			}
 			if err != nil {
 				if time.Since(lastCaptureErr) >= 2*time.Second {
@@ -595,11 +612,18 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 				default:
 				}
 			}
-			next = next.Add(time.Second / time.Duration(fps))
+			waitFPS := paceFPS
+			if waitFPS <= 0 {
+				waitFPS = fps
+			}
+			next = next.Add(time.Second / time.Duration(waitFPS))
 			wait := time.Until(next)
 			if wait < 0 {
 				next = time.Now()
 				wait = 0
+			}
+			if dirty {
+				next = time.Now()
 			}
 			timer.Reset(wait)
 			select {
@@ -670,7 +694,17 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 				if pending {
 					encoder.RequestKeyframe()
 				}
-				encoded, err := encoder.Encode(width, height, bgra, quality)
+				gpuFrame := encode.GPUFrame{}
+				if width == mon.Frame.Width && height == mon.Frame.Height {
+					gpuFrame = encode.GPUFrame{
+						Texture:     mon.Frame.GPUTexture,
+						Device:      mon.Frame.GPUDevice,
+						Width:       width,
+						Height:      height,
+						AdapterLUID: mon.Frame.AdapterLUID,
+					}
+				}
+				encoded, err := encode.EncodeMaybeGPU(encoder, width, height, bgra, quality, gpuFrame)
 				if err != nil || encoded.Buffering || len(encoded.Bytes) == 0 {
 					atomic.AddUint64(&s.counterFor(mon.Index).dropped, 1)
 					if dirty {
@@ -947,7 +981,8 @@ func (s *Server) pumpMixer(writer *packetWriter, done <-chan struct{}) {
 			if reporter, ok := s.enc.(encode.ReasonReporter); ok {
 				reason = reporter.Reason()
 			}
-			codecKey := s.Codec() + "|" + reason
+			path := s.EncodePath()
+			codecKey := s.Codec() + "|" + reason + "|" + path
 			s.mu.Lock()
 			changed := codecKey != s.lastCodec
 			if changed {
@@ -955,7 +990,7 @@ func (s *Server) pumpMixer(writer *packetWriter, done <-chan struct{}) {
 			}
 			s.mu.Unlock()
 			if changed {
-				writer.sendJSON(protocol.Message{Type: "codec", Codec: s.Codec(), Reason: reason})
+				writer.sendJSON(protocol.Message{Type: "codec", Codec: s.Codec(), Reason: reason, EncodePath: path, CapturePath: s.CapturePath()})
 			}
 		}
 	}
@@ -1058,6 +1093,20 @@ func (s *Server) Codec() string {
 		return s.enc.Codec()
 	}
 	return "jpeg"
+}
+
+func (s *Server) EncodePath() string {
+	if path := encode.EncoderPath(s.enc); path != "" {
+		return path
+	}
+	return ""
+}
+
+func (s *Server) CapturePath() string {
+	if reporter, ok := s.cap.(interface{ Path() string }); ok {
+		return reporter.Path()
+	}
+	return ""
 }
 
 func (s *Server) Close() {

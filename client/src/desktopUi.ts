@@ -32,9 +32,13 @@ export function formatLiveStats(
     gap?: number;
     lagMs?: number;
     decodeQueueSize?: number;
+    encodePath?: string;
+    capturePath?: string;
   },
 ): string {
-  const base = `${Math.max(0, Math.round(fps))} FPS · ${mbps.toFixed(1)} Mbps · ${codec}`;
+  const path = extra?.encodePath ? ` · ${extra.encodePath}` : "";
+  const capture = extra?.capturePath ? ` · ${extra.capturePath}` : "";
+  const base = `${Math.max(0, Math.round(fps))} FPS · ${mbps.toFixed(1)} Mbps · ${codec}${path}${capture}`;
   if (
     extra?.received == null &&
     extra?.decoded == null &&
@@ -76,6 +80,15 @@ export function liveViewerStatusLabel(options: {
 
 export function vncCodecLabel(quality = 6): string {
   return quality <= 3 ? "VNC/JPEG" : "VNC/Tight";
+}
+
+/** TightVNC has no documented share-rect; the viewer crops a full virtual desktop. */
+export const VNC_FULL_DESKTOP_NOTE =
+  "VNC always encodes the full desktop, even when one monitor is selected. TightVNC has no server-side clip for a single display, so the viewer crops in the browser.";
+
+export function vncSingleMonitorNote(engine: "webrtc" | "vnc", monitor: string, monitorCount: number): string | null {
+  if (engine !== "vnc" || monitorCount < 2 || !monitor || monitor === "all") return null;
+  return VNC_FULL_DESKTOP_NOTE;
 }
 
 export function vncLiveStats(frames: number, bytes: number, elapsedMs: number, quality = 6): { fps: number; mbps: number; codec: string } {

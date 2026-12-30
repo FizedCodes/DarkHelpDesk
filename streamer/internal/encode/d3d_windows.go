@@ -24,7 +24,7 @@ func (e *mfEncoder) ensureD3DManager() error {
 	if e.dxgiManager != 0 && e.d3dDevice != 0 {
 		return nil
 	}
-	device, context, err := createD3D11Device()
+	device, context, err := createD3D11DeviceOnAdapter(e.adapterLUID)
 	if err != nil {
 		return err
 	}
@@ -91,24 +91,42 @@ func (e *mfEncoder) releaseD3D() {
 }
 
 func createD3D11Device() (uintptr, uintptr, error) {
-	device, context, err := d3d11CreateDevice(d3d11CreateDeviceBgraSupport | d3d11CreateDeviceVideoSupport)
+	return createD3D11DeviceOnAdapter(0)
+}
+
+func createD3D11DeviceOnAdapter(luid uint64) (uintptr, uintptr, error) {
+	adapter := uintptr(0)
+	if luid != 0 {
+		found, err := dxgiAdapterByLUID(luid)
+		if err != nil {
+			diag.Printf("D3D11 adapter LUID %#x not found: %v", luid, err)
+		} else {
+			adapter = found
+			defer release(adapter)
+		}
+	}
+	device, context, err := d3d11CreateDevice(adapter, d3d11CreateDeviceBgraSupport|d3d11CreateDeviceVideoSupport)
 	if err == nil {
 		return device, context, nil
 	}
 	diag.Printf("D3D11CreateDevice with video support failed: %v", err)
-	return d3d11CreateDevice(d3d11CreateDeviceBgraSupport)
+	return d3d11CreateDevice(adapter, d3d11CreateDeviceBgraSupport)
 }
 
-func d3d11CreateDevice(flags uint32) (uintptr, uintptr, error) {
+func d3d11CreateDevice(adapter uintptr, flags uint32) (uintptr, uintptr, error) {
 	proc := windows.NewLazySystemDLL("d3d11.dll").NewProc("D3D11CreateDevice")
 	if err := proc.Find(); err != nil {
 		return 0, 0, err
 	}
+	driver := uintptr(d3dDriverTypeHardware)
+	if adapter != 0 {
+		driver = 0 // D3D_DRIVER_TYPE_UNKNOWN when an adapter is supplied
+	}
 	var device uintptr
 	var context uintptr
 	hr, _, _ := proc.Call(
-		0,
-		d3dDriverTypeHardware,
+		adapter,
+		driver,
 		0,
 		uintptr(flags),
 		0,
@@ -153,6 +171,48 @@ func transformD3D11Aware(transform uintptr) bool {
 		return false
 	}
 	return aware != 0
+}
+
+func dxgiAdapterByLUID(luid uint64) (uintptr, error) {
+	dxgi := windows.NewLazySystemDLL("dxgi.dll")
+	create := dxgi.NewProc("CreateDXGIFactory1")
+	if err := create.Find(); err != nil {
+		return 0, err
+	}
+	iidFactory := guid(0x770aae78, 0xf26f, 0x4dba, 0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87)
+	var factory uintptr
+	hr, _, _ := create.Call(uintptr(unsafe.Pointer(&iidFactory)), uintptr(unsafe.Pointer(&factory)))
+	if hr != 0 || factory == 0 {
+		return 0, fmt.Errorf("CreateDXGIFactory1 0x%x", hr)
+	}
+	defer release(factory)
+	type adapterDesc1 struct {
+		Description           [128]uint16
+		VendorID              uint32
+		DeviceID              uint32
+		SubSysID              uint32
+		Revision              uint32
+		DedicatedVideoMemory  uintptr
+		DedicatedSystemMemory uintptr
+		SharedSystemMemory    uintptr
+		AdapterLuidLow        uint32
+		AdapterLuidHigh       int32
+		Flags                 uint32
+	}
+	for index := 0; ; index++ {
+		var adapter uintptr
+		enumHR := comCall(factory, 12, uintptr(index), uintptr(unsafe.Pointer(&adapter)))
+		if uint32(enumHR) == 0x887A0002 || adapter == 0 {
+			break
+		}
+		var desc adapterDesc1
+		comCall(adapter, 10, uintptr(unsafe.Pointer(&desc)))
+		if AdapterLUID(desc.AdapterLuidLow, desc.AdapterLuidHigh) == luid {
+			return adapter, nil
+		}
+		release(adapter)
+	}
+	return 0, fmt.Errorf("adapter LUID %#x not found", luid)
 }
 
 func activateFriendlyName(act uintptr) string {
