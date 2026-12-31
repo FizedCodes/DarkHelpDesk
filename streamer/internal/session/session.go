@@ -525,6 +525,7 @@ type capturedBatch struct {
 	quality int
 	lowData bool
 	fps     int
+	paceFPS int
 }
 
 func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
@@ -618,7 +619,7 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 				} else {
 					blackSince = time.Time{}
 				}
-				item := capturedBatch{frames: frames, monitor: monitor, quality: slider, lowData: low, fps: encode.ClampFPS(fps)}
+				item := capturedBatch{frames: frames, monitor: monitor, quality: slider, lowData: low, fps: encode.ClampFPS(fps), paceFPS: encode.ClampFPS(paceFPS)}
 				select {
 				case dropped := <-latestCap:
 					for _, mon := range dropped.frames {
@@ -770,7 +771,7 @@ func (s *Server) encodeAndSendMonitor(writer *packetWriter, item capturedBatch, 
 	}
 	scale := writer.BitrateScale() * share
 	encode.SetBitrateScale(encoder, scale)
-	s.logAppliedEncodeRate(mon.Index, item.fps, encoderFPS, width, quality, item.lowData, scale)
+	s.logAppliedEncodeRate(mon.Index, item.fps, item.paceFPS, encoderFPS, width, quality, item.lowData, scale)
 	if pending {
 		encoder.RequestKeyframe()
 	}
@@ -795,9 +796,6 @@ func (s *Server) encodeAndSendMonitor(writer *packetWriter, item capturedBatch, 
 		atomic.AddUint64(&s.counterFor(mon.Index).dropped, 1)
 		if dirty {
 			s.markMonitorPendingDirty(mon.Index)
-		}
-		if encoded.Buffering {
-			encode.ResyncEncoder(encoder)
 		}
 		return
 	}
@@ -917,23 +915,33 @@ type appliedEncodeRate struct {
 	pacingFPS    int
 	encoderFPS   int
 	bitrate      int
+	loggedAt     time.Time
 }
 
-func (s *Server) logAppliedEncodeRate(index, requestedFPS, encoderFPS, width, quality int, lowData bool, scale float64) {
+func (s *Server) logAppliedEncodeRate(index, requestedFPS, pacingFPS, encoderFPS, width, quality int, lowData bool, scale float64) {
+	if pacingFPS <= 0 {
+		pacingFPS = requestedFPS
+	}
+	if encoderFPS <= 0 {
+		encoderFPS = encode.ClampFPS(requestedFPS)
+	}
 	bitrate := encode.BitrateForQualityScaled(quality, lowData, width, scale)
-	next := appliedEncodeRate{requestedFPS: requestedFPS, pacingFPS: encoderFPS, encoderFPS: encoderFPS, bitrate: bitrate}
+	next := appliedEncodeRate{requestedFPS: requestedFPS, pacingFPS: pacingFPS, encoderFPS: encoderFPS, bitrate: bitrate}
+	now := time.Now()
 	s.mu.Lock()
 	if s.appliedRate == nil {
 		s.appliedRate = map[int]appliedEncodeRate{}
 	}
 	prev, seen := s.appliedRate[index]
-	if seen && prev == next {
+	same := seen && prev.requestedFPS == next.requestedFPS && prev.pacingFPS == next.pacingFPS && prev.encoderFPS == next.encoderFPS && prev.bitrate == next.bitrate
+	if same || (seen && now.Sub(prev.loggedAt) < 5*time.Second) {
 		s.mu.Unlock()
 		return
 	}
+	next.loggedAt = now
 	s.appliedRate[index] = next
 	s.mu.Unlock()
-	diag.Printf("encode rate mon=%d requestedFPS=%d pacingFPS=%d encoderFPS=%d bitrate=%d", index, requestedFPS, encoderFPS, encoderFPS, bitrate)
+	diag.Printf("encode rate mon=%d requestedFPS=%d pacingFPS=%d encoderFPS=%d bitrate=%d", index, requestedFPS, pacingFPS, encoderFPS, bitrate)
 }
 
 func (s *Server) bindMonitorAdapter(index int, luid uint64, vendor uint32) {

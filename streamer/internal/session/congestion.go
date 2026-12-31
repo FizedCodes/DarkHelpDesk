@@ -8,13 +8,17 @@ import (
 )
 
 const (
-	congestedVideoWrite = 18 * time.Millisecond
-	fastVideoWrite      = 8 * time.Millisecond
-	audioQueueWaitLimit = 12 * time.Millisecond
-	minBitrateScale     = 0.35
-	bitrateDecrease     = 0.75
-	bitrateRecoverStep  = 0.04
-	fastWritesToRecover = 4
+	congestedVideoWrite   = 18 * time.Millisecond
+	fastVideoWrite        = 8 * time.Millisecond
+	audioQueueWaitLimit   = 12 * time.Millisecond
+	minBitrateScale       = 0.35
+	bitrateDecrease       = 0.75
+	bitrateRecoverStep    = 0.10
+	fastWritesToRecover   = 4
+	bitrateHold           = time.Second
+	bitrateRecoverEvery   = 200 * time.Millisecond
+	slowWritesBeforeCut   = 3
+	clearWritesBeforeIdle = 8
 )
 
 // congestionController keeps audio packets near 50 pkt/s by dropping surplus
@@ -24,52 +28,87 @@ type congestionController struct {
 	scale          float64
 	congested      bool
 	fastStreak     int
+	slowStreak     int
+	clearStreak    int
 	lastVideoWrite time.Duration
 	lastAudioWait  time.Duration
 	droppedVideo   int
 	audioWaitCount int
+	lastCut        time.Time
+	lastRecover    time.Time
+	now            func() time.Time
 }
 
 func newCongestionController() *congestionController {
-	return &congestionController{scale: 1}
+	return &congestionController{scale: 1, now: time.Now}
+}
+
+func (c *congestionController) clock() time.Time {
+	if c.now != nil {
+		return c.now()
+	}
+	return time.Now()
 }
 
 func (c *congestionController) observeVideoWrite(d time.Duration, audioQueued bool, audioWait time.Duration) {
+	c.observeLink(d, audioQueued, audioWait, false)
+}
+
+func (c *congestionController) observeLink(d time.Duration, audioQueued bool, audioWait time.Duration, queueGrowing bool) {
 	if c == nil {
 		return
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.lastVideoWrite = d
+	_ = audioQueued // queued audio alone is not congestion; the writer drains it first.
+	now := c.clock()
+	if d > 0 {
+		c.lastVideoWrite = d
+	}
 	if audioWait > c.lastAudioWait {
 		c.lastAudioWait = audioWait
 	}
-	congested := d >= congestedVideoWrite || audioQueued || audioWait >= audioQueueWaitLimit
-	if congested {
+	if d >= congestedVideoWrite {
+		c.slowStreak++
+	} else {
+		c.slowStreak = 0
+	}
+	realCongestion := queueGrowing || c.slowStreak >= slowWritesBeforeCut || audioWait >= audioQueueWaitLimit
+	if realCongestion {
 		c.congested = true
 		c.fastStreak = 0
-		next := c.scale * bitrateDecrease
-		if next < minBitrateScale {
-			next = minBitrateScale
+		c.clearStreak = 0
+		if c.lastCut.IsZero() || now.Sub(c.lastCut) >= bitrateHold {
+			next := c.scale * bitrateDecrease
+			if next < minBitrateScale {
+				next = minBitrateScale
+			}
+			c.scale = next
+			c.lastCut = now
 		}
-		c.scale = next
 		return
 	}
-	if d > 0 && d < fastVideoWrite && !audioQueued {
+	if d > 0 && d < fastVideoWrite {
 		c.fastStreak++
+		c.clearStreak++
 		if c.fastStreak >= fastWritesToRecover {
-			c.congested = false
-			if c.scale < 1 {
-				c.scale += bitrateRecoverStep
-				if c.scale > 1 {
-					c.scale = 1
-				}
+			if c.clearStreak >= clearWritesBeforeIdle {
+				c.congested = false
 			}
 			c.fastStreak = 0
 		}
-		return
+	} else {
+		c.fastStreak = 0
 	}
-	c.fastStreak = 0
+	if c.scale < 1 && (c.lastRecover.IsZero() || now.Sub(c.lastRecover) >= bitrateRecoverEvery) {
+		if c.lastCut.IsZero() || now.Sub(c.lastCut) >= bitrateHold {
+			c.scale += bitrateRecoverStep
+			if c.scale > 1 {
+				c.scale = 1
+			}
+			c.lastRecover = now
+		}
+	}
 }
 
 func (c *congestionController) observeAudioWait(wait time.Duration) {
@@ -77,17 +116,10 @@ func (c *congestionController) observeAudioWait(wait time.Duration) {
 		return
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	c.lastAudioWait = wait
+	c.mu.Unlock()
 	if wait >= audioQueueWaitLimit {
-		c.audioWaitCount++
-		c.congested = true
-		c.fastStreak = 0
-		next := c.scale * bitrateDecrease
-		if next < minBitrateScale {
-			next = minBitrateScale
-		}
-		c.scale = next
+		c.observeLink(0, false, wait, true)
 	}
 }
 

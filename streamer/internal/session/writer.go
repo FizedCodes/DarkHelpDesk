@@ -398,7 +398,11 @@ func (w *packetWriter) writeVideo(pkt outboundPacket) bool {
 	w.writingVideo = false
 	w.stateMu.Unlock()
 	if w.congest != nil {
-		w.congest.observeVideoWrite(elapsed, w.audioQueued(), 0)
+		w.stateMu.Lock()
+		queued := w.queuedVideoBytes
+		budget := w.frameBudget
+		w.stateMu.Unlock()
+		w.congest.observeLink(elapsed, w.audioQueued(), 0, videoQueueCongested(queued, budget, 0))
 	}
 	if !ok {
 		return false

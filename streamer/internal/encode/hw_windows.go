@@ -87,6 +87,7 @@ type mfEncoder struct {
 	ladder            EncoderLadder
 	forceCPUConvert   bool
 	lastNeedInputAt   time.Time
+	lastResyncAt      time.Time
 }
 
 func (e *mfEncoder) SetLowData(lowData bool) {
@@ -98,6 +99,10 @@ func (e *mfEncoder) SetLowData(lowData bool) {
 func (e *mfEncoder) SetFPS(fps int) {
 	e.mu.Lock()
 	fps = ClampFPS(fps)
+	if e.fps == fps {
+		e.mu.Unlock()
+		return
+	}
 	e.fps = fps
 	e.mu.Unlock()
 }
@@ -107,6 +112,10 @@ func (e *mfEncoder) SetBitrateScale(scale float64) {
 		scale = 1
 	}
 	e.mu.Lock()
+	if e.bitrateScale == scale {
+		e.mu.Unlock()
+		return
+	}
 	e.bitrateScale = scale
 	e.mu.Unlock()
 }
@@ -301,11 +310,11 @@ func (e *mfEncoder) Encode(width, height int, bgra []byte, quality int) (Encoded
 	}
 	bitrate := BitrateForQualityScaled(slider, e.lowData, width, scale)
 	qualityVsSpeed := QualityVsSpeed(slider)
-	if e.transform == 0 || e.width != width || e.height != height || e.qualityVsSpeed != qualityVsSpeed || e.configuredFPS != e.frameRate() {
+	if EncoderReconfigureNeeded(e.transform != 0, e.width != width, e.height != height, e.qualityVsSpeed != qualityVsSpeed, e.configuredFPS != e.frameRate()) {
 		if err := e.configure(width, height, bitrate, qualityVsSpeed); err != nil {
 			return Encoded{}, err
 		}
-	} else if e.bitrate != bitrate {
+	} else if e.bitrate != bitrate && !BitrateChangeNeedsReconfigure() {
 		applyRateControl(e.transform, bitrate)
 		e.bitrate = bitrate
 	}
@@ -371,7 +380,6 @@ func (e *mfEncoder) Encode(width, height int, bgra []byte, quality int) (Encoded
 		// Normal async encoder back-pressure; do not rebuild the MFT.
 	} else if isNeedInputTimeout(err) || MFTNeedInputTimeout(err) {
 		NoteMFTNeedInputTimeout()
-		e.resyncAsyncLocked()
 		e.forceKey = true
 		return Encoded{Codec: "h264", Buffering: true, Width: width, Height: height}, nil
 	} else if err != nil && e.hardware && TransientHardwareError(err) {
@@ -478,6 +486,17 @@ func (e *mfEncoder) Close() {
 }
 
 func (e *mfEncoder) configure(width, height, bitrate, qualityVsSpeed int) error {
+	if e.transform != 0 && e.async {
+		for e.pumpAsyncEvent() {
+		}
+		if e.needInputCount == 0 {
+			_ = e.waitAsyncEvent(meTransformNeedInput, 50*time.Millisecond)
+		}
+		if e.needInputCount > 0 {
+			// Never rebuild the transform while METransformNeedInput is outstanding.
+			e.resyncAsyncLockedForce()
+		}
+	}
 	if e.transform == 0 {
 		if e.events != 0 {
 			release(e.events)
@@ -793,9 +812,22 @@ func (e *mfEncoder) Rebuild() {
 }
 
 func (e *mfEncoder) resyncAsyncLocked() {
+	e.resyncAsyncLockedHold(false)
+}
+
+func (e *mfEncoder) resyncAsyncLockedForce() {
+	e.resyncAsyncLockedHold(true)
+}
+
+func (e *mfEncoder) resyncAsyncLockedHold(force bool) {
 	if e.transform == 0 {
 		return
 	}
+	now := time.Now()
+	if !force && !e.lastResyncAt.IsZero() && now.Sub(e.lastResyncAt) < 500*time.Millisecond {
+		return
+	}
+	e.lastResyncAt = now
 	for e.pumpAsyncEvent() {
 	}
 	if hr := comCall(e.transform, 23, mftMessageCommandFlush, 0); hr != 0 {

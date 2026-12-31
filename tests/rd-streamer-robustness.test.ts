@@ -110,7 +110,12 @@ describe("streamer robustness bundle", () => {
     expect(sessionSrc).toContain("encoder.Encode(width, height, bgra, quality)");
     expect(sessionSrc).toContain("watchEncodeProgress");
     expect(sessionSrc).toContain("writer.IsCongested()");
-    expect(version).toContain('Number = "1.20.4"');
+    expect(version).toContain('Number = "1.20.5"');
+    const congestion = await readFile(path.join(root, "streamer/internal/session/congestion.go"), "utf8");
+    const reconfigure = await readFile(path.join(root, "streamer/internal/encode/reconfigure.go"), "utf8");
+    expect(congestion).toContain("queued audio alone is not congestion");
+    expect(reconfigure).toContain("BitrateChangeNeedsReconfigure");
+    expect(hw).toContain("Never rebuild the transform while METransformNeedInput is outstanding");
     expect(sessionSrc).toContain("encode rate mon=%d requestedFPS=%d pacingFPS=%d encoderFPS=%d bitrate=%d");
     const nv12 = await readFile(path.join(root, "streamer/internal/encode/nv12.go"), "utf8");
     const client = await readFile(path.join(root, "client/src/webrtcSession.ts"), "utf8");
