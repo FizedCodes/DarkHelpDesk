@@ -1457,7 +1457,7 @@ export function DesktopPage({
 
   return (
     <div ref={pageRef} className={`desktop-page flex flex-col ${mobile ? "h-full min-h-0 gap-2" : `gap-2 desktop-page-scroll rd-player-first fit-width ${popout || theaterMode ? "h-full" : ""}`} ${mixerOpen && wideViewport && !mobile ? "rd-mixer-docked" : ""}`}>
-      {theaterMode || mobile ? null : (
+      {theaterMode || mobile || !popout ? null : (
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold">Remote Desktop</h1>
@@ -1568,145 +1568,6 @@ export function DesktopPage({
           {streamerNeedsUpdate(labStreamerHash, liveStats?.streamerHash) ? <span className="text-xs text-[var(--muted)]">{STREAMER_UPDATE_NOTICE}</span> : null}
         </div>
       ) : null}
-        {featureFlags().pipVideo ? (
-          <button
-            className="btn"
-            onClick={() => {
-              void webrtcRef.current?.requestPictureInPicture();
-            }}
-          >
-            Pop-out (PiP)
-          </button>
-        ) : null}
-        <button
-          className="btn"
-          onClick={() => {
-            const node = stageRef.current;
-            if (!node) return;
-            if (document.fullscreenElement) void document.exitFullscreen();
-            else void node.requestFullscreen();
-          }}
-        >
-          Fullscreen
-        </button>
-        <button className="btn" onClick={() => void loadPreview()} disabled={!selected || previewBusy}>
-          {previewBusy ? "Loading preview…" : "Preview"}
-        </button>
-        <button className="btn" onClick={() => void grabScreenshot()} disabled={!selected || shotRunning}>
-          Grab Screenshot
-        </button>
-        <button className="btn" onClick={() => setMixerOpen(true)}>
-          Audio Mixer
-        </button>
-        <button className="btn" onClick={() => setClipboardOpen((prev) => !prev)}>
-          Clipboard
-        </button>
-        <span className={`status-pill ${viewOnly ? "status-pill-view" : "status-pill-control"}`}>
-          {viewOnly ? "View-Only" : "Control Active"}
-        </span>
-        <label className="flex items-center gap-2 text-sm text-[var(--muted)]">
-          <input type="checkbox" checked={viewOnly} onChange={(e) => setViewOnly(e.target.checked)} />
-          View-Only
-        </label>
-        <label className="flex items-center gap-2 text-sm text-[var(--muted)]" title={clickToTrack ? "Click screen to track" : "Live hover tracking"}>
-          <input
-            type="checkbox"
-            checked={clickToTrack}
-            onChange={(e) => setClickToTrack(e.target.checked)}
-          />
-          Click to track
-        </label>
-        {!viewOnly ? (
-          <span className="status-pill status-pill-control">{clickToTrack ? "Click screen to track" : "Live hover tracking"}</span>
-        ) : null}
-        <button className="btn text-xs" onClick={() => setRecordingHotkey(true)} title="Click, then press a new shortcut">
-          {recordingHotkey ? "Press shortcut…" : `Toggle ${formatHotkey(hotkey)}`}
-        </button>
-        <button className="btn" onClick={() => rfbRef.current?.sendCtrlAltDel()} disabled={viewOnly || status !== "Live"}>
-          Ctrl+Alt+Del
-        </button>
-        <label className="text-sm text-[var(--muted)]">
-          Quality
-          <select
-            className="input ml-2 inline-block w-24"
-            value={quality}
-            onChange={(e) => {
-              qualityTouched.current = true;
-              setQuality(Number(e.target.value));
-            }}
-          >
-            {[1, 2, 3, 4, 5, 6, 7, 8, 9].map((value) => (
-              <option key={value} value={value}>
-                {value}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="text-sm text-[var(--muted)]">
-          FPS
-          <select
-            className="input ml-2 inline-block w-24"
-            value={fps}
-            onChange={(e) => setFps(Number(e.target.value) === 60 ? 60 : 30)}
-          >
-            <option value={30}>30 FPS</option>
-            <option value={60}>60 FPS</option>
-          </select>
-        </label>
-        {audioSuspended ? (
-          <button
-            className="btn text-xs"
-            onClick={() => {
-              unlockDesktopAudio();
-              setAudioSuspended(shouldShowUnmutePrompt(desktopAudioState()));
-            }}
-          >
-            Click to unmute audio
-          </button>
-        ) : live || status === "Stalled" ? (
-          <button
-            className="btn text-xs"
-            onClick={() => {
-              const next = !localMuted;
-              setLocalMuted(next);
-              webrtcRef.current?.setLocalMuted(next);
-            }}
-          >
-            {localMuted ? "Unmute" : "Mute"}
-          </button>
-        ) : null}
-      {!mobile ? (
-        <div className="rd-status-row">
-          <span className={`status-pill ${catchingUp ? "status-pill-catching" : live ? "status-pill-live" : showPreview ? "status-pill-preview" : `status-pill-${status.toLowerCase()}`}`}>
-            {liveViewerStatusLabel({
-              live,
-              catchingUp,
-              engine,
-              transport,
-              status,
-              showPreview,
-              replacedByViewer,
-              replacedMessage: VIEWER_REPLACED_MESSAGE,
-            })}
-          </span>
-          {(live || status === "Stalled") && liveStats ? <span className={`status-pill ${catchingUp ? "status-pill-catching" : "status-pill-live"}`}>{formatLiveStats(liveStats.fps, liveStats.mbps, liveStats.codec ?? "JPEG", liveStats)}</span> : null}
-          {(live || status === "Stalled") ? problemPills.map((pill) => (
-            <span key={pill.id} className="status-pill status-pill-problem" title={pill.title}>{pill.label}</span>
-          )) : null}
-          {streamerNeedsUpdate(labStreamerHash, liveStats?.streamerHash) ? <span className="text-xs text-[var(--muted)]">{STREAMER_UPDATE_NOTICE}</span> : null}
-          {(streamerLocked ?? device?.locked) || device?.lidClosed || device?.displayOff || captureWarning ? (
-            <span className="text-xs text-[var(--muted)]">
-              {(streamerLocked ?? device?.locked) ? "This PC is locked. " : ""}
-              {device?.lidClosed ? "The laptop lid is closed. " : ""}
-              {device?.displayOff && !device?.lidClosed ? "The display is off. " : ""}
-              {captureWarning ? `${captureWarning} ` : ""}
-              {(streamerLocked ?? device?.locked) || device?.lidClosed || device?.displayOff
-                ? "Capture may stay black until the session is unlocked and the display is on."
-                : ""}
-            </span>
-          ) : null}
-        </div>
-      ) : null}
       {mobile ? (
         <div className="mobile-monitor-row">
           <div className="mobile-monitor-pill" role="group" aria-label="Monitor">
@@ -1792,7 +1653,7 @@ export function DesktopPage({
         ) : null}
         {featureFlags().viewerPriority ? (
           <div className="inline-flex flex-wrap items-center gap-1" role="group" aria-label="Priority monitor">
-            <span className="text-xs text-[var(--muted)]">Priority: {priorityModeLabel(priorityMode)}</span>
+            <span className="text-xs text-[var(--muted)]">Priority</span>
             {(["auto", "follow", "pin"] as PriorityMode[]).map((mode) => (
               <button
                 key={mode}
@@ -1836,7 +1697,7 @@ export function DesktopPage({
               if (selected?.id) void saveViewerPrefs(selected.id, { bottomMargin: BOTTOM_MARGIN_PRESET_PX, splitRatio, fitMode });
             }}
           >
-            2 in (190 px)
+            2 in
           </button>
         </label>
         <button className="btn" onClick={() => void loadPreview()} disabled={!selected || previewBusy}>
@@ -1874,10 +1735,10 @@ export function DesktopPage({
         >
           Fullscreen
         </button>
-        <label className="text-xs text-[var(--muted)]">
+        <label className="inline-flex items-center gap-1.5 whitespace-nowrap text-xs text-[var(--muted)]">
           Quality
           <select
-            className="input ml-2 inline-block w-20"
+            className="input w-20"
             value={quality}
             onChange={(e) => {
               qualityTouched.current = true;
@@ -1891,10 +1752,10 @@ export function DesktopPage({
             ))}
           </select>
         </label>
-        <label className="text-xs text-[var(--muted)]">
+        <label className="inline-flex items-center gap-1.5 whitespace-nowrap text-xs text-[var(--muted)]">
           FPS
           <select
-            className="input ml-2 inline-block w-24"
+            className="input w-24"
             value={fps}
             onChange={(e) => setFps(Number(e.target.value) === 60 ? 60 : 30)}
           >
@@ -1924,7 +1785,6 @@ export function DesktopPage({
             {localMuted ? "Unmute" : "Mute"}
           </button>
         ) : null}
-        <div className="desktop-zoom-bar">
           <button className="btn text-xs" type="button" onClick={() => bumpViewerZoom(-1)}>
             Zoom out
           </button>
@@ -1951,7 +1811,36 @@ export function DesktopPage({
           >
             Zoom mode {zoomMode ? "on" : "off"}
           </button>
-        </div>
+        <>
+          <span className={`status-pill ${catchingUp ? "status-pill-catching" : live ? "status-pill-live" : showPreview ? "status-pill-preview" : `status-pill-${status.toLowerCase()}`}`}>
+            {liveViewerStatusLabel({
+              live,
+              catchingUp,
+              engine,
+              transport,
+              status,
+              showPreview,
+              replacedByViewer,
+              replacedMessage: VIEWER_REPLACED_MESSAGE,
+            })}
+          </span>
+          {(live || status === "Stalled") && liveStats ? <span className={`status-pill ${catchingUp ? "status-pill-catching" : "status-pill-live"}`}>{formatLiveStats(liveStats.fps, liveStats.mbps, liveStats.codec ?? "JPEG", liveStats)}</span> : null}
+          {(live || status === "Stalled") ? problemPills.map((pill) => (
+            <span key={pill.id} className="status-pill status-pill-problem" title={pill.title}>{pill.label}</span>
+          )) : null}
+          {streamerNeedsUpdate(labStreamerHash, liveStats?.streamerHash) ? <span className="text-xs text-[var(--muted)]">{STREAMER_UPDATE_NOTICE}</span> : null}
+          {(streamerLocked ?? device?.locked) || device?.lidClosed || device?.displayOff || captureWarning ? (
+            <span className="text-xs text-[var(--muted)]">
+              {(streamerLocked ?? device?.locked) ? "This PC is locked. " : ""}
+              {device?.lidClosed ? "The laptop lid is closed. " : ""}
+              {device?.displayOff && !device?.lidClosed ? "The display is off. " : ""}
+              {captureWarning ? `${captureWarning} ` : ""}
+              {(streamerLocked ?? device?.locked) || device?.lidClosed || device?.displayOff
+                ? "Capture may stay black until the session is unlocked and the display is on."
+                : ""}
+            </span>
+          ) : null}
+        </>
       </div>
       )}
       {mobile && controlsOpen ? portalMobileSheet(
@@ -2095,10 +1984,12 @@ export function DesktopPage({
         }}
       >
         {showPreview ? (
-          <div className="absolute inset-0 z-10 flex gap-2 overflow-auto p-2">
+          <div className="absolute inset-0 z-10 flex items-start gap-2 overflow-x-auto overflow-y-hidden p-2">
             {(previewMonitors.length > 0 ? previewMonitors : orderedMonitors).length > 0 ? (
-              (previewMonitors.length > 0 ? previewMonitors : orderedMonitors).map((item, index) => {
+              (previewMonitors.length > 0 ? previewMonitors : orderedMonitors).map((item, index, all) => {
                 const file = "file" in item ? (item as MonitorLayout).file : previewCache?.files[index];
+                const hidden = monitor !== "all" && all.some((row) => row.id === monitor) && item.id !== monitor;
+                if (hidden) return null;
                 return (
                   <div
                     key={item.id}
@@ -2110,7 +2001,7 @@ export function DesktopPage({
                       {item.primary ? " · Primary" : ""}
                     </div>
                     {file && selected ? (
-                      <img src={screenshotCacheUrl(selected.id, "latest", file)} alt={item.name} className="h-full w-full object-contain" />
+                      <img src={screenshotCacheUrl(selected.id, "latest", file)} alt={item.name} className="absolute inset-0 h-full w-full object-contain" />
                     ) : (
                       <div className="flex h-full items-center justify-center px-4 text-center text-sm text-[var(--muted)]">
                         No cached screenshot yet. Press Preview.
@@ -2422,7 +2313,7 @@ export function DesktopPage({
         ) : null}
       </div>
       {!mobile ? (
-      <div className="rd-remote-bar flex flex-wrap items-center gap-2">
+      <div className="rd-remote-bar desktop-toolbar flex flex-wrap items-center gap-1.5">
         <div className="engine-toggle" role="group" aria-label="Remote Desktop engine">
           <button className={engine === "webrtc" ? "active" : ""} onClick={() => setEngine("webrtc")}>
             WebRTC

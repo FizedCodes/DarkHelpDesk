@@ -253,6 +253,18 @@ select {
   padding-bottom: 0.25rem;
 }
 
+.desktop-toolbar button,
+.desktop-toolbar a,
+.desktop-toolbar .input,
+.desktop-toolbar select {
+  font-size: 0.75rem;
+  line-height: 1rem;
+}
+
+.desktop-toolbar .btn {
+  white-space: nowrap;
+}
+
 .desktop-bottom-margin {
   flex: 0 0 auto;
   width: 100%;
@@ -678,13 +690,6 @@ select {
   flex: 0 0 auto;
   width: 100%;
   pointer-events: none;
-}
-
-.desktop-zoom-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.4rem;
 }
 
 .desktop-page.fit-width:not(.h-full) {
