@@ -924,6 +924,11 @@ func (e *mfEncoder) activateHardwareH264() (uintptr, error) {
 		releaseHeld()
 		return 0, fmt.Errorf("other-adapter hardware H.264 activate failed")
 	}
+	if e.captureLUID != 0 || e.captureVendor != 0 {
+		releaseHeld()
+		diag.Printf("encoder refuse unmatched hardware MFT captureLUID=%#x vendor=%#x reason=%s", e.captureLUID, e.captureVendor, reason)
+		return 0, fmt.Errorf("no adapter-matched hardware H.264 MFT")
+	}
 	for _, item := range heldActs {
 		if Blacklisted(item.cand.AdapterLUID, item.cand.CLSID, item.cand.Driver) {
 			continue

@@ -3,18 +3,24 @@ package encode
 import (
 	"fmt"
 	"sync"
+
+	"darkhelpdesk/streamer/internal/diag"
 )
+
+func diagPrintf(format string, args ...any) {
+	diag.Printf(format, args...)
+}
 
 // ConvertGPUShared is the convert label prefix for a GPU-to-GPU cross-adapter copy.
 const ConvertGPUShared = "GPU shared"
 
 // ShareInput is the selection state for cross-adapter GPU sharing.
 type ShareInput struct {
-	FlagOn       bool
-	CaptureLUID  uint64
-	EncoderLUID  uint64
-	Blacklisted  bool
-	ProbeFailed  bool
+	FlagOn      bool
+	CaptureLUID uint64
+	EncoderLUID uint64
+	Blacklisted bool
+	ProbeFailed bool
 }
 
 // SelectCrossAdapterShare reports whether this monitor should copy the captured
@@ -50,12 +56,12 @@ func ShareConvertLabel(captureVendor, encoderVendor uint32) string {
 
 // SharePair identifies one capture adapter and one encoder adapter.
 type SharePair struct {
-	CaptureLUID    uint64
-	EncoderLUID    uint64
-	CaptureDriver  string
-	EncoderDriver  string
-	CaptureVendor  uint32
-	EncoderVendor  uint32
+	CaptureLUID   uint64
+	EncoderLUID   uint64
+	CaptureDriver string
+	EncoderDriver string
+	CaptureVendor uint32
+	EncoderVendor uint32
 }
 
 type shareProbeResult struct {
@@ -123,24 +129,30 @@ func ProbeCrossAdapterShare(pair SharePair, backend ShareBackend) (method string
 		return "", fmt.Errorf("share probe needs two adapter LUIDs")
 	}
 	if SharePairBlacklisted(pair) {
+		diagPrintf("cross-adapter share probe skipped pair blacklisted capture=%#x encoder=%#x", pair.CaptureLUID, pair.EncoderLUID)
 		return "", fmt.Errorf("cross-adapter share pair blacklisted")
 	}
 	if cached, ok := cachedShareProbe(pair); ok {
 		if cached.ok {
+			diagPrintf("cross-adapter share probe cache hit method=%s capture=%#x encoder=%#x", cached.method, pair.CaptureLUID, pair.EncoderLUID)
 			return cached.method, nil
 		}
+		diagPrintf("cross-adapter share probe cache fail capture=%#x encoder=%#x: %s", pair.CaptureLUID, pair.EncoderLUID, cached.reason)
 		return "", fmt.Errorf("%s", cached.reason)
 	}
 	if backend == nil {
 		backend = platformShareBackend()
 	}
+	diagPrintf("cross-adapter share probe start capture=%#x encoder=%#x", pair.CaptureLUID, pair.EncoderLUID)
 	method, err = backend.Probe(pair)
 	if err != nil {
 		reason := err.Error()
 		storeShareProbe(pair, shareProbeResult{reason: reason})
 		RememberSharePair(pair)
+		diagPrintf("cross-adapter share probe failed capture=%#x encoder=%#x: %s", pair.CaptureLUID, pair.EncoderLUID, reason)
 		return "", err
 	}
 	storeShareProbe(pair, shareProbeResult{ok: true, method: method})
+	diagPrintf("cross-adapter share probe ok method=%s capture=%#x encoder=%#x", method, pair.CaptureLUID, pair.EncoderLUID)
 	return method, nil
 }

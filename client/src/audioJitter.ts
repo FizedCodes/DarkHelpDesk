@@ -1,6 +1,7 @@
-export const JITTER_TARGET_MIN_MS = 40;
-export const JITTER_TARGET_MAX_MS = 80;
-export const JITTER_START_MS = 60;
+export const JITTER_TARGET_MIN_MS = 200;
+export const JITTER_TARGET_MAX_MS = 300;
+export const JITTER_START_MS = 220;
+export const JITTER_CAP_MS = 300;
 export const CONCEAL_FADE = 0.9;
 
 export interface JitterCounters {
@@ -28,9 +29,9 @@ export class AdaptiveJitterBuffer {
   sampleRate: number;
   maxMs: number;
 
-  constructor(sampleRate = 48000, maxMs = 200) {
+  constructor(sampleRate = 48000, maxMs = JITTER_CAP_MS) {
     this.sampleRate = sampleRate;
-    this.maxMs = maxMs;
+    this.maxMs = Math.max(JITTER_TARGET_MIN_MS, Math.min(JITTER_CAP_MS, maxMs));
   }
 
   fillMs(): number {

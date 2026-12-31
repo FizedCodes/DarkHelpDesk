@@ -15,7 +15,7 @@ import { createReconnectController, VIEWER_REPLACED_MESSAGE, type ReconnectContr
 import { remoteDesktopProgressDetail } from "../webrtcTransport";
 import { closeDesktopAudio, desktopAudioState, subscribeDesktopAudioState, unlockDesktopAudio } from "../desktopAudio";
 import { primaryMonitorId, shouldShowUnmutePrompt } from "../desktopInput";
-import { MIXER_SLIDER_DEBOUNCE_MS, STREAMER_UPDATE_NOTICE, VIEWER_CANVAS_CLASS, activeMonitorTileClass, canRefreshDisplays, formatLiveStats, formatMonitorTileLabel, formatMonitorTileTooltip, holdMixerControls, isTypingTarget, liveViewerStatusLabel, mixerControlHeld, mixerDeltaMessages, mixerSliderOnlyChange, monitorPickerVisible, nativeCanvasHidden, readClickToTrack, sideBySideLayoutVisible, streamerNeedsUpdate, vncLiveStats, vncSingleMonitorNote, webrtcViewerUsesCrop, writeClickToTrack } from "../desktopUi";
+import { BOTTOM_MARGIN_PRESET_PX, MIXER_SLIDER_DEBOUNCE_MS, STREAMER_UPDATE_NOTICE, VIEWER_CANVAS_CLASS, activeMonitorTileClass, canRefreshDisplays, clampBottomMargin, formatLiveStats, formatMonitorDisplayName, formatMonitorTileLabel, formatMonitorTileTooltip, holdMixerControls, isTypingTarget, liveViewerStatusLabel, mixerControlHeld, mixerDeltaMessages, mixerSliderOnlyChange, monitorPickerVisible, nativeCanvasHidden, readClickToTrack, sideBySideLayoutVisible, streamerNeedsUpdate, vncLiveStats, vncSingleMonitorNote, webrtcViewerUsesCrop, writeClickToTrack } from "../desktopUi";
 import { featureFlags, readFeatureFlagsFromSearch } from "../featureFlags";
 import {
   chooseFollowIndex,
@@ -69,6 +69,8 @@ interface MonitorBounds {
   width: number;
   height: number;
   primary: boolean;
+  adapterVendor?: number;
+  internal?: boolean;
 }
 
 interface ToolsStatus {
@@ -190,6 +192,8 @@ export function DesktopPage({
   const [viewZoomed, setViewZoomed] = useState(false);
   const [splitRatio, setSplitRatio] = useState(SPLIT_DEFAULT);
   const [fitMode, setFitMode] = useState<FitMode>("window");
+  const [bottomMargin, setBottomMargin] = useState(0);
+  const zoomKeyAtRef = useRef(0);
   const [splitResetVisible, setSplitResetVisible] = useState(false);
   const splitDragRef = useRef(false);
   const splitHoldTimer = useRef<number | null>(null);
@@ -303,7 +307,6 @@ export function DesktopPage({
   useEffect(() => {
     if (!liveRef.current) return;
     webrtcRef.current?.send({ type: "config", monitor, quality, fps, lowData: relayEnabled });
-    webrtcRef.current?.send({ type: "keyframe" });
   }, [monitor, quality, fps, relayEnabled]);
 
   const applyMonitorList = (next: MonitorBounds[], options: { live?: boolean; fromStreamer?: boolean } = {}) => {
@@ -425,6 +428,7 @@ export function DesktopPage({
       }
       if (typeof prefs.splitRatio === "number") setSplitRatio(clampSplitRatio(prefs.splitRatio));
       if (prefs.fitMode === "width" || prefs.fitMode === "window") setFitMode(prefs.fitMode);
+      if (prefs.bottomMargin != null) setBottomMargin(clampBottomMargin(prefs.bottomMargin));
       prefsReadyRef.current = true;
     });
     prefsLoadRef.current = load.then(() => undefined);
@@ -1253,6 +1257,20 @@ export function DesktopPage({
   const frozen = status === "Disconnected";
   const live = status === "Live";
   const selectedMonitorIndex = monitor === "all" ? null : monitors.findIndex((row) => row.id === monitor);
+  const requestZoomKeyframe = (monitorIndex?: number | null) => {
+    const now = Date.now();
+    if (now - zoomKeyAtRef.current < 1200) return;
+    zoomKeyAtRef.current = now;
+    if (monitorIndex == null || monitorIndex < 0) return;
+    webrtcRef.current?.send({ type: "keyframe", monitorIndex, reason: "zoom" });
+  };
+  const monitorButtonLabel = (item: MonitorBounds, index: number) =>
+    formatMonitorDisplayName({
+      index,
+      vendor: item.adapterVendor,
+      internal: item.internal,
+      primary: item.primary,
+    });
   const resolvedPriority = resolvePriorityMonitor({
     enabled: featureFlags().viewerPriority,
     mode: priorityMode,
@@ -1315,7 +1333,7 @@ export function DesktopPage({
   const hideNativeCanvas = nativeCanvasHidden({ sideBySide: sideBySide || nativeTiles, showPreview });
 
   return (
-    <div className={`desktop-page flex flex-col ${mobile ? "h-full min-h-0 gap-2" : `gap-3 ${popout || theaterMode ? "h-full" : "desktop-page-scroll"}`} ${mixerOpen && wideViewport && !mobile ? "rd-mixer-docked" : ""} ${fitMode === "width" ? "fit-width" : "fit-window"}`}>
+    <div className={`desktop-page flex flex-col ${mobile ? "h-full min-h-0 gap-2" : `gap-2 ${popout || theaterMode ? "h-full" : "desktop-page-scroll"}`} ${mixerOpen && wideViewport && !mobile ? "rd-mixer-docked" : ""} ${fitMode === "width" || bottomMargin > 0 || monitor !== "all" ? "fit-width" : "fit-window"}`}>
       {theaterMode || mobile ? null : (
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
@@ -1624,7 +1642,7 @@ export function DesktopPage({
           </button>
         </div>
       ) : (
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="desktop-toolbar flex flex-wrap items-center gap-1.5">
         {monitors.length > 0 ? (
           <button className={`monitor-box ${monitor === "all" ? "monitor-box-active" : ""}`} onClick={() => setMonitor("all")}>
             <div className="text-xs font-semibold">All</div>
@@ -1639,15 +1657,14 @@ export function DesktopPage({
                 : "Displays load when the PC is online"}
           </div>
         )}
-        {monitorBoxes.map((item, index) => (
+        {monitorBoxes.map((item) => (
           <button
             key={item.id}
             className={`monitor-box ${monitor === item.id ? "monitor-box-active" : ""}`}
             onClick={() => setMonitor(item.id)}
           >
             <div className="text-xs font-semibold">
-              {index + 1}
-              {item.primary ? <span className="badge ml-1 text-[10px]">Primary</span> : null}
+              {monitorButtonLabel(item, monitors.findIndex((row) => row.id === item.id))}
             </div>
             <div className="text-[10px] text-[var(--muted)]">
               {item.width}×{item.height}
@@ -1691,6 +1708,31 @@ export function DesktopPage({
         >
           {fitMode === "window" ? "Fit to window" : "Fit to width"}
         </button>
+        <label className="flex items-center gap-1 text-xs text-[var(--muted)]">
+          Bottom margin
+          <input
+            className="input w-16"
+            type="number"
+            min={0}
+            max={300}
+            value={bottomMargin}
+            onChange={(event) => {
+              const next = clampBottomMargin(event.target.value);
+              setBottomMargin(next);
+              if (selected?.id) void saveViewerPrefs(selected.id, { bottomMargin: next, splitRatio, fitMode });
+            }}
+          />
+          <button
+            type="button"
+            className="btn text-xs"
+            onClick={() => {
+              setBottomMargin(BOTTOM_MARGIN_PRESET_PX);
+              if (selected?.id) void saveViewerPrefs(selected.id, { bottomMargin: BOTTOM_MARGIN_PRESET_PX, splitRatio, fitMode });
+            }}
+          >
+            2 in (190 px)
+          </button>
+        </label>
       </div>
       )}
       {mobile && controlsOpen ? portalMobileSheet(
@@ -1808,8 +1850,14 @@ export function DesktopPage({
       ) : null}
       <div
         ref={stageRef}
-        className={`panel desktop-stage relative flex min-h-0 flex-1 flex-col overflow-hidden ${theaterMode || mobile ? "" : fitMode === "width" ? "desktop-stage-fit-width" : "desktop-stage-fit-window"} ${live ? "desktop-live" : "desktop-preview"}`}
-        style={!mobile && !theaterMode && fitMode === "width" ? { aspectRatio: String(combinedMonitorAspect(orderedMonitors)), width: "100%", height: "auto" } : undefined}
+        className={`panel desktop-stage relative flex min-h-0 flex-1 flex-col overflow-hidden ${theaterMode || mobile ? "" : fitMode === "width" || (selectedMonitor && monitor !== "all") ? "desktop-stage-fit-width" : "desktop-stage-fit-window"} ${live ? "desktop-live" : "desktop-preview"}`}
+        style={
+          !mobile && !theaterMode && selectedMonitor && monitor !== "all"
+            ? { aspectRatio: `${selectedMonitor.width} / ${selectedMonitor.height}`, width: "100%", height: "auto", maxWidth: "100%" }
+            : !mobile && !theaterMode && fitMode === "width"
+              ? { aspectRatio: String(combinedMonitorAspect(orderedMonitors)), width: "100%", height: "auto" }
+              : undefined
+        }
         onClick={() => {
           if (landscapeTheater) setLandscapePillDimmed((prev) => !prev);
         }}
@@ -1880,6 +1928,9 @@ export function DesktopPage({
                     }
                   }}
                 >
+                  <div className="absolute left-2 top-2 z-10 rounded bg-black/60 px-2 py-0.5 text-[10px]">
+                    {monitorButtonLabel(item, monitors.findIndex((row) => row.id === item.id))}
+                  </div>
                   {featureFlags().viewerPriority && outlineMonitor === monitors.findIndex((row) => row.id === item.id) ? (
                     <div className="absolute bottom-2 right-2 z-10 rounded bg-black/60 px-2 py-0.5 text-[10px] text-[#86efac]">priority</div>
                   ) : null}
@@ -1903,7 +1954,7 @@ export function DesktopPage({
                     onZoomChange={(zoom) => {
                       tileZoomRef.current[item.id] = zoom;
                       setViewZoomed(Object.values(tileZoomRef.current).some((value) => value > 1));
-                      webrtcRef.current?.send({ type: "keyframe" });
+                      requestZoomKeyframe(monitors.findIndex((row) => row.id === item.id));
                     }}
                   >
                     <MonitorTile source={screenRef} canvas={canvasRef} engine={engine} monitor={item} virtual={virtual} />
@@ -2035,8 +2086,7 @@ export function DesktopPage({
                   }}
                 >
                   <div className="absolute left-2 top-2 z-10 rounded bg-black/60 px-2 py-0.5 text-[10px]">
-                    {catchingUp ? "Catching up / resyncing" : live ? `Live ${engine === "webrtc" ? "WebRTC" : "VNC"} Connected` : status === "Stalled" ? "Stalled · Reconnecting..." : "Disconnected — last frame"} · {item.width}×{item.height}
-                    {item.primary ? " · Primary" : ""}
+                    {catchingUp ? "Catching up / resyncing" : live ? `Live ${engine === "webrtc" ? "WebRTC" : "VNC"} Connected` : status === "Stalled" ? "Stalled · Reconnecting..." : "Disconnected — last frame"} · {monitorButtonLabel(item, monitors.findIndex((row) => row.id === item.id))} · {item.width}×{item.height}
                   </div>
                   {featureFlags().viewerLayout && monitor === "all" ? (
                     <div
@@ -2086,7 +2136,7 @@ export function DesktopPage({
                     onZoomChange={(zoom) => {
                       tileZoomRef.current[item.id] = zoom;
                       setViewZoomed(Object.values(tileZoomRef.current).some((value) => value > 1));
-                      webrtcRef.current?.send({ type: "keyframe" });
+                      requestZoomKeyframe(monitors.findIndex((row) => row.id === item.id));
                     }}
                   >
                     <MonitorTile source={screenRef} canvas={canvasRef} engine={engine} monitor={item} virtual={virtual} />
@@ -2106,7 +2156,7 @@ export function DesktopPage({
             onZoomChange={(zoom) => {
               tileZoomRef.current.main = zoom;
               setViewZoomed(Object.values(tileZoomRef.current).some((value) => value > 1));
-              webrtcRef.current?.send({ type: "keyframe" });
+              requestZoomKeyframe(selectedMonitorIndex);
             }}
           >
             <div
@@ -2138,6 +2188,7 @@ export function DesktopPage({
           </div>
         ) : null}
       </div>
+      {bottomMargin > 0 ? <div className="desktop-bottom-margin" style={{ height: bottomMargin }} aria-hidden="true" /> : null}
       {sideBySide && !mobile ? (
         <p className="text-xs text-[var(--muted)]">
           Side-by-side keeps every monitor visible without the Windows stagger. Switch back to Native layout for pixel-accurate placement, or pick a single display.

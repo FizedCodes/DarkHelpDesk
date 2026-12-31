@@ -404,9 +404,9 @@ func (f *SampleFIFO) EnableConceal(on bool) {
 	f.conceal = on
 }
 
-// SampleFIFOMaxSamples is ~80 ms of 48 kHz stereo. Capture stalls must drop
-// oldest audio instead of building a multi-second replay queue.
-const SampleFIFOMaxSamples = 4 * CanonicalChunkFrames * CanonicalChannels
+// SampleFIFOMaxSamples is ~250 ms of 48 kHz stereo. Capture stalls keep a
+// bounded queue instead of building a multi-second replay.
+const SampleFIFOMaxSamples = 13 * CanonicalChunkFrames * CanonicalChannels
 
 func (f *SampleFIFO) Push(samples []int16) {
 	if len(samples) == 0 {

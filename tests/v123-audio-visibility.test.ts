@@ -43,7 +43,7 @@ function fakeClock() {
 
 describe("v1.23 audio jitter, visibility, reconnect, and flags", () => {
   it("primes an adaptive jitter buffer and conceals underruns with a fade", () => {
-    const buffer = new AdaptiveJitterBuffer(48000, 200);
+    const buffer = new AdaptiveJitterBuffer(48000);
     const packet = new Float32Array(960 * 2);
     packet[0] = 0.5;
     packet[1] = -0.5;
@@ -51,9 +51,9 @@ describe("v1.23 audio jitter, visibility, reconnect, and flags", () => {
     expect(buffer.primed).toBe(false);
     const silent = buffer.pullFrame();
     expect(silent.left).toBe(0);
-    for (let i = 0; i < 4; i += 1) buffer.push(packet, 1020 + i * 20);
+    for (let i = 0; i < 14; i += 1) buffer.push(packet, 1020 + i * 20);
     let heard = false;
-    for (let i = 0; i < 960 * 5; i += 1) {
+    for (let i = 0; i < 960 * 20; i += 1) {
       const frame = buffer.pullFrame();
       if (frame.left !== 0) heard = true;
     }

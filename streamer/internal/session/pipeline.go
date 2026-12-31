@@ -269,6 +269,8 @@ func (s *Server) encodeAndSendMonitor(writer *packetWriter, mon capture.MonitorF
 	backoff := s.gameLoadActive()
 	pending := s.keyframePending(mon.Index) || s.monitorNeedsKeyframe(mon.Index)
 	dirty := mon.Frame.Dirty || s.monitorPendingDirty(mon.Index)
+	s.noteMonitorMotion(mon.Index, dirty, now)
+	s.maybeMotionStopKeyframe(mon.Index, now)
 	if SkipIdleNonPriority(backoff, mon.Index, activeIndex, dirty, pending) {
 		atomic.AddUint64(&s.counterFor(mon.Index).skipIdle, 1)
 		return
@@ -276,6 +278,9 @@ func (s *Server) encodeAndSendMonitor(writer *packetWriter, mon capture.MonitorF
 	fpsCap := MonitorFPSCapForLoad(allView, mon.Index, activeIndex, fps, InactiveFPSCap, backoff, false)
 	idle := s.monitorIdleRefreshDue(mon.Index, now, fpsCap)
 	encodeNow := capture.ShouldEncodeMonitorEx(dirty, s.monitorSent(mon.Index), pending, s.monitorPendingDirty(mon.Index), idle)
+	if !encodeNow && s.monitorNeedsMinRefresh(mon.Index, activeIndex, now) {
+		encodeNow = true
+	}
 	s.setMonitorActive(mon.Index, encodeNow && dirty)
 	idleFlag := !dirty && s.monitorIdleNow(mon.Index)
 	if flags.Current().MonitorStats {
@@ -327,6 +332,7 @@ func (s *Server) encodeAndSendMonitor(writer *packetWriter, mon capture.MonitorF
 	encode.SetGPUConvert(encoder, flags.Current().GPUConvert)
 	encode.SetZeroCopy(encoder, flags.Current().ZeroCopy && !s.monitorReadback(mon.Index))
 	encode.SetCrossAdapterShare(encoder, flags.Current().CrossAdapterShare && !s.monitorReadback(mon.Index))
+	encode.SetMotionActive(encoder, dirty || RecentMotion(now, s.monitorLastMotion(mon.Index)))
 	if mon.Frame.AdapterLUID != 0 {
 		encode.BindAdapter(encoder, mon.Frame.AdapterLUID, mon.Frame.AdapterVendor)
 		s.mu.Lock()

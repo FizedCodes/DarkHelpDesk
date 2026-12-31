@@ -33,6 +33,7 @@ export interface HostViewerPrefs {
   mixer?: Partial<MixerPrefs>;
   splitRatio?: number;
   fitMode?: FitMode;
+  bottomMargin?: number;
 }
 
 export const DEFAULT_MIXER_PREFS: MixerPrefs = {
@@ -198,7 +199,7 @@ export function writeLocalViewerPrefs(
 export async function loadViewerPrefs(hostId: string): Promise<HostViewerPrefs> {
   try {
     const data = await api<{ prefs: HostViewerPrefs }>(`/api/hosts/${encodeURIComponent(hostId)}/viewer-prefs`);
-    if (data.prefs && (data.prefs.mixer || data.prefs.splitRatio != null || data.prefs.fitMode)) {
+    if (data.prefs && (data.prefs.mixer || data.prefs.splitRatio != null || data.prefs.fitMode || data.prefs.bottomMargin != null)) {
       writeLocalViewerPrefs(hostId, data.prefs);
       return data.prefs;
     }

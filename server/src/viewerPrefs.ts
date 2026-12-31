@@ -28,6 +28,7 @@ export const hostViewerPrefsSchema = z.object({
   mixer: mixerPrefsSchema.optional(),
   splitRatio: z.coerce.number().min(0.2).max(0.8).optional(),
   fitMode: z.enum(["window", "width"]).optional(),
+  bottomMargin: z.coerce.number().int().min(0).max(300).optional(),
 });
 
 export const viewerPrefsFileSchema = z.object({

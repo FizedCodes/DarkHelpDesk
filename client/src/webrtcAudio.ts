@@ -489,13 +489,13 @@ class DhdPcmJitterProcessor extends AudioWorkletProcessor {
     this.primed = false;
     this.holdL = 0;
     this.holdR = 0;
-    this.targetMs = 60;
+    this.targetMs = 220;
     this.jitterMs = 0;
     this.lastArrival = 0;
     this.underruns = 0;
     this.concealedGaps = 0;
     this.reportAt = 0;
-    this.maxSamples = Math.round(sampleRate * 0.2) * 2;
+    this.maxSamples = Math.round(sampleRate * 0.3) * 2;
     this.port.onmessage = (event) => {
       if (!event.data) return;
       if (event.data.flush) {
@@ -511,7 +511,7 @@ class DhdPcmJitterProcessor extends AudioWorkletProcessor {
       if (this.lastArrival > 0) {
         const delta = Math.max(0, now - this.lastArrival);
         this.jitterMs = this.jitterMs * 0.8 + Math.abs(delta - 20) * 0.2;
-        const next = Math.max(40, Math.min(80, 40 + this.jitterMs));
+        const next = Math.max(200, Math.min(300, 200 + this.jitterMs));
         this.targetMs = this.targetMs * 0.7 + next * 0.3;
       }
       this.lastArrival = now;

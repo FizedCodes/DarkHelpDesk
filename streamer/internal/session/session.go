@@ -89,6 +89,8 @@ type Server struct {
 	limiter            *audio.Limiter
 	stages             map[int]*rollingStage
 	lastSentAt         map[int]time.Time
+	lastMotionAt       map[int]time.Time
+	lastStopKeyAt      map[int]time.Time
 	sentWindow         map[int]int
 	sentBytesWin       map[int]int
 	statsAt            time.Time
@@ -171,6 +173,8 @@ func New(opt Options) (*Server, error) {
 		limiter:           audio.NewLimiter(),
 		stages:            map[int]*rollingStage{},
 		lastSentAt:        map[int]time.Time{},
+		lastMotionAt:      map[int]time.Time{},
+		lastStopKeyAt:     map[int]time.Time{},
 		sentWindow:        map[int]int{},
 		sentBytesWin:      map[int]int{},
 		statsAt:           time.Now(),
@@ -339,6 +343,13 @@ func (s *Server) logCounters() {
 		s.mu.Unlock()
 		diag.Printf("stage mon=%d captureMs=%.1f convertMs=%.1f shareMs=%.1f encodeMs=%.1f sendMs=%.1f", index, snap.CaptureMs, snap.ConvertMs, snap.ShareMs, snap.EncodeMs, snap.SendWaitMs)
 	}
+	s.mu.Lock()
+	writer := s.activeWriter
+	s.mu.Unlock()
+	if writer != nil {
+		drops, gaps, underruns, queued := writer.AudioStats()
+		diag.Printf("audio queueMs=%d queued=%d drops=%d gaps=%d underruns=%d", AudioQueueMs(), queued, drops, gaps, underruns)
+	}
 }
 
 func (s *Server) handleViewer(conn net.Conn, firstKind byte, firstPayload []byte, haveFirst bool) {
@@ -463,9 +474,10 @@ func (s *Server) handleMessage(writer *packetWriter, msg protocol.Message) {
 	case "config":
 		s.mu.Lock()
 		changed := false
+		monitorChanged := false
 		if msg.Monitor != "" && msg.Monitor != s.opt.Monitor {
 			s.opt.Monitor = msg.Monitor
-			changed = true
+			monitorChanged = true
 		} else if msg.Monitor != "" {
 			s.opt.Monitor = msg.Monitor
 		}
@@ -501,8 +513,10 @@ func (s *Server) handleMessage(writer *packetWriter, msg protocol.Message) {
 			s.mu.Lock()
 			s.forceJPEG = false
 			s.mu.Unlock()
+			s.requestAllKeyframes()
+		} else if monitorChanged {
+			diag.Printf("view switch monitor=%s keep encoders", msg.Monitor)
 		}
-		s.requestAllKeyframes()
 	case "priority":
 		s.applyViewerPriority(writer, msg.PriorityMonitor, msg.PriorityMode)
 	case "ping":
@@ -779,6 +793,8 @@ func (s *Server) pumpMediaSerial(writer *packetWriter, done <-chan struct{}) {
 			for i, mon := range item.frames {
 				pending := s.keyframePending(mon.Index) || s.monitorNeedsKeyframe(mon.Index)
 				dirty := mon.Frame.Dirty || s.monitorPendingDirty(mon.Index)
+				s.noteMonitorMotion(mon.Index, dirty, now)
+				s.maybeMotionStopKeyframe(mon.Index, now)
 				if SkipIdleNonPriority(backoff, mon.Index, activeIndex, dirty, pending) {
 					atomic.AddUint64(&s.counterFor(mon.Index).skipIdle, 1)
 					idleFlags = append(idleFlags, true)
@@ -788,6 +804,9 @@ func (s *Server) pumpMediaSerial(writer *packetWriter, done <-chan struct{}) {
 				fpsCap := MonitorFPSCapForLoad(allView, mon.Index, activeIndex, item.fps, InactiveFPSCap, backoff, false)
 				idle := s.monitorIdleRefreshDue(mon.Index, now, fpsCap)
 				encodeNow := capture.ShouldEncodeMonitorEx(dirty, s.monitorSent(mon.Index), pending, s.monitorPendingDirty(mon.Index), idle)
+				if !encodeNow && s.monitorNeedsMinRefresh(mon.Index, activeIndex, now) {
+					encodeNow = true
+				}
 				s.setMonitorActive(mon.Index, encodeNow && dirty)
 				idleFlag := !dirty && s.monitorIdleNow(mon.Index)
 				if flags.Current().MonitorStats {
@@ -829,7 +848,11 @@ func (s *Server) pumpMediaSerial(writer *packetWriter, done <-chan struct{}) {
 				}
 				fpsCap := MonitorFPSCapForLoad(allView, mon.Index, activeIndex, item.fps, InactiveFPSCap, backoff, encoderIsSoftware(s.encoderFor(mon.Index, forceJPEG)))
 				idle := s.monitorIdleRefreshDue(mon.Index, now, fpsCap)
-				if !capture.ShouldEncodeMonitorEx(dirty, s.monitorSent(mon.Index), pending, s.monitorPendingDirty(mon.Index), idle) {
+				encodeNow := capture.ShouldEncodeMonitorEx(dirty, s.monitorSent(mon.Index), pending, s.monitorPendingDirty(mon.Index), idle)
+				if !encodeNow && s.monitorNeedsMinRefresh(mon.Index, activeIndex, now) {
+					encodeNow = true
+				}
+				if !encodeNow {
 					atomic.AddUint64(&s.counterFor(mon.Index).skipIdle, 1)
 					continue
 				}
@@ -860,6 +883,7 @@ func (s *Server) pumpMediaSerial(writer *packetWriter, done <-chan struct{}) {
 				encode.SetGPUConvert(encoder, flags.Current().GPUConvert)
 				encode.SetZeroCopy(encoder, flags.Current().ZeroCopy && !s.monitorReadback(mon.Index))
 				encode.SetCrossAdapterShare(encoder, flags.Current().CrossAdapterShare && !s.monitorReadback(mon.Index))
+				encode.SetMotionActive(encoder, dirty || RecentMotion(now, s.monitorLastMotion(mon.Index)))
 				if mon.Frame.AdapterLUID != 0 {
 					encode.BindAdapter(encoder, mon.Frame.AdapterLUID, mon.Frame.AdapterVendor)
 					s.mu.Lock()
@@ -1036,7 +1060,10 @@ func (s *Server) requestMonitorKeyframeReason(index int, reason string) {
 	if s.keyWaitSince[index].IsZero() {
 		s.keyWaitSince[index] = now
 	}
-	forceIDR := reason == "wait-keyframe" && (s.lastForceIDR[index].IsZero() || now.Sub(s.lastForceIDR[index]) >= 2*time.Second)
+	forceIDR := (reason == "wait-keyframe" || reason == "motion-stop" || reason == "decoder-error") && (s.lastForceIDR[index].IsZero() || now.Sub(s.lastForceIDR[index]) >= 2*time.Second)
+	if reason == "wait-keyframe" && !s.lastForceIDR[index].IsZero() && now.Sub(s.lastForceIDR[index]) < 2*time.Second {
+		forceIDR = false
+	}
 	allowed := keyframeRequestAllowed(s.lastKeyAt[index], now)
 	if allowed {
 		s.lastKeyAt[index] = now
@@ -1229,6 +1256,76 @@ func (s *Server) monitorIdleRefreshDue(index int, now time.Time, fpsCap int) boo
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.monitorStateLocked(index).idleRefreshDueCap(now, fpsCap, flags.Current().IdleVerify)
+}
+
+func (s *Server) noteMonitorMotion(index int, dirty bool, now time.Time) {
+	if !dirty {
+		return
+	}
+	s.mu.Lock()
+	if s.lastMotionAt == nil {
+		s.lastMotionAt = map[int]time.Time{}
+	}
+	s.lastMotionAt[index] = now
+	s.mu.Unlock()
+}
+
+func (s *Server) monitorLastMotion(index int) time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.lastMotionAt == nil {
+		return time.Time{}
+	}
+	return s.lastMotionAt[index]
+}
+
+func (s *Server) monitorNeedsMinRefresh(index, activeIndex int, now time.Time) bool {
+	activeOrPinned := index == activeIndex
+	gameOnMonitor := false
+	if capture.ForegroundGameActive() {
+		if fg, ok := capture.ForegroundMonitorIndex(s.cap.Monitors()); ok {
+			gameOnMonitor = fg == index
+		} else {
+			gameOnMonitor = activeOrPinned
+		}
+	}
+	recent := RecentMotion(now, s.monitorLastMotion(index))
+	if !ActiveMonitorNeedsMinRefresh(activeOrPinned, gameOnMonitor, recent) {
+		return false
+	}
+	s.mu.Lock()
+	last := time.Time{}
+	if s.lastSentAt != nil {
+		last = s.lastSentAt[index]
+	}
+	if last.IsZero() {
+		last = s.monitorStateLocked(index).lastSentAt
+	}
+	s.mu.Unlock()
+	return MinRefreshDue(now, last)
+}
+
+func (s *Server) maybeMotionStopKeyframe(index int, now time.Time) {
+	s.mu.Lock()
+	lastMotion := time.Time{}
+	lastStop := time.Time{}
+	if s.lastMotionAt != nil {
+		lastMotion = s.lastMotionAt[index]
+	}
+	if s.lastStopKeyAt != nil {
+		lastStop = s.lastStopKeyAt[index]
+	}
+	due := MotionStopKeyframeDue(now, lastMotion, lastStop)
+	if due {
+		if s.lastStopKeyAt == nil {
+			s.lastStopKeyAt = map[int]time.Time{}
+		}
+		s.lastStopKeyAt[index] = now
+	}
+	s.mu.Unlock()
+	if due {
+		s.requestMonitorKeyframeReason(index, "motion-stop")
+	}
 }
 
 func (s *Server) monitorEncodeDue(index int, now time.Time, fps int) bool {
@@ -1535,6 +1632,7 @@ func (s *Server) resetMonitorEncoders() {
 }
 
 func (s *Server) pumpAudio(writer *packetWriter, done <-chan struct{}) {
+	raiseAudioThreadPriority()
 	ticker := time.NewTicker(20 * time.Millisecond)
 	defer ticker.Stop()
 	gate := audio.AudioSendGate{}
@@ -1720,7 +1818,32 @@ func (s *Server) Codec() string {
 }
 
 func (s *Server) EncodePath() string {
-	if path := encode.EncoderPath(s.enc); path != "" {
+	s.mu.Lock()
+	encoders := make([]encode.Encoder, 0, len(s.encoders)+1)
+	if s.enc != nil {
+		encoders = append(encoders, s.enc)
+	}
+	for _, enc := range s.encoders {
+		if enc != nil {
+			encoders = append(encoders, enc)
+		}
+	}
+	s.mu.Unlock()
+	software := false
+	path := ""
+	for _, enc := range encoders {
+		got := encode.EncoderPath(enc)
+		if got == "SW" || got == "software" {
+			software = true
+		}
+		if path == "" && got != "" {
+			path = got
+		}
+	}
+	if software {
+		return "SW"
+	}
+	if path != "" {
 		return path
 	}
 	return encode.PendingPath
@@ -1856,20 +1979,20 @@ func (s *Server) disarmIdleWatch() {
 func featureFlagMap() map[string]bool {
 	cur := flags.Current()
 	return map[string]bool{
-		"audioJitter":      cur.AudioJitter,
-		"audioLimiter":     cur.AudioLimiter,
-		"mixerSessions":    cur.MixerSessions,
-		"hiddenTab":        cur.HiddenTab,
-		"activeMonitor":    cur.ActiveMonitor,
-		"monitorStats":     cur.MonitorStats,
-		"gpuConvert":       cur.GPUConvert,
-		"stageDiag":        cur.StageDiag,
-		"viewerLayout":     cur.ViewerLayout,
-		"keepSession":      cur.KeepSession,
-		"idleVerify":       cur.IdleVerify,
-		"viewerPriority":   cur.ViewerPriority,
-		"cpuBackoff":       cur.CPUBackoff,
-		"parallelMonitors": cur.ParallelMonitors,
+		"audioJitter":       cur.AudioJitter,
+		"audioLimiter":      cur.AudioLimiter,
+		"mixerSessions":     cur.MixerSessions,
+		"hiddenTab":         cur.HiddenTab,
+		"activeMonitor":     cur.ActiveMonitor,
+		"monitorStats":      cur.MonitorStats,
+		"gpuConvert":        cur.GPUConvert,
+		"stageDiag":         cur.StageDiag,
+		"viewerLayout":      cur.ViewerLayout,
+		"keepSession":       cur.KeepSession,
+		"idleVerify":        cur.IdleVerify,
+		"viewerPriority":    cur.ViewerPriority,
+		"cpuBackoff":        cur.CPUBackoff,
+		"parallelMonitors":  cur.ParallelMonitors,
 		"zeroCopy":          cur.ZeroCopy,
 		"crossAdapterShare": cur.CrossAdapterShare,
 	}

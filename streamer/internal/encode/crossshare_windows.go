@@ -63,20 +63,20 @@ func (windowsShareBackend) Probe(pair SharePair) (string, error) {
 }
 
 type shareSession struct {
-	mu            sync.Mutex
-	method        string
-	width         int
-	height        int
-	captureDev    uintptr
-	encoderDev    uintptr
-	srcShared     uintptr
-	dstOpened     uintptr
-	srcMutex      uintptr
-	dstMutex      uintptr
-	srcHandle     windows.Handle
-	nthandle      bool
-	d12           *d3d12Share
-	logged        bool
+	mu         sync.Mutex
+	method     string
+	width      int
+	height     int
+	captureDev uintptr
+	encoderDev uintptr
+	srcShared  uintptr
+	dstOpened  uintptr
+	srcMutex   uintptr
+	dstMutex   uintptr
+	srcHandle  windows.Handle
+	nthandle   bool
+	d12        *d3d12Share
+	logged     bool
 }
 
 func (s *shareSession) close() {

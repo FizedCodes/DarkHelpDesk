@@ -13,15 +13,23 @@ func (e *mfEncoder) Identity() EncoderIdentity {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	luid := e.encoderLUID
-	if luid == 0 {
-		luid = e.captureLUID
-	}
 	driver := e.driverVersion
 	if driver == "" && luid != 0 {
 		driver = adapterDriverVersion(luid)
 		e.driverVersion = driver
 	}
-	return EncoderIdentity{LUID: luid, CLSID: e.mftCLSID, Driver: driver}
+	vendor := adapterVendorID(luid)
+	if vendor == 0 {
+		switch EncoderVendor(e.hwName) {
+		case encoderVendorNVENC:
+			vendor = 0x10DE
+		case encoderVendorAMF:
+			vendor = 0x1002
+		case encoderVendorQSV:
+			vendor = 0x8086
+		}
+	}
+	return EncoderIdentity{LUID: luid, CLSID: e.mftCLSID, Driver: driver, Vendor: vendor, Name: e.hwName}
 }
 
 func activateCLSID(act uintptr) string {

@@ -8,6 +8,8 @@ export interface MonitorBounds {
   width: number;
   height: number;
   primary: boolean;
+  adapterVendor?: number;
+  internal?: boolean;
 }
 
 export function parseMonitorBounds(output: string): MonitorBounds[] {

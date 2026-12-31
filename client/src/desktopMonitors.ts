@@ -6,6 +6,8 @@ export interface MonitorListItem {
   width: number;
   height: number;
   primary: boolean;
+  adapterVendor?: number;
+  internal?: boolean;
 }
 
 export function isVirtualSession0Monitor(monitors: Array<{ name?: string; width?: number; height?: number }>): boolean {

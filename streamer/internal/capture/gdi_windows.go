@@ -136,7 +136,7 @@ func (c *gdiCapturer) refreshMonitors(force bool) {
 	monitorEnumMu.Lock()
 	monitorEnumFound = monitorEnumFound[:0]
 	procEnumDisplayMons.Call(0, 0, cb, 0)
-	c.monitors = append([]protocol.Monitor(nil), monitorEnumFound...)
+	c.monitors = EnrichMonitorLabels(append([]protocol.Monitor(nil), monitorEnumFound...))
 	monitorEnumMu.Unlock()
 	c.monitorsAt = time.Now()
 }

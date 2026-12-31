@@ -46,7 +46,8 @@ export function formatLiveStats(
   },
 ): string {
   const layout = extra?.viewerLayout ?? true;
-  const path = extra?.encodePath ? ` · ${extra.encodePath}` : "";
+  const encodePath = softwareEncodeInUse(extra?.encodePath, extra?.monitorPaths) ? "SW" : extra?.encodePath;
+  const path = encodePath ? ` · ${encodePath}` : "";
   const capture = extra?.capturePath ? ` · ${extra.capturePath}` : "";
   const version = !layout && (extra?.streamerVersion || extra?.streamerHash)
     ? ` · ${[extra.streamerVersion, extra.streamerHash].filter(Boolean).join("/")}`
@@ -71,6 +72,62 @@ export function formatLiveStats(
   const lagMs = extra.lagMs ?? 0;
   const queue = extra.decodeQueueSize ?? 0;
   return `${base} · rx ${extra.received ?? 0} · dec ${extra.decoded ?? 0} · err ${extra.decodeErrors ?? 0} · gap ${gap} · lag ${lagMs}ms · q ${queue}`;
+}
+
+export function adapterVendorLabel(vendor?: number | string | null): string {
+  const value = typeof vendor === "string" ? vendor.trim() : vendor;
+  if (value === 0x10de || value === 4318 || value === "NVIDIA" || value === "nvidia") return "NVIDIA";
+  if (value === 0x8086 || value === 32902 || value === "Intel" || value === "intel") return "Intel";
+  if (value === 0x1002 || value === 4098 || value === "AMD" || value === "amd") return "AMD";
+  if (typeof value === "string" && value) return value;
+  return "";
+}
+
+export function formatMonitorDisplayName(options: {
+  index: number;
+  vendor?: number | string | null;
+  adapterVendor?: number | string | null;
+  internal?: boolean;
+  primary?: boolean;
+}): string {
+  const vendor = adapterVendorLabel(options.vendor ?? options.adapterVendor);
+  const n = options.index + 1;
+  if (options.internal && vendor) return `Laptop screen (${vendor})`;
+  if (options.internal) return "Laptop screen";
+  if (vendor === "NVIDIA") return `External (${vendor})`;
+  if (vendor) return `Display ${n} (${vendor})`;
+  return `Display ${n}`;
+}
+
+export function softwareEncodeInUse(encodePath?: string, monitorPaths?: Record<string, string>): boolean {
+  if (encodePath === "SW" || encodePath === "software") return true;
+  return Object.values(monitorPaths ?? {}).some((path) => path === "SW" || path === "software" || path.startsWith("SW"));
+}
+
+export function singleMonitorStageSize(options: {
+  videoWidth: number;
+  videoHeight: number;
+  boxWidth: number;
+  boxHeight: number;
+}): { width: number; height: number } {
+  const videoWidth = Math.max(1, options.videoWidth);
+  const videoHeight = Math.max(1, options.videoHeight);
+  const boxWidth = Math.max(1, options.boxWidth);
+  const boxHeight = Math.max(1, options.boxHeight);
+  const scale = Math.min(boxWidth / videoWidth, boxHeight / videoHeight);
+  return {
+    width: Math.max(1, Math.round(videoWidth * scale)),
+    height: Math.max(1, Math.round(videoHeight * scale)),
+  };
+}
+
+export const BOTTOM_MARGIN_PRESET_PX = 190;
+export const BOTTOM_MARGIN_MAX_PX = 300;
+
+export function clampBottomMargin(value: unknown): number {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return 0;
+  return Math.max(0, Math.min(BOTTOM_MARGIN_MAX_PX, Math.round(n)));
 }
 
 export function formatMonitorTileLabel(options: {

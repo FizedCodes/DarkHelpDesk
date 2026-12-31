@@ -400,6 +400,8 @@ export async function queryStreamerMonitors(conn: Client, timeoutMs = 4000): Pro
                   width: item.width,
                   height: item.height,
                   primary: Boolean(item.primary),
+                  adapterVendor: item.adapterVendor,
+                  internal: Boolean(item.internal),
                 })),
               );
               return;

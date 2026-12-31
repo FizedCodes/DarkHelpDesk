@@ -3,17 +3,56 @@ package session
 import (
 	"encoding/json"
 	"net"
+	"os"
+	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"darkhelpdesk/streamer/internal/diag"
 	"darkhelpdesk/streamer/internal/protocol"
 )
 
+func getenvAudioQueueMs() int {
+	raw := os.Getenv("DHD_AUDIO_QUEUE_MS")
+	if raw == "" {
+		return 0
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
 const (
 	viewerWriteTimeout = 8 * time.Second
 	maxMonitorSlots    = 8
+	audioPacketMs      = 20
 )
+
+// AudioQueueMs is the outbound audio queue depth. Default ~250 ms, clamped to 200–300 ms.
+func AudioQueueMs() int {
+	ms := 250
+	if raw := getenvAudioQueueMs(); raw > 0 {
+		ms = raw
+	}
+	if ms < 200 {
+		ms = 200
+	}
+	if ms > 300 {
+		ms = 300
+	}
+	return ms
+}
+
+func audioQueuePackets() int {
+	n := AudioQueueMs() / audioPacketMs
+	if n < 10 {
+		n = 10
+	}
+	return n
+}
 
 type outboundPacket struct {
 	kind     byte
@@ -40,12 +79,15 @@ type packetWriter struct {
 	videoQueuedBytes [maxMonitorSlots]int
 	frameBudget      int
 	viewerHidden     bool
+	audioDrops       uint64
+	audioGaps        uint64
+	audioUnderruns   uint64
 }
 
 func newPacketWriter(conn net.Conn) *packetWriter {
 	w := &packetWriter{
 		conn:        conn,
-		audio:       make(chan outboundPacket, 8),
+		audio:       make(chan outboundPacket, audioQueuePackets()),
 		json:        make(chan outboundPacket, 8),
 		videoNotify: make(chan struct{}, 1),
 		congest:     newCongestionController(),
@@ -137,19 +179,35 @@ func (w *packetWriter) dropQueuedVideo() {
 	}
 }
 
+func (w *packetWriter) noteAudioDrop() {
+	if w == nil {
+		return
+	}
+	atomic.AddUint64(&w.audioDrops, 1)
+	atomic.AddUint64(&w.audioGaps, 1)
+}
+
+func (w *packetWriter) AudioStats() (drops, gaps, underruns uint64, queued int) {
+	if w == nil {
+		return 0, 0, 0, 0
+	}
+	return atomic.LoadUint64(&w.audioDrops), atomic.LoadUint64(&w.audioGaps), atomic.LoadUint64(&w.audioUnderruns), len(w.audio)
+}
+
 func (w *packetWriter) sendAudioKind(kind byte, payload []byte) {
 	pkt := outboundPacket{kind: kind, payload: payload, queuedAt: time.Now()}
 	select {
 	case w.audio <- pkt:
+		return
 	default:
-		select {
-		case <-w.audio:
-		default:
-		}
-		select {
-		case w.audio <- pkt:
-		default:
-		}
+	}
+	// Prefer waiting briefly over dropping audio for video under CPU pressure.
+	timer := time.NewTimer(time.Duration(AudioQueueMs()) * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case w.audio <- pkt:
+	case <-timer.C:
+		w.noteAudioDrop()
 	}
 }
 

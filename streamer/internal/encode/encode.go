@@ -167,6 +167,13 @@ type fallbackEncoder struct {
 	persistedOtherBan    bool
 	shareOn              bool
 	shareFailed          bool
+	shareFrames          int
+	shareWindowAt        time.Time
+	readbackFrames       int
+	readbackWindowAt     time.Time
+	shareFPS             float64
+	readbackFPS          float64
+	motionActive         bool
 }
 
 func (e *fallbackEncoder) SetLowData(lowData bool) {
@@ -248,6 +255,8 @@ func (e *fallbackEncoder) EncodeCaptured(width, height int, bgra []byte, texture
 	e.maybeRetryH264Locked()
 	e.maybeStepUpLocked()
 	e.applyStartupBlacklistOnceLocked()
+	e.promoteOtherAdapterLocked()
+	e.maybeShareReadbackFallbackLocked()
 	sharePath := e.shareOn && !e.shareFailed && e.ladder.Rung == RungOtherHWCPU
 	if (e.zeroCopyFailed || e.usingSoftware || e.usingJPEG || !e.zeroCopyOn) && !sharePath {
 		texture, device = 0, 0
@@ -283,6 +292,8 @@ func (e *fallbackEncoder) EncodeCaptured(width, height int, bgra []byte, texture
 				if err != nil {
 					e.fallbackReason = "cross-adapter share failed: " + err.Error()
 				}
+				diag.Printf("ladder step other-adapter share -> NVENC CPU readback: %s", e.fallbackReason)
+				SetCrossAdapterShare(encoder, false)
 				if len(bgra) == 0 {
 					return Encoded{}, err
 				}
@@ -350,6 +361,7 @@ func (e *fallbackEncoder) acceptOutputLocked(out Encoded) (Encoded, error) {
 	e.lastOutputAt = e.now()
 	e.stallSince = time.Time{}
 	e.encodedCount++
+	e.noteShareOrReadbackFPSLocked()
 	e.noteOutputProgressLocked()
 	if !e.matchedBanned {
 		e.matchedHWFails = 0
@@ -603,6 +615,7 @@ func (e *fallbackEncoder) Encode(width, height int, bgra []byte, quality int) (E
 	e.maybeRetryH264Locked()
 	e.maybeStepUpLocked()
 	e.applyStartupBlacklistOnceLocked()
+	e.promoteOtherAdapterLocked()
 	encoder := e.activeH264()
 	if encoder != nil && !e.usingJPEG {
 		return e.encodeH264Locked(encoder, width, height, bgra, quality, true)

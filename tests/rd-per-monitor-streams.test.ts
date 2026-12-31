@@ -72,7 +72,7 @@ describe("independent per-monitor Remote Desktop streams", () => {
     expect(session).toContain('data-monitor-id="${id}"');
     expect(page).toContain("showNativeTiles");
     expect(page).toContain('data-monitor-id={monitor.id}');
-    expect(page).toContain('webrtcRef.current?.send({ type: "keyframe" })');
+    expect(page).toContain('type: "keyframe", monitorIndex');
     expect(page).not.toContain("friend PC");
   });
 });

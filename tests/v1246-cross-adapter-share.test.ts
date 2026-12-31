@@ -9,7 +9,7 @@ import { featureFlagsQuery, readFeatureFlags, streamerFlagArgs } from "../server
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-describe("v1.24.6 cross-adapter GPU share", () => {
+describe("v1.24.7 cross-adapter GPU share", () => {
   it("defaults crossAdapterShare on and honors the kill switches", () => {
     expect(DEFAULT_FEATURE_FLAGS.crossAdapterShare).toBe(true);
     expect(readFeatureFlagsFromSearch("?cross-adapter-share=0").crossAdapterShare).toBe(false);
@@ -32,11 +32,11 @@ describe("v1.24.6 cross-adapter GPU share", () => {
     })).toContain("cross-adapter share failed");
   });
 
-  it("bumps the app and streamer to 1.24.6", async () => {
-    expect(APP_VERSION).toBe("1.24.6");
+  it("bumps the app and streamer to 1.24.7", async () => {
+    expect(APP_VERSION).toBe("1.24.7");
     const version = await readFile(path.join(root, "streamer/internal/version/version.go"), "utf8");
     const flags = await readFile(path.join(root, "streamer/internal/flags/flags.go"), "utf8");
-    expect(version).toContain('Number = "1.24.6"');
+    expect(version).toContain('Number = "1.24.7"');
     expect(flags).toContain("DHD_CROSS_ADAPTER_SHARE");
     expect(flags).not.toContain("friend PC");
   });

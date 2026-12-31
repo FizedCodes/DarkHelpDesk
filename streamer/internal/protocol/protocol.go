@@ -113,13 +113,15 @@ type MicDevice struct {
 }
 
 type Monitor struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	X       int    `json:"x"`
-	Y       int    `json:"y"`
-	Width   int    `json:"width"`
-	Height  int    `json:"height"`
-	Primary bool   `json:"primary"`
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	X             int    `json:"x"`
+	Y             int    `json:"y"`
+	Width         int    `json:"width"`
+	Height        int    `json:"height"`
+	Primary       bool   `json:"primary"`
+	AdapterVendor uint32 `json:"adapterVendor,omitempty"`
+	Internal      bool   `json:"internal,omitempty"`
 }
 
 func WritePacket(w io.Writer, kind byte, payload []byte) error {

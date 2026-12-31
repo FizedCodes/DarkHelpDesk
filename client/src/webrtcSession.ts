@@ -10,6 +10,7 @@ import {
 import {
   DECODE_STALL_MS,
   KEYFRAME_DEBOUNCE_MS,
+  KEYFRAME_WAIT_DEBOUNCE_MS,
   STATS_INTERVAL_MS,
   decodeCatchingUp,
   decodeLagDecision,
@@ -334,7 +335,11 @@ export async function attachWebrtcViewer(options: {
   const requestKeyframe = (monitorIndex?: number, reason = "unspecified") => {
     const key = monitorIndex ?? -1;
     const now = Date.now();
-    if (!shouldRequestKeyframe({ now, lastRequestAt: lastKeyframeAt.get(key) ?? 0, debounceMs: KEYFRAME_DEBOUNCE_MS })) {
+    const debounceMs = reason === "wait-keyframe" || reason === "decode-stall" ? KEYFRAME_WAIT_DEBOUNCE_MS : KEYFRAME_DEBOUNCE_MS;
+    if (reason === "wait-keyframe" && (decodeState(monitorIndex ?? 0).lastDecodedAt > 0) && Date.now() - decodeState(monitorIndex ?? 0).lastDecodedAt < KEYFRAME_WAIT_DEBOUNCE_MS) {
+      return;
+    }
+    if (!shouldRequestKeyframe({ now, lastRequestAt: lastKeyframeAt.get(key) ?? 0, debounceMs })) {
       return;
     }
     lastKeyframeAt.set(key, now);

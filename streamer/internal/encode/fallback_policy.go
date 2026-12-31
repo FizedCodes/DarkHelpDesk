@@ -160,8 +160,15 @@ func (e *fallbackEncoder) stepDownLocked(encoder Encoder, srcW, srcH int, src []
 		stepped = true
 	} else if !e.usingSoftware && e.ladder.AllowOtherHW && e.otherHW != nil && e.ladder.Rung == RungMatchedHWCPU {
 		e.fallbackReason = "matched hardware failed: " + reason
-		e.logStepLocked("CPU convert -> other-adapter hardware", reason)
+		e.logStepLocked("matched hardware -> other-adapter NVENC (share then readback)", reason)
 		e.ladder.NoteMatchedHWFailure()
+		encoder = e.otherHW
+		stepped = true
+	} else if e.ladder.Rung == RungOtherHWCPU && e.shareOn && !e.shareFailed {
+		e.shareFailed = true
+		e.fallbackReason = "cross-adapter share failed: " + reason
+		e.logStepLocked("other-adapter share -> NVENC CPU readback", reason)
+		SetCrossAdapterShare(e.otherHW, false)
 		encoder = e.otherHW
 		stepped = true
 	} else if e.softwareH264 != nil && !e.usingSoftware {
@@ -377,8 +384,8 @@ func (e *fallbackEncoder) noteHardwareFailureLocked() {
 		e.otherHWFails++
 		if e.otherHWFails >= hardwareBanAfter {
 			e.otherBanned = true
-			diag.Printf("ladder blacklist other-adapter hardware after %d failures", e.otherHWFails)
 			id := encoderIdentity(e.otherHW)
+			diag.Printf("ladder blacklist other-adapter hardware after %d failures luid=%#x clsid=%s", e.otherHWFails, id.LUID, id.CLSID)
 			RememberBlacklist(id.LUID, id)
 		}
 		return
@@ -386,8 +393,9 @@ func (e *fallbackEncoder) noteHardwareFailureLocked() {
 	e.matchedHWFails++
 	if e.matchedHWFails >= hardwareBanAfter {
 		e.matchedBanned = true
-		diag.Printf("ladder blacklist matched hardware after %d failures", e.matchedHWFails)
-		RememberBlacklist(e.captureLUID, encoderIdentity(e.hardware))
+		id := encoderIdentity(e.hardware)
+		diag.Printf("ladder blacklist matched hardware after %d failures captureLUID=%#x encoderLUID=%#x clsid=%s", e.matchedHWFails, e.captureLUID, id.LUID, id.CLSID)
+		RememberBlacklist(id.LUID, id)
 	}
 }
 
@@ -454,18 +462,22 @@ func (e *fallbackEncoder) noteFormatLocked(width, height int) {
 
 func (e *fallbackEncoder) refreshBlacklistLocked() {
 	id := encoderIdentity(e.hardware)
-	luid := e.captureLUID
-	if id.LUID != 0 {
-		luid = id.LUID
+	luid := id.LUID
+	if luid == 0 {
+		luid = e.captureLUID
 	}
-	if Blacklisted(luid, id.CLSID, id.Driver) || (id.CLSID == "" && BlacklistedLUID(e.captureLUID, id.Driver)) {
+	if luid != 0 && (Blacklisted(luid, id.CLSID, id.Driver) || (id.CLSID == "" && BlacklistedLUID(luid, id.Driver))) {
+		e.matchedBanned = true
+		e.persistedMatchedBan = true
+	}
+	if e.captureLUID != 0 && BlacklistedLUID(e.captureLUID, "") && (id.LUID == 0 || id.LUID == e.captureLUID) {
 		e.matchedBanned = true
 		e.persistedMatchedBan = true
 	}
 	if e.otherHW != nil {
 		other := encoderIdentity(e.otherHW)
 		otherLUID := other.LUID
-		if Blacklisted(otherLUID, other.CLSID, other.Driver) {
+		if otherLUID != 0 && Blacklisted(otherLUID, other.CLSID, other.Driver) {
 			e.otherBanned = true
 			e.persistedOtherBan = true
 		}
@@ -497,15 +509,18 @@ func (e *fallbackEncoder) applyStartupBlacklistLocked() {
 			prepareSoftwareEncoder(e.softwareH264)
 		}
 	}
-	if !e.persistedMatchedBan || e.ladder.Rung != RungMatchedHWCPU || e.usingSoftware {
+	matchedUnavailable := e.persistedMatchedBan || e.matchedBanned || encoderPathSoftware(e.hardware)
+	if !matchedUnavailable || e.ladder.Rung != RungMatchedHWCPU || e.usingSoftware {
+		e.promoteOtherAdapterLocked()
 		return
 	}
-	diag.Printf("ladder skip blacklisted matched hardware luid=%#x", e.captureLUID)
+	diag.Printf("ladder skip matched hardware captureLUID=%#x banned=%v software=%v", e.captureLUID, e.persistedMatchedBan, encoderPathSoftware(e.hardware))
 	e.ladder.NoteMatchedHWFailure()
 	e.zeroCopyFailed = true
 	e.gpuConvertOff = true
 	if e.ladder.AllowOtherHW && e.otherHW != nil && !e.otherBanned {
 		e.usingSoftware = false
+		diag.Printf("ladder step matched -> other-adapter NVENC share/readback")
 		return
 	}
 	if e.softwareH264 != nil {
@@ -515,6 +530,37 @@ func (e *fallbackEncoder) applyStartupBlacklistLocked() {
 		e.usingSoftware = true
 		prepareSoftwareEncoder(e.softwareH264)
 	}
+}
+
+func encoderPathSoftware(enc Encoder) bool {
+	if enc == nil {
+		return true
+	}
+	if reporter, ok := enc.(PathReporter); ok {
+		path := reporter.Path()
+		return path == "SW" || path == "software" || path == "JPEG"
+	}
+	return false
+}
+
+func (e *fallbackEncoder) promoteOtherAdapterLocked() {
+	if e.usingJPEG || e.usingSoftware {
+		return
+	}
+	if e.ladder.Rung != RungMatchedHWCPU {
+		return
+	}
+	if !(e.persistedMatchedBan || e.matchedBanned || encoderPathSoftware(e.hardware)) {
+		return
+	}
+	if !e.ladder.AllowOtherHW || e.otherHW == nil || e.otherBanned {
+		return
+	}
+	e.ladder.NoteMatchedHWFailure()
+	e.zeroCopyFailed = true
+	e.gpuConvertOff = true
+	e.usingSoftware = false
+	diag.Printf("ladder promote other-adapter hardware captureLUID=%#x", e.captureLUID)
 }
 
 func prepareSoftwareEncoder(enc Encoder) {
