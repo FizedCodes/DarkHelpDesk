@@ -22,24 +22,15 @@ type threadEncoder struct {
 type encodeCall struct {
 	width, height, quality int
 	bgra                   []byte
-	gpu                    GPUFrame
-	useGPU                 bool
 	keyframe               bool
-	bind                   bool
-	bindDevice             bool
-	luid                   uint64
-	vendor                 uint32
-	device                 uintptr
-	context                uintptr
 	close                  bool
-	resync                 bool
-	rebuild                bool
-	forceCPU               bool
-	setForceCPU            bool
 	setFPS                 bool
 	fps                    int
 	setScale               bool
 	scale                  float64
+	bind                   bool
+	luid                   uint64
+	vendor                 uint32
 	reply                  chan encodeResult
 }
 
@@ -87,31 +78,6 @@ func (e *threadEncoder) loop(open func() (Encoder, error), ready chan error) {
 			call.reply <- encodeResult{}
 			continue
 		}
-		if call.bind {
-			BindEncoderAdapter(inner, call.luid, call.vendor)
-			call.reply <- encodeResult{}
-			continue
-		}
-		if call.bindDevice {
-			BindCaptureDevice(inner, call.device, call.context)
-			call.reply <- encodeResult{}
-			continue
-		}
-		if call.resync {
-			ResyncEncoder(inner)
-			call.reply <- encodeResult{}
-			continue
-		}
-		if call.rebuild {
-			RebuildEncoder(inner)
-			call.reply <- encodeResult{}
-			continue
-		}
-		if call.setForceCPU {
-			SetForceCPUConvert(inner, call.forceCPU)
-			call.reply <- encodeResult{}
-			continue
-		}
 		if call.setFPS {
 			setEncoderFPS(inner, call.fps)
 			call.reply <- encodeResult{}
@@ -122,34 +88,24 @@ func (e *threadEncoder) loop(open func() (Encoder, error), ready chan error) {
 			call.reply <- encodeResult{}
 			continue
 		}
-		var out Encoded
-		var err error
-		if call.useGPU {
-			if gpu, ok := inner.(GPUEncoder); ok {
-				out, err = gpu.EncodeGPU(call.gpu, call.bgra, call.quality)
-			} else {
-				out, err = inner.Encode(call.width, call.height, call.bgra, call.quality)
-			}
-		} else {
-			out, err = inner.Encode(call.width, call.height, call.bgra, call.quality)
+		if call.bind {
+			BindAdapter(inner, call.luid, call.vendor)
+			call.reply <- encodeResult{}
+			continue
 		}
+		out, err := inner.Encode(call.width, call.height, call.bgra, call.quality)
 		call.reply <- encodeResult{out: out, err: err}
 	}
 }
 
-func (e *threadEncoder) submit(call encodeCall) encodeResult {
+func (e *threadEncoder) Encode(width, height int, bgra []byte, quality int) (Encoded, error) {
 	reply := make(chan encodeResult, 1)
-	call.reply = reply
 	select {
 	case <-e.closed:
-		return encodeResult{err: fmt.Errorf("encoder closed")}
-	case e.reqs <- call:
+		return Encoded{}, fmt.Errorf("encoder closed")
+	case e.reqs <- encodeCall{width: width, height: height, bgra: bgra, quality: quality, reply: reply}:
 	}
-	return <-reply
-}
-
-func (e *threadEncoder) Encode(width, height int, bgra []byte, quality int) (Encoded, error) {
-	res := e.submit(encodeCall{width: width, height: height, bgra: bgra, quality: quality})
+	res := <-reply
 	return res.out, res.err
 }
 
@@ -167,6 +123,17 @@ func (e *threadEncoder) SetLowData(lowData bool) {
 	setEncoderLowData(e.inner, lowData)
 }
 
+func (e *threadEncoder) submit(call encodeCall) encodeResult {
+	reply := make(chan encodeResult, 1)
+	call.reply = reply
+	select {
+	case <-e.closed:
+		return encodeResult{err: fmt.Errorf("encoder closed")}
+	case e.reqs <- call:
+	}
+	return <-reply
+}
+
 func (e *threadEncoder) SetFPS(fps int) {
 	_ = e.submit(encodeCall{setFPS: true, fps: fps})
 }
@@ -175,11 +142,15 @@ func (e *threadEncoder) SetBitrateScale(scale float64) {
 	_ = e.submit(encodeCall{setScale: true, scale: scale})
 }
 
-func (e *threadEncoder) ConfiguredFPS() int {
-	if reporter, ok := e.inner.(interface{ ConfiguredFPS() int }); ok {
-		return reporter.ConfiguredFPS()
+func (e *threadEncoder) BindAdapter(luid uint64, vendor uint32) {
+	_ = e.submit(encodeCall{bind: true, luid: luid, vendor: vendor})
+}
+
+func (e *threadEncoder) Path() string {
+	if e.inner == nil {
+		return PendingPath
 	}
-	return 0
+	return EncoderPath(e.inner)
 }
 
 func (e *threadEncoder) TargetBitrate() int {
@@ -194,38 +165,6 @@ func (e *threadEncoder) Codec() string {
 		return e.inner.Codec()
 	}
 	return "h264"
-}
-
-func (e *threadEncoder) Path() string {
-	if e.inner == nil {
-		return PendingPath
-	}
-	return EncoderPath(e.inner)
-}
-
-func (e *threadEncoder) BindCaptureDevice(device, context uintptr) {
-	_ = e.submit(encodeCall{bindDevice: true, device: device, context: context})
-}
-
-func (e *threadEncoder) BindAdapter(luid uint64, vendorID uint32) {
-	_ = e.submit(encodeCall{bind: true, luid: luid, vendor: vendorID})
-}
-
-func (e *threadEncoder) EncodeGPU(frame GPUFrame, bgra []byte, quality int) (Encoded, error) {
-	res := e.submit(encodeCall{useGPU: true, gpu: frame, width: frame.Width, height: frame.Height, bgra: bgra, quality: quality})
-	return res.out, res.err
-}
-
-func (e *threadEncoder) Resync() {
-	_ = e.submit(encodeCall{resync: true})
-}
-
-func (e *threadEncoder) Rebuild() {
-	_ = e.submit(encodeCall{rebuild: true})
-}
-
-func (e *threadEncoder) SetForceCPUConvert(force bool) {
-	_ = e.submit(encodeCall{setForceCPU: true, forceCPU: force})
 }
 
 func (e *threadEncoder) Close() {

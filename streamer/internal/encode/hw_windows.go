@@ -68,26 +68,10 @@ type mfEncoder struct {
 	outBuf            []byte
 	annexBuf          []byte
 	bitrateScale      float64
-	adapterLUID       uint64
-	adapterVendor     uint32
-	gpu               *gpuConverter
-	gpuConvert        bool
-	gpuLogged         bool
-	convertChosen     bool
-	recovery          HWRecovery
-	selection         EncoderSelection
-	selectLogged      bool
-	encoderLUID       uint64
 	captureLUID       uint64
-	srcTex            uintptr
-	srcDevice         uintptr
-	captureDevice     uintptr
-	captureContext    uintptr
-	ownsDevice        bool
-	ladder            EncoderLadder
-	forceCPUConvert   bool
-	lastNeedInputAt   time.Time
-	lastResyncAt      time.Time
+	captureVendor     uint32
+	encoderLUID       uint64
+	allowOtherHW      bool
 }
 
 func (e *mfEncoder) SetLowData(lowData bool) {
@@ -99,10 +83,6 @@ func (e *mfEncoder) SetLowData(lowData bool) {
 func (e *mfEncoder) SetFPS(fps int) {
 	e.mu.Lock()
 	fps = ClampFPS(fps)
-	if e.fps == fps {
-		e.mu.Unlock()
-		return
-	}
 	e.fps = fps
 	e.mu.Unlock()
 }
@@ -112,28 +92,48 @@ func (e *mfEncoder) SetBitrateScale(scale float64) {
 		scale = 1
 	}
 	e.mu.Lock()
-	if e.bitrateScale == scale {
-		e.mu.Unlock()
-		return
-	}
 	e.bitrateScale = scale
 	e.mu.Unlock()
 }
 
 func (e *mfEncoder) frameRate() int {
 	if e.fps <= 0 {
-		return DefaultFPS()
+		return 60
 	}
 	return ClampFPS(e.fps)
 }
 
-func (e *mfEncoder) ConfiguredFPS() int {
+func (e *mfEncoder) BindAdapter(luid uint64, vendor uint32) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.configuredFPS > 0 {
-		return e.configuredFPS
+	if luid == 0 {
+		return
 	}
-	return e.frameRate()
+	if e.captureLUID == luid && e.captureVendor == vendor {
+		return
+	}
+	e.captureLUID = luid
+	e.captureVendor = vendor
+	if e.transform != 0 && (e.encoderLUID == 0 || e.encoderLUID != luid) {
+		if e.events != 0 {
+			release(e.events)
+			e.events = 0
+		}
+		release(e.transform)
+		e.transform = 0
+		e.releaseD3D()
+		e.width, e.height, e.bitrate = 0, 0, 0
+	}
+}
+
+func (e *mfEncoder) Path() string {
+	if e.hardware {
+		return shortHWPath(e.hwName)
+	}
+	if e.transform != 0 {
+		return "SW"
+	}
+	return PendingPath
 }
 
 func (e *mfEncoder) TargetBitrate() int {
@@ -148,58 +148,10 @@ func (e *mfEncoder) logEncoderPath() {
 		if name == "" {
 			name = "hardware H.264 MFT"
 		}
-		diag.Printf("encoder=hw-h264 name=%q async=%v d3d11=%v path=%s", name, e.async, e.d3dAttached, e.Path())
+		diag.Printf("encoder=hw-h264 name=%q async=%v d3d11=%v", name, e.async, e.d3dAttached)
 		return
 	}
-	diag.Printf("encoder=sw-h264 name=%q async=%v path=%s", "CMSH264EncoderMFT", e.async, e.Path())
-}
-
-func (e *mfEncoder) Path() string {
-	if e.transform == 0 {
-		return PendingPath
-	}
-	return EncoderPathLabel(e.hwName, e.hardware, e.gpuConvert)
-}
-
-func (e *mfEncoder) BindAdapter(luid uint64, vendorID uint32) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if luid == 0 {
-		diag.Printf("encoder bind skipped captureLUID=0x0 vendor=0x%x; keeping previous luid=%#x", vendorID, e.adapterLUID)
-		if vendorID != 0 && e.adapterVendor == 0 {
-			e.adapterVendor = vendorID
-		}
-		return
-	}
-	e.captureLUID = luid
-	if e.adapterLUID == luid {
-		if vendorID != 0 {
-			e.adapterVendor = vendorID
-		}
-		return
-	}
-	if e.adapterLUID != 0 && e.transform != 0 {
-		diag.Printf("encoder adapter change luid %#x -> %#x; rebuild once", e.adapterLUID, luid)
-	}
-	e.adapterLUID = luid
-	if vendorID != 0 {
-		e.adapterVendor = vendorID
-	}
-	e.selection = EncoderSelection{}
-	e.selectLogged = false
-	e.convertChosen = false
-	e.captureDevice = 0
-	e.captureContext = 0
-	e.releaseD3D()
-	if e.transform != 0 {
-		if e.events != 0 {
-			release(e.events)
-			e.events = 0
-		}
-		release(e.transform)
-		e.transform = 0
-		e.width, e.height, e.bitrate = 0, 0, 0
-	}
+	diag.Printf("encoder=sw-h264 name=%q async=%v", "CMSH264EncoderMFT", e.async)
 }
 
 type mftOutputStreamInfo struct {
@@ -217,6 +169,20 @@ type mftOutputDataBuffer struct {
 
 func openHardware() (Encoder, error) {
 	return startEncoderThread(openHardwareOnThread)
+}
+
+func openOtherHardware(luid uint64, vendor uint32) (Encoder, error) {
+	return startEncoderThread(func() (Encoder, error) {
+		if err := mfStartup(); err != nil {
+			return nil, err
+		}
+		enc := &mfEncoder{allowOtherHW: true, captureLUID: luid, captureVendor: vendor}
+		if err := enc.openTransform(); err != nil {
+			mfShutdown()
+			return nil, err
+		}
+		return enc, nil
+	})
 }
 
 func openSoftwareH264Encoder() (Encoder, error) {
@@ -241,8 +207,12 @@ func openHardwareOnThread() (Encoder, error) {
 	if err := mfStartup(); err != nil {
 		return nil, err
 	}
-	// Transform activation waits until BindAdapter supplies the capture LUID.
-	return &mfEncoder{}, nil
+	enc := &mfEncoder{}
+	if err := enc.openTransform(); err != nil {
+		mfShutdown()
+		return nil, err
+	}
+	return enc, nil
 }
 
 func (e *mfEncoder) openTransform() error {
@@ -310,52 +280,19 @@ func (e *mfEncoder) Encode(width, height int, bgra []byte, quality int) (Encoded
 	}
 	bitrate := BitrateForQualityScaled(slider, e.lowData, width, scale)
 	qualityVsSpeed := QualityVsSpeed(slider)
-	if EncoderReconfigureNeeded(e.transform != 0, e.width != width, e.height != height, e.qualityVsSpeed != qualityVsSpeed, e.configuredFPS != e.frameRate()) {
+	if e.transform == 0 || e.width != width || e.height != height || e.qualityVsSpeed != qualityVsSpeed || e.configuredFPS != e.frameRate() {
 		if err := e.configure(width, height, bitrate, qualityVsSpeed); err != nil {
 			return Encoded{}, err
 		}
-	} else if e.bitrate != bitrate && !BitrateChangeNeedsReconfigure() {
+	} else if e.bitrate != bitrate {
 		applyRateControl(e.transform, bitrate)
 		e.bitrate = bitrate
 	}
-	if e.forceCPUConvert {
-		e.gpuConvert = false
-		e.convertChosen = true
-	}
-	if !e.convertChosen {
-		e.chooseConvertPath(width, height)
-	}
-	if MustUseCPUConvert(e.captureLUID, e.encoderLUID, e.gpuConvert) {
-		if e.gpuConvert {
-			diag.Printf("convert=CPU-convert cross-adapter captureLUID=%#x encoderLUID=%#x", e.captureLUID, e.encoderLUID)
-		}
-		e.gpuConvert = false
-		e.ladder.NoteGPUReject()
-	}
-	var nv12Tex uintptr
-	if e.gpuConvert {
-		src := e.srcTex
-		if e.srcDevice != 0 && e.d3dDevice != 0 && e.srcDevice != e.d3dDevice {
-			src = 0
-		}
-		tex, convErr := e.convertBGRAToNV12GPU(width, height, bgra, src)
-		if convErr == nil {
-			nv12Tex = tex
-		} else {
-			diag.Printf("convert=CPU-convert GPU convert failed once: %v", convErr)
-			e.gpuConvert = false
-			e.convertChosen = true
-			e.ladder.NoteGPUReject()
-		}
-	}
-	e.nv12Buf = nil
-	if nv12Tex == 0 {
-		e.nv12Buf = BGRAToNV12Into(e.nv12Buf, width, height, bgra)
-		if len(e.nv12Buf) == 0 {
-			return Encoded{}, fmt.Errorf("nv12 conversion failed")
-		}
-	}
+	e.nv12Buf = BGRAToNV12Into(e.nv12Buf, width, height, bgra)
 	nv12 := e.nv12Buf
+	if len(nv12) == 0 {
+		return Encoded{}, fmt.Errorf("nv12 conversion failed")
+	}
 	keyEvery := e.frameRate() * 2
 	if keyEvery < 30 {
 		keyEvery = 30
@@ -365,62 +302,20 @@ func (e *mfEncoder) Encode(width, height int, bgra []byte, quality int) (Encoded
 	if key {
 		_ = codecSetBool(e.transform, guidAVEncVideoForceKeyFrame, true)
 	}
-	annex, err := e.encodeNV12Input(nv12, nv12Tex, key)
-	if err != nil && nv12Tex != 0 && err != errNeedMoreInput && GPUConvertShouldDowngrade(err) {
-		diag.Printf("convert=CPU-convert DXGI sample rejected: %v", err)
-		e.gpuConvert = false
-		e.convertChosen = true
-		e.ladder.NoteGPUReject()
-		e.nv12Buf = BGRAToNV12Into(e.nv12Buf, width, height, bgra)
-		nv12 = e.nv12Buf
-		nv12Tex = 0
-		annex, err = e.encodeNV12Input(nv12, 0, key)
-	}
-	if err == errNeedMoreInput {
-		// Normal async encoder back-pressure; do not rebuild the MFT.
-	} else if isNeedInputTimeout(err) || MFTNeedInputTimeout(err) {
-		NoteMFTNeedInputTimeout()
-		e.forceKey = true
-		return Encoded{Codec: "h264", Buffering: true, Width: width, Height: height}, nil
-	} else if err != nil && e.hardware && TransientHardwareError(err) {
-		recreate, fallback, backoff := e.recovery.NoteFailure(time.Now())
-		diag.Errorf("hardware encoder transient failure consecutive=%d recreate=%v fallback=%v: %v", e.recovery.Consecutive, recreate, fallback, err)
-		if e.recovery.RateLimited && !recreate && !fallback {
-			diag.Errorf("hardware encoder recreate rate limit reached: at most %d rebuilds per %s", RecreateRateLimit(), RecreateRateWindow())
-			e.forceKey = true
-			return Encoded{Codec: "h264", Buffering: true, Width: width, Height: height}, nil
-		}
-		if recreate {
-			if resetErr := e.recreateHardware(width, height, bitrate, qualityVsSpeed); resetErr != nil {
-				diag.Errorf("hardware encoder recreate failed: %v", resetErr)
-			} else if backoff > 0 {
-				time.Sleep(backoff)
-			}
-			e.forceKey = true
-			return Encoded{Codec: "h264", Buffering: true, Width: width, Height: height}, nil
-		}
-		if fallback {
+	annex, err := e.encodeNV12(nv12, key)
+	if err != nil && e.hardware && e.async && isNeedInputTimeout(err) {
+		e.needInputTimeouts++
+		if e.needInputTimeouts >= 2 {
 			if switchErr := e.switchToSoftware(width, height, bitrate, qualityVsSpeed); switchErr != nil {
 				return Encoded{}, err
 			}
 			e.forceKey = true
 			key = true
 			_ = codecSetBool(e.transform, guidAVEncVideoForceKeyFrame, true)
-			annex, err = e.encodeNV12Input(nv12, 0, true)
+			annex, err = e.encodeNV12(nv12, true)
 		}
 	} else if err == nil {
 		e.needInputTimeouts = 0
-		e.recovery.OnSuccess()
-		e.ladder.NoteGPUConvertSuccess()
-	}
-	if e.recovery.ShouldRetryHardware(time.Now()) && !e.hardware {
-		diag.Printf("encoder=hw-h264 retrying hardware after software fallback")
-		e.recovery.BeginHardwareRetry()
-		e.hwFailed = false
-		if resetErr := e.recreateHardware(width, height, bitrate, qualityVsSpeed); resetErr != nil {
-			diag.Errorf("hardware retry failed: %v", resetErr)
-			_ = e.switchToSoftware(width, height, bitrate, qualityVsSpeed)
-		}
 	}
 	if err == errNeedMoreInput || (err == nil && len(annex) == 0) {
 		if key {
@@ -477,26 +372,11 @@ func (e *mfEncoder) Close() {
 		release(e.transform)
 		e.transform = 0
 	}
-	if e.gpu != nil {
-		e.gpu.release()
-		e.gpu = nil
-	}
 	e.releaseD3D()
 	mfShutdown()
 }
 
 func (e *mfEncoder) configure(width, height, bitrate, qualityVsSpeed int) error {
-	if e.transform != 0 && e.async {
-		for e.pumpAsyncEvent() {
-		}
-		if e.needInputCount == 0 {
-			_ = e.waitAsyncEvent(meTransformNeedInput, 50*time.Millisecond)
-		}
-		if e.needInputCount > 0 {
-			// Never rebuild the transform while METransformNeedInput is outstanding.
-			e.resyncAsyncLockedForce()
-		}
-	}
 	if e.transform == 0 {
 		if e.events != 0 {
 			release(e.events)
@@ -583,7 +463,6 @@ func (e *mfEncoder) configure(width, height, bitrate, qualityVsSpeed int) error 
 	e.fps = int(fps)
 	e.configuredFPS = int(fps)
 	e.width, e.height, e.bitrate, e.qualityVsSpeed, e.frames, e.sampleTime = width, height, bitrate, qualityVsSpeed, 0, 0
-	diag.Printf("encoder configured fps=%d bitrate=%d frameRate=%d/%d size=%dx%d", e.configuredFPS, bitrate, fps, 1, width, height)
 	e.needInputTimeouts = 0
 	e.forceKey = true
 	e.sps, e.pps = nil, nil
@@ -595,34 +474,9 @@ func isNeedInputTimeout(err error) bool {
 	return err != nil && (err.Error() == "timed out waiting for MFT event 601" || err.Error() == "h264 encode failed: timed out waiting for MFT event 601")
 }
 
-func (e *mfEncoder) recreateHardware(width, height, bitrate, qualityVsSpeed int) error {
-	diag.Printf("encoder=hw-h264 reset and recreate after transient failure")
-	if e.events != 0 {
-		release(e.events)
-		e.events = 0
-	}
-	if e.transform != 0 {
-		release(e.transform)
-		e.transform = 0
-	}
-	e.width, e.height, e.bitrate = 0, 0, 0
-	e.needInputCount = 0
-	e.haveOutputCount = 0
-	e.convertChosen = false
-	if e.ladder.AllowGPUConvert() {
-		e.gpuConvert = true
-	}
-	if err := e.openTransform(); err != nil {
-		return err
-	}
-	return e.configure(width, height, bitrate, qualityVsSpeed)
-}
-
 func (e *mfEncoder) switchToSoftware(width, height, bitrate, qualityVsSpeed int) error {
 	diag.Errorf("encoder=sw-h264 falling back from hardware H.264 to software H.264")
 	e.hwFailed = true
-	e.recovery.UsingSoftware = true
-	e.recovery.SoftwareSince = time.Now()
 	if e.events != 0 {
 		release(e.events)
 		e.events = 0
@@ -647,19 +501,9 @@ func (e *mfEncoder) switchToSoftware(width, height, bitrate, qualityVsSpeed int)
 }
 
 func (e *mfEncoder) encodeNV12(nv12 []byte, key bool) ([]byte, error) {
-	return e.encodeNV12Input(nv12, 0, key)
-}
-
-func (e *mfEncoder) encodeNV12Input(nv12 []byte, nv12Tex uintptr, key bool) ([]byte, error) {
 	_ = key
 	duration := FrameDurationHNS(e.frameRate())
-	var sample uintptr
-	var err error
-	if nv12Tex != 0 {
-		sample, err = sampleFromDXGITexture(nv12Tex, e.sampleTime, duration)
-	} else {
-		sample, err = sampleFromBytes(nv12, e.sampleTime, duration)
-	}
+	sample, err := sampleFromBytes(nv12, e.sampleTime, duration)
 	e.sampleTime += duration
 	if err != nil {
 		return nil, err
@@ -667,12 +511,7 @@ func (e *mfEncoder) encodeNV12Input(nv12 []byte, nv12Tex uintptr, key bool) ([]b
 	defer release(sample)
 	if e.async {
 		if err := e.waitAsyncEvent(meTransformNeedInput, 250*time.Millisecond); err != nil {
-			// A missed NeedInput must be recovered here. Dropping the sample
-			// without ProcessInput leaves the MFT waiting forever.
-			e.resyncAsyncLocked()
-			if err = e.waitAsyncEvent(meTransformNeedInput, 250*time.Millisecond); err != nil {
-				return nil, err
-			}
+			return nil, err
 		}
 	}
 	if hr := comCall(e.transform, 24, 0, sample, 0); hr != 0 {
@@ -700,10 +539,7 @@ func (e *mfEncoder) encodeNV12Input(nv12 []byte, nv12Tex uintptr, key bool) ([]b
 		if !provides {
 			size := info.Size
 			if size == 0 {
-				size = uint32(e.width * e.height * 3 / 2)
-				if size == 0 {
-					size = uint32(len(nv12))
-				}
+				size = uint32(len(nv12))
 			}
 			var err error
 			outSample, err = emptySample(size)
@@ -749,129 +585,6 @@ func (e *mfEncoder) encodeNV12Input(nv12 []byte, nv12Tex uintptr, key bool) ([]b
 	return e.annexBuf, nil
 }
 
-func activateAdapterLUID(act uintptr) uint64 {
-	if luid := attributesAdapterLUID(act); luid != 0 {
-		return luid
-	}
-	return 0
-}
-
-func transformAdapterLUID(transform uintptr) uint64 {
-	var attrs uintptr
-	if hr := comCall(transform, 8, uintptr(unsafe.Pointer(&attrs))); hr != 0 || attrs == 0 {
-		return 0
-	}
-	defer release(attrs)
-	return attributesAdapterLUID(attrs)
-}
-
-func attributesAdapterLUID(attrs uintptr) uint64 {
-	if attrs == 0 {
-		return 0
-	}
-	key := guidMFTEnumAdapterLUID
-	var packed uint64
-	if hr := comCall(attrs, 8, uintptr(unsafe.Pointer(&key)), uintptr(unsafe.Pointer(&packed))); hr == 0 && packed != 0 {
-		return packed
-	}
-	var blob [8]byte
-	var size uint32
-	if hr := comCall(attrs, 15, uintptr(unsafe.Pointer(&key)), uintptr(unsafe.Pointer(&blob[0])), 8, uintptr(unsafe.Pointer(&size))); hr == 0 && size >= 8 {
-		return uint64(blob[0]) | uint64(blob[1])<<8 | uint64(blob[2])<<16 | uint64(blob[3])<<24 | uint64(blob[4])<<32 | uint64(blob[5])<<40 | uint64(blob[6])<<48 | uint64(blob[7])<<56
-	}
-	return 0
-}
-
-func (e *mfEncoder) SetForceCPUConvert(force bool) {
-	e.mu.Lock()
-	e.forceCPUConvert = force
-	if force {
-		e.gpuConvert = false
-		e.convertChosen = true
-	}
-	e.mu.Unlock()
-}
-
-func (e *mfEncoder) Resync() {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.resyncAsyncLocked()
-}
-
-func (e *mfEncoder) Rebuild() {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.width < 2 || e.height < 2 {
-		return
-	}
-	bitrate := e.bitrate
-	if bitrate <= 0 {
-		bitrate = BitrateForQualityScaled(6, e.lowData, e.width, 1)
-	}
-	_ = e.recreateHardware(e.width, e.height, bitrate, e.qualityVsSpeed)
-}
-
-func (e *mfEncoder) resyncAsyncLocked() {
-	e.resyncAsyncLockedHold(false)
-}
-
-func (e *mfEncoder) resyncAsyncLockedForce() {
-	e.resyncAsyncLockedHold(true)
-}
-
-func (e *mfEncoder) resyncAsyncLockedHold(force bool) {
-	if e.transform == 0 {
-		return
-	}
-	now := time.Now()
-	if !force && !e.lastResyncAt.IsZero() && now.Sub(e.lastResyncAt) < 500*time.Millisecond {
-		return
-	}
-	e.lastResyncAt = now
-	for e.pumpAsyncEvent() {
-	}
-	if hr := comCall(e.transform, 23, mftMessageCommandFlush, 0); hr != 0 {
-		diag.Errorf("%s", diag.HRESULT("MFT flush", hr))
-	}
-	e.needInputCount = 0
-	e.haveOutputCount = 0
-	deadline := time.Now().Add(40 * time.Millisecond)
-	for time.Now().Before(deadline) {
-		if e.pumpAsyncEvent() {
-			if e.needInputCount > 0 {
-				break
-			}
-			continue
-		}
-		time.Sleep(time.Millisecond)
-	}
-	e.forceKey = true
-	diag.Printf("encoder resync after missed NeedInput pending=%d", e.needInputCount)
-}
-
-func (e *mfEncoder) chooseConvertPath(width, height int) {
-	e.convertChosen = true
-	e.gpuConvert = false
-	if e.forceCPUConvert {
-		diag.Printf("convert=CPU-convert chosen for single-adapter PR #19 hot path")
-		return
-	}
-	if !e.hardware || !e.d3dAttached {
-		diag.Printf("convert=CPU-convert chosen at encoder init")
-		return
-	}
-	if MustUseCPUConvert(e.captureLUID, e.encoderLUID, true) {
-		diag.Printf("convert=CPU-convert chosen at encoder init: captureLUID=%#x encoderLUID=%#x", e.captureLUID, e.encoderLUID)
-		return
-	}
-	if err := e.ensureGPUConverter(width, height); err != nil {
-		diag.Printf("convert=CPU-convert chosen at encoder init: %v", err)
-		return
-	}
-	e.gpuConvert = true
-	diag.Printf("convert=GPU-convert chosen at encoder init")
-}
-
 func (e *mfEncoder) activateHardwareH264() (uintptr, error) {
 	mfplat := windows.NewLazySystemDLL("mfplat.dll")
 	enum := mfplat.NewProc("MFTEnumEx")
@@ -895,90 +608,120 @@ func (e *mfEncoder) activateHardwareH264() (uintptr, error) {
 	}
 	defer coTaskMemFree(activates)
 	ptrs := unsafe.Slice((*uintptr)(winptr.FromUintptr(activates)), count)
-	type opened struct {
-		act       uintptr
-		transform uintptr
-		cand      HWEncoderCandidate
+	type held struct {
+		act  uintptr
+		cand HWEncoderCandidate
 	}
-	found := make([]opened, 0, count)
+	heldActs := make([]held, 0, count)
 	cands := make([]HWEncoderCandidate, 0, count)
 	for i := uint32(0); i < count; i++ {
 		act := ptrs[i]
 		if act == 0 {
 			continue
 		}
-		name := activateFriendlyName(act)
-		luid := activateAdapterLUID(act)
-		var transform uintptr
-		actHR := comCall(act, 33, uintptr(unsafe.Pointer(&iidIMFTransform)), uintptr(unsafe.Pointer(&transform)))
-		if actHR != 0 || transform == 0 {
-			release(act)
-			continue
-		}
-		if luid == 0 {
-			luid = transformAdapterLUID(transform)
-		}
-		cand := HWEncoderCandidate{Name: name, AdapterLUID: luid}
-		found = append(found, opened{act: act, transform: transform, cand: cand})
+		cand := HWEncoderCandidate{Name: activateFriendlyName(act), AdapterLUID: activateAdapterLUID(act)}
+		heldActs = append(heldActs, held{act: act, cand: cand})
 		cands = append(cands, cand)
 	}
-	if e.adapterLUID == 0 {
-		for _, item := range found {
-			release(item.transform)
+	releaseHeld := func() {
+		for _, item := range heldActs {
 			release(item.act)
 		}
-		return 0, fmt.Errorf("hardware H.264 MFT refused: capture LUID is 0x0")
 	}
-	chosen, reason, ok := SelectHardwareEncoderOnce(&e.selection, cands, e.adapterLUID, e.adapterVendor)
-	if !ok {
-		for _, item := range found {
-			release(item.transform)
-			release(item.act)
+	wantLUID := e.captureLUID
+	if e.allowOtherHW {
+		if other, ok := OtherHardwareEncoder(cands, e.captureLUID, HWEncoderCandidate{}); ok {
+			wantLUID = other.AdapterLUID
 		}
-		return 0, fmt.Errorf("no adapter-matched hardware H.264 MFT")
 	}
-	if RejectCrossAdapterNVENC(chosen.Name, e.adapterVendor, e.adapterLUID, chosen.AdapterLUID) {
-		for _, item := range found {
-			release(item.transform)
-			release(item.act)
+	chosen, reason, ok := SelectHardwareEncoder(cands, wantLUID, e.captureVendor)
+	if e.captureLUID != 0 && !e.allowOtherHW {
+		chosen, reason, ok = SelectHardwareEncoder(cands, e.captureLUID, e.captureVendor)
+	}
+	if e.captureLUID == 0 {
+		// Keep PR #19 first-activatable selection until the capture adapter is known.
+		ok = false
+	}
+	if ok {
+		diag.Printf("encoder select name=%q captureLUID=%#x mftLUID=%#x reason=%s", chosen.Name, e.captureLUID, chosen.AdapterLUID, reason)
+	}
+	tryActivate := func(act uintptr, name string, luid uint64) (uintptr, bool) {
+		var transform uintptr
+		hr := comCall(act, 33, uintptr(unsafe.Pointer(&iidIMFTransform)), uintptr(unsafe.Pointer(&transform)))
+		if hr != 0 || transform == 0 {
+			return 0, false
 		}
-		return 0, fmt.Errorf("refusing NVENC for captureLUID=%#x encoderLUID=%#x", e.adapterLUID, chosen.AdapterLUID)
+		if transformIsAsync(transform) {
+			if err := unlockAsyncTransform(transform); err != nil {
+				release(transform)
+				return 0, false
+			}
+		}
+		if transformD3D11Aware(transform) {
+			if err := e.attachD3DManager(transform); err != nil {
+				diag.Errorf("hardware H.264 MFT %q rejected D3D11 manager: %v", name, err)
+				release(transform)
+				return 0, false
+			}
+		}
+		e.hwName = name
+		e.encoderLUID = luid
+		if e.encoderLUID == 0 {
+			e.encoderLUID = transformAdapterLUID(transform)
+		}
+		return transform, true
 	}
-	if !e.selectLogged {
-		diag.Printf("encoder select name=%q captureLUID=%#x mftLUID=%#x reason=%s", chosen.Name, e.adapterLUID, chosen.AdapterLUID, reason)
-		e.selectLogged = true
-	}
-	e.encoderLUID = chosen.AdapterLUID
-	var transform uintptr
-	for _, item := range found {
-		if transform == 0 && item.cand.Name == chosen.Name && item.cand.AdapterLUID == chosen.AdapterLUID {
-			if transformIsAsync(item.transform) {
-				if err := unlockAsyncTransform(item.transform); err != nil {
-					release(item.transform)
-					release(item.act)
-					continue
+	if ok {
+		for _, item := range heldActs {
+			if item.cand.Name == chosen.Name && (chosen.AdapterLUID == 0 || item.cand.AdapterLUID == chosen.AdapterLUID) {
+				if transform, activated := tryActivate(item.act, item.cand.Name, item.cand.AdapterLUID); activated {
+					releaseHeld()
+					return transform, nil
 				}
 			}
-			if transformD3D11Aware(item.transform) {
-				if err := e.attachD3DManager(item.transform); err != nil {
-					diag.Errorf("hardware H.264 MFT %q rejected D3D11 manager: %v", item.cand.Name, err)
-					release(item.transform)
-					release(item.act)
-					continue
-				}
-			}
-			e.hwName = item.cand.Name
-			transform = item.transform
-			release(item.act)
-			continue
 		}
-		release(item.transform)
-		release(item.act)
+		releaseHeld()
+		return 0, fmt.Errorf("matched hardware H.264 activate failed")
 	}
-	if transform == 0 {
-		return 0, fmt.Errorf("hardware H.264 activate failed")
+	for _, item := range heldActs {
+		if transform, activated := tryActivate(item.act, item.cand.Name, item.cand.AdapterLUID); activated {
+			releaseHeld()
+			return transform, nil
+		}
 	}
-	return transform, nil
+	releaseHeld()
+	return 0, fmt.Errorf("hardware H.264 activate failed")
+}
+
+func activateAdapterLUID(act uintptr) uint64 {
+	if act == 0 {
+		return 0
+	}
+	key := guidMFTEnumAdapterLUID
+	var packed uint64
+	if hr := comCall(act, 8, uintptr(unsafe.Pointer(&key)), uintptr(unsafe.Pointer(&packed))); hr == 0 && packed != 0 {
+		return packed
+	}
+	var blob [8]byte
+	var size uint32
+	if hr := comCall(act, 15, uintptr(unsafe.Pointer(&key)), uintptr(unsafe.Pointer(&blob[0])), 8, uintptr(unsafe.Pointer(&size))); hr == 0 && size >= 8 {
+		return uint64(blob[0]) | uint64(blob[1])<<8 | uint64(blob[2])<<16 | uint64(blob[3])<<24 | uint64(blob[4])<<32 | uint64(blob[5])<<40 | uint64(blob[6])<<48 | uint64(blob[7])<<56
+	}
+	return 0
+}
+
+func transformAdapterLUID(transform uintptr) uint64 {
+	var attrs uintptr
+	if hr := comCall(transform, 8, uintptr(unsafe.Pointer(&attrs))); hr != 0 || attrs == 0 {
+		return 0
+	}
+	defer release(attrs)
+	key := guidMFTEnumAdapterLUID
+	var packed uint64
+	if hr := comCall(attrs, 8, uintptr(unsafe.Pointer(&key)), uintptr(unsafe.Pointer(&packed))); hr == 0 && packed != 0 {
+		return packed
+	}
+	return 0
 }
 
 type mftRegisterTypeInfo struct {
@@ -1164,7 +907,7 @@ func sampleFromBytes(data []byte, sampleTime, duration int64) (uintptr, error) {
 	release(buf)
 	comCall(sample, 36, uintptr(sampleTime)) // SetSampleTime, 100ns units
 	if duration <= 0 {
-		duration = FrameDurationHNS(30)
+		duration = FrameDurationHNS(60)
 	}
 	comCall(sample, 38, uintptr(duration))
 	return sample, nil
@@ -1441,44 +1184,3 @@ var (
 	guidMFTFriendlyName              = guid(0x314ffbae, 0x5b41, 0x4c95, 0x9c, 0x19, 0x4e, 0x7d, 0x58, 0x6f, 0xac, 0xe3)
 	guidMFTEnumAdapterLUID           = guid(0x1d39518c, 0xe220, 0x4da8, 0xa0, 0x7c, 0x39, 0xc1, 0x3c, 0x1c, 0x5d, 0x0e)
 )
-
-func (e *mfEncoder) EncodeGPU(frame GPUFrame, bgra []byte, quality int) (Encoded, error) {
-	if frame.AdapterLUID != 0 {
-		e.BindAdapter(frame.AdapterLUID, e.adapterVendor)
-	}
-	e.mu.Lock()
-	e.srcTex = 0
-	e.srcDevice = 0
-	if GPUConvertAllowed(frame.AdapterLUID, e.encoderLUID) && frame.Texture != 0 && frame.Device != 0 {
-		e.srcTex = frame.Texture
-		e.srcDevice = frame.Device
-	} else if frame.Texture != 0 {
-		diag.Printf("convert=CPU-convert refusing GPU texture captureLUID=%#x encoderLUID=%#x", frame.AdapterLUID, e.encoderLUID)
-		e.gpuConvert = false
-		e.convertChosen = true
-		e.ladder.NoteGPUReject()
-	}
-	e.mu.Unlock()
-	width, height := frame.Width, frame.Height
-	if width <= 0 || height <= 0 {
-		width, height = e.width, e.height
-	}
-	out, err := e.Encode(width, height, bgra, quality)
-	e.mu.Lock()
-	e.srcTex = 0
-	e.srcDevice = 0
-	e.mu.Unlock()
-	return out, err
-}
-
-func (e *mfEncoder) BindCaptureDevice(device, context uintptr) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if device == 0 || (e.captureDevice == device && e.captureContext == context) {
-		return
-	}
-	e.captureDevice = device
-	e.captureContext = context
-	e.releaseD3D()
-	e.convertChosen = false
-}

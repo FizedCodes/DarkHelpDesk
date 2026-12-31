@@ -55,29 +55,7 @@ func TestStickyHardwareFailureSkipsHardwareOnReconfigure(t *testing.T) {
 		t.Fatal("hardware should still be attempted before a timeout fallback")
 	}
 	if !UseSoftwareH264(true) {
-		t.Fatal("UseSoftwareH264 still reports a recorded hardware failure")
-	}
-}
-
-func TestHardwareTimeoutDoesNotFallBackOnFirstFailure(t *testing.T) {
-	enc := &fallbackEncoder{
-		hardware:     failingEncoder{err: errString("timed out waiting for MFT event 601")},
-		softwareH264: solidEncoder{},
-		software:     jpegEncoder{},
-	}
-	bgra := make([]byte, 8*8*4)
-	out, err := enc.Encode(8, 8, bgra, 6)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if enc.usingSoftware {
-		t.Fatal("consecutive=1 must not switch to software H.264")
-	}
-	if !out.Buffering {
-		t.Fatalf("first event 601 timeout should drop the frame, got %+v", out)
-	}
-	if len(enc.recovery.RateRecreates) != 0 {
-		t.Fatal("event 601 must not recreate the hardware encoder")
+		t.Fatal("after a hardware MFT timeout, later reconfigure must stay on software H.264")
 	}
 }
 
@@ -90,20 +68,17 @@ func TestHardwareTimeoutFallsBackToSoftwareH264(t *testing.T) {
 	bgra := make([]byte, 8*8*4)
 	var out Encoded
 	var err error
-	for i := 0; i < 12; i++ {
+	for i := 0; i < hardwareFallbackAfter; i++ {
 		out, err = enc.Encode(8, 8, bgra, 6)
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	if enc.usingSoftware {
-		t.Fatal("repeated event 601 timeouts must not fall back to software H.264")
+	if out.JPEG || out.Codec != "h264" || len(out.Bytes) == 0 {
+		t.Fatalf("expected software H.264 after hardware timeouts: %+v", out)
 	}
-	if len(enc.recovery.RateRecreates) != 0 || enc.recovery.RateLimited {
-		t.Fatal("event 601 must not consume the hardware recreate budget")
-	}
-	if out.JPEG {
-		t.Fatalf("event 601 timeouts must stay on hardware H.264: %+v", out)
+	if enc.Codec() != "h264" || !enc.usingSoftware {
+		t.Fatalf("codec=%s software=%v", enc.Codec(), enc.usingSoftware)
 	}
 }
 

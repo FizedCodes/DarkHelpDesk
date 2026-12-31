@@ -102,29 +102,6 @@ func (w *packetWriter) IsCongested() bool {
 	return videoQueueCongested(queued, budget, age)
 }
 
-// IsMonitorCongested is per-monitor backpressure so one display cannot stall another.
-func (w *packetWriter) IsMonitorCongested(monitor int) bool {
-	if w == nil {
-		return false
-	}
-	if monitor < 0 {
-		monitor = 0
-	}
-	if monitor >= maxMonitorSlots {
-		monitor = maxMonitorSlots - 1
-	}
-	w.stateMu.Lock()
-	queued := w.videoQueuedBytes[monitor]
-	budget := w.frameBudget
-	at := w.videoQueuedAt[monitor]
-	w.stateMu.Unlock()
-	age := time.Duration(0)
-	if !at.IsZero() {
-		age = time.Since(at)
-	}
-	return videoQueueCongested(queued, budget, age)
-}
-
 func (w *packetWriter) sendAudio(payload []byte) {
 	w.sendAudioKind(protocol.TypeAudio, payload)
 }
@@ -402,7 +379,9 @@ func (w *packetWriter) writeVideo(pkt outboundPacket) bool {
 		queued := w.queuedVideoBytes
 		budget := w.frameBudget
 		w.stateMu.Unlock()
-		w.congest.observeLink(elapsed, w.audioQueued(), 0, videoQueueCongested(queued, budget, 0))
+		overBudget := videoQueueCongested(queued, budget, 0)
+		queueGrowing := budget > 0 && queued > budget
+		w.congest.observeLink(elapsed, w.audioQueued(), 0, queueGrowing, overBudget)
 	}
 	if !ok {
 		return false

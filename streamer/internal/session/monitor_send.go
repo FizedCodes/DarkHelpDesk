@@ -1,13 +1,9 @@
 package session
 
-import (
-	"time"
-
-	"darkhelpdesk/streamer/internal/encode"
-)
+import "time"
 
 const (
-	idleRefreshInterval = 2 * time.Second
+	idleRefreshInterval = time.Second
 	keyframeDebounce    = 750 * time.Millisecond
 	videoQueueLatency   = 150 * time.Millisecond
 	defaultFrameBudget  = 32 * 1024
@@ -22,9 +18,6 @@ type monitorSendState struct {
 	lastCapture    []byte
 	width          int
 	height         int
-	lastEncoded    uint64
-	encodeAdvance  time.Time
-	watchdogResync bool
 }
 
 func (s *monitorSendState) noteCapture(dirty bool, bgra []byte, width, height int) {
@@ -92,7 +85,7 @@ func videoQueueCongested(queuedBytes, frameBudget int, oldestAge time.Duration) 
 
 func frameBudgetBytes(quality, fps int) int {
 	if fps <= 0 {
-		fps = encode.DefaultFPS()
+		fps = 60
 	}
 	bitrate := 6_000_000
 	switch quality {

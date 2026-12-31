@@ -10,32 +10,22 @@ import { vncSupportsSingleMonitorClip } from "../server/src/remote/vnc.js";
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 describe("remote CPU reduction bundle", () => {
-  it("captures only the selected monitor outputs and can start or stop them later", async () => {
+  it("keeps PR #19 per-monitor capture on the serial encode path", async () => {
     const dxgi = await readFile(path.join(root, "streamer/internal/capture/dxgi_windows.go"), "utf8");
     const session = await readFile(path.join(root, "streamer/internal/session/session.go"), "utf8");
-    expect(dxgi).toContain("ShouldCaptureMonitor(monitorID, id)");
-    expect(dxgi).toContain("syncSelectionLocked");
-    expect(dxgi).toContain("dxgi stop capture monitor=");
-    expect(dxgi).toContain("dxgi start capture monitor=");
-    expect(dxgi).toContain("PlanCaptureSelection");
+    expect(dxgi).toContain("CaptureMonitors");
+    expect(dxgi).toContain("AcquireTimeoutMS(c.fps, firstFrame)");
     expect(session).toContain("CaptureMonitors(monitor)");
+    expect(session).toContain("encoder.Encode(width, height, bgra, quality)");
     expect(dxgi).not.toContain("friend PC");
   });
 
-  it("converts BGRA to NV12 on the GPU and keeps a CPU fallback", async () => {
-    const gpu = await readFile(path.join(root, "streamer/internal/encode/gpuconvert_windows.go"), "utf8");
+  it("keeps CPU NV12 conversion on the Media Foundation hot path", async () => {
     const hw = await readFile(path.join(root, "streamer/internal/encode/hw_windows.go"), "utf8");
-    expect(gpu).toContain("VideoProcessorBlt");
-    expect(gpu).toContain("MFCreateDXGISurfaceBuffer");
-    expect(gpu).toContain("CreateVideoProcessorEnumerator");
-    expect(hw).toContain("convert=GPU-convert");
-    expect(hw).toContain("convert=CPU-convert");
-    expect(hw).toContain("chosen at encoder init");
-    const thread = await readFile(path.join(root, "streamer/internal/encode/thread_windows.go"), "utf8");
-    expect(thread).toContain("useGPU: true");
-    expect(thread).toContain("BindEncoderAdapter(inner, call.luid, call.vendor)");
     expect(hw).toContain("BGRAToNV12Into");
     expect(hw).toContain("SET_D3D_MANAGER before SetOutputType");
+    expect(hw).not.toContain("VideoProcessorBlt");
+    expect(hw).not.toContain("convert=GPU-convert");
   });
 
   it("selects a hardware encoder on the capture adapter LUID", async () => {
@@ -45,43 +35,26 @@ describe("remote CPU reduction bundle", () => {
     expect(hw).toContain("SelectHardwareEncoder");
     expect(hw).toContain("guidMFTEnumAdapterLUID");
     expect(hw).toContain("encoder select name=");
-    expect(hw).toContain("SelectHardwareEncoderOnce");
     expect(hw).toContain("transformAdapterLUID");
     expect(d3d).toContain("createD3D11DeviceOnAdapter");
     expect(d3d).toContain("dxgiAdapterByLUID");
-    const dxgi = await readFile(path.join(root, "streamer/internal/capture/dxgi_windows.go"), "utf8");
-    expect(dxgi).toContain("adapterLUIDFromOutputParent");
-    expect(dxgi).toContain("adapterLUIDFromDXGIOutput");
-    expect(dxgi).toContain("iidDXGIAdapter1");
-    expect(dxgi).toContain("GetDesc1");
-    expect(dxgi).toContain("GetParent");
-    expect(session).toContain("bindMonitorAdapter");
+    expect(session).toContain("encode.BindAdapter");
   });
 
-  it("recreates a timed-out hardware encoder and retries hardware after software fallback", async () => {
+  it("keeps PR #19 hardware-to-software fallback without encoder watchdog rebuilds", async () => {
     const hw = await readFile(path.join(root, "streamer/internal/encode/hw_windows.go"), "utf8");
-    const recover = await readFile(path.join(root, "streamer/internal/encode/recover.go"), "utf8");
-    expect(hw).toContain("recreateHardware");
-    expect(hw).toContain("TransientHardwareError");
-    expect(hw).toContain("errNeedMoreInput");
-    expect(recover).toContain("hardwareFallbackAfterCount = 2");
-    expect(recover).toContain("hwRetryAfter");
-    expect(recover).toContain("60 * time.Second");
-    expect(recover).toContain("hwRecreateRateLimit");
-    expect(recover).toContain("need_more_input");
+    const encode = await readFile(path.join(root, "streamer/internal/encode/encode.go"), "utf8");
+    expect(hw).toContain("falling back from hardware H.264 to software H.264");
+    expect(encode).toContain("maybeRetryH264Locked");
+    expect(hw).not.toContain("recreateHardware");
   });
 
-  it("paces a static desktop at 5-10 Hz and lengthens idle refresh to 2s", async () => {
-    const session = await readFile(path.join(root, "streamer/internal/session/session.go"), "utf8");
+  it("keeps PR #19 idle refresh at 1s and 60 FPS acquire timeouts", async () => {
     const send = await readFile(path.join(root, "streamer/internal/session/monitor_send.go"), "utf8");
-    const pace = await readFile(path.join(root, "streamer/internal/capture/pace.go"), "utf8");
-    expect(session).toContain("StaticCaptureFPS");
-    expect(session).toContain("SetIdle");
-    expect(session).toContain("pumpHeartbeat");
-    expect(send).toContain("idleRefreshInterval = 2 * time.Second");
-    expect(pace).toContain("idleCaptureHz        = 8");
-    expect(pace).toContain("IdleAcquireTimeoutMS");
-    expect(session).toContain("quietFrames == 0");
+    const timeout = await readFile(path.join(root, "streamer/internal/capture/timeout.go"), "utf8");
+    expect(send).toContain("idleRefreshInterval = time.Second");
+    expect(timeout).toContain("AcquireTimeoutMS");
+    expect(timeout).not.toContain("idleCaptureHz");
   });
 
   it("shows that VNC still encodes the full desktop for a single monitor", async () => {

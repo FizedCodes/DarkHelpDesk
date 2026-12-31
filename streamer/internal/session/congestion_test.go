@@ -7,14 +7,14 @@ import (
 
 func TestCongestionControllerDropsDeltaFramesAndThrottlesBitrate(t *testing.T) {
 	c := newCongestionController()
+	now := time.Now()
+	c.now = func() time.Time { return now }
 	if c.shouldSkipVideo(false, false) {
 		t.Fatal("idle link should keep delta frames")
 	}
 	if c.shouldSkipVideo(false, true) {
 		t.Fatal("queued audio must not by itself skip delta video")
 	}
-	c.observeVideoWrite(25*time.Millisecond, false, 0)
-	c.observeVideoWrite(25*time.Millisecond, false, 0)
 	c.observeVideoWrite(25*time.Millisecond, false, 0)
 	scale, congested, _, write, _ := c.snapshot()
 	if !congested {
@@ -32,8 +32,6 @@ func TestCongestionControllerDropsDeltaFramesAndThrottlesBitrate(t *testing.T) {
 	if c.shouldSkipVideo(true, false) {
 		t.Fatal("keyframes should still be eligible while congested")
 	}
-	now := time.Now()
-	c.now = func() time.Time { return now }
 	for i := 0; i < 20; i++ {
 		now = now.Add(250 * time.Millisecond)
 		c.observeVideoWrite(3*time.Millisecond, false, 0)
@@ -47,7 +45,25 @@ func TestCongestionControllerDropsDeltaFramesAndThrottlesBitrate(t *testing.T) {
 	}
 }
 
-func TestNoCongestionKeepsFullBitrateScale(t *testing.T) {
+func TestAudioQueueNeverTriggersBackoff(t *testing.T) {
+	c := newCongestionController()
+	now := time.Now()
+	c.now = func() time.Time { return now }
+	for i := 0; i < 40; i++ {
+		now = now.Add(20 * time.Millisecond)
+		c.observeAudioWait(20 * time.Millisecond)
+		c.observeVideoWrite(3*time.Millisecond, true, 20*time.Millisecond)
+	}
+	scale, congested, _, _, _ := c.snapshot()
+	if congested {
+		t.Fatal("queued audio must not mark the link congested")
+	}
+	if scale != 1 {
+		t.Fatalf("audio queue scale=%v, want 1", scale)
+	}
+}
+
+func TestNoCongestionHoldsTargetOverManyTicks(t *testing.T) {
 	c := newCongestionController()
 	now := time.Now()
 	c.now = func() time.Time { return now }
@@ -64,24 +80,22 @@ func TestNoCongestionKeepsFullBitrateScale(t *testing.T) {
 	}
 }
 
-func TestCongestionPulseBacksOffThenRecoversToTarget(t *testing.T) {
+func TestCongestionPulseBacksOffThenRecovers(t *testing.T) {
 	c := newCongestionController()
 	now := time.Now()
 	c.now = func() time.Time { return now }
-	for i := 0; i < 3; i++ {
-		c.observeLink(25*time.Millisecond, false, 0, true)
-	}
+	c.observeLink(25*time.Millisecond, false, 0, true, true)
 	scale, congested, _, _, _ := c.snapshot()
 	if !congested || scale >= 1 {
 		t.Fatalf("congestion pulse scale=%v congested=%v", scale, congested)
 	}
 	held := scale
-	c.observeLink(25*time.Millisecond, false, 0, true)
+	c.observeLink(25*time.Millisecond, false, 0, true, true)
 	again, _, _, _, _ := c.snapshot()
 	if again != held {
 		t.Fatalf("hold window must prevent a second cut, before=%v after=%v", held, again)
 	}
-	for i := 0; i < 20; i++ {
+	for i := 0; i < 40; i++ {
 		now = now.Add(250 * time.Millisecond)
 		c.observeVideoWrite(3*time.Millisecond, false, 0)
 	}
@@ -91,17 +105,5 @@ func TestCongestionPulseBacksOffThenRecoversToTarget(t *testing.T) {
 	}
 	if recovered < 0.99 {
 		t.Fatalf("scale=%v, want recovery to the full target", recovered)
-	}
-}
-
-func TestCongestionAudioWaitAppliesBackpressure(t *testing.T) {
-	c := newCongestionController()
-	c.observeAudioWait(20 * time.Millisecond)
-	scale, congested, _, _, wait := c.snapshot()
-	if !congested || wait < 12*time.Millisecond {
-		t.Fatalf("audio queue wait should congest the writer, congested=%v wait=%s", congested, wait)
-	}
-	if scale >= 1 {
-		t.Fatalf("audio wait should lower bitrate scale, got %v", scale)
 	}
 }

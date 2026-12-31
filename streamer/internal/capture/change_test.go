@@ -1,9 +1,6 @@
 package capture
 
-import (
-	"testing"
-	"time"
-)
+import "testing"
 
 func TestShouldEncodeMonitorSkipsUnchangedFrames(t *testing.T) {
 	if !ShouldEncodeMonitor(true, false, false) {
@@ -20,39 +17,30 @@ func TestShouldEncodeMonitorSkipsUnchangedFrames(t *testing.T) {
 	}
 }
 
-func TestFrameHashDetectsPixelChanges(t *testing.T) {
-	width, height := 64, 36
-	a := make([]byte, width*height*4)
-	b := make([]byte, width*height*4)
-	for i := range a {
-		a[i] = 40
-		b[i] = 40
+func TestDXGIDirtyRectsMarkFrameChanged(t *testing.T) {
+	if !DXGIFrameChanged(DXGIFrameInfo{DirtyRectCount: 1}) {
+		t.Fatal("dirty rects must mark the frame changed")
 	}
-	if FrameChanged(a, b, width, height) {
-		t.Fatal("identical frames must hash equal")
+	if !DXGIFrameChanged(DXGIFrameInfo{MoveRectCount: 2}) {
+		t.Fatal("move rects must mark the frame changed")
 	}
-	b[0] = 90
-	if !FrameChanged(a, b, width, height) {
-		t.Fatal("changed pixels must be detected")
+	if !DXGIFrameChanged(DXGIFrameInfo{AccumulatedFrames: 1}) {
+		t.Fatal("AccumulatedFrames must mark the frame changed")
+	}
+	if !DXGIFrameChanged(DXGIFrameInfo{LastPresentTime: 42}) {
+		t.Fatal("LastPresentTime must mark the frame changed")
+	}
+	if DXGIFrameChanged(DXGIFrameInfo{}) {
+		t.Fatal("pointer-only acquire with no desktop present must stay unchanged")
 	}
 }
 
-func TestSparseFrameHashStaysCheapOn1080p(t *testing.T) {
-	width, height := 1920, 1080
-	frame := make([]byte, width*height*4)
-	for i := range frame {
-		frame[i] = byte(i)
+func TestDXGINeverTreatsWindowsChangeAsUnchanged(t *testing.T) {
+	info := DXGIFrameInfo{AccumulatedFrames: 3, LastPresentTime: 99, DirtyRectCount: 0, MetadataFailed: true}
+	if !DXGIFrameChanged(info) {
+		t.Fatal("Windows-reported present must stay dirty even if dirty-rect metadata fails")
 	}
-	start := time.Now()
-	var hash uint64
-	for i := 0; i < 40; i++ {
-		hash ^= FrameHash(frame, width, height)
-	}
-	elapsed := time.Since(start)
-	if hash == 1 && elapsed < 0 {
-		t.Fatal(hash)
-	}
-	if elapsed > 40*time.Millisecond {
-		t.Fatalf("40 sparse 1080p hashes took %s; full-frame hashing would miss the capture budget", elapsed)
+	if !DXGIFrameChanged(DXGIFrameInfo{MetadataFailed: true}) {
+		t.Fatal("unreadable DXGI metadata must not hide a delivered frame")
 	}
 }

@@ -5,39 +5,31 @@ import (
 	"time"
 )
 
-func TestFairnessStopsOneMonitorFromStarvingAnother(t *testing.T) {
-	fair := NewFairnessController(400_000, time.Second)
-	fair.SetShares(EqualShares([]int{0, 1}))
+func TestFairnessIdleWhenNotCongested(t *testing.T) {
+	f := NewFairnessController(100_000, time.Second)
+	f.SetShares(EqualShares([]int{0, 1}))
 	now := time.Now()
-	allowed0 := 0
-	allowed1 := 0
-	for i := 0; i < 20; i++ {
-		if fair.Allow(1, 115_000, now) {
-			fair.NoteSent(1, 115_000, now)
-			allowed1++
-		}
-		if fair.Allow(0, 8_000, now) {
-			fair.NoteSent(0, 8_000, now)
-			allowed0++
-		}
+	if !f.Allow(0, 90_000, now, false) {
+		t.Fatal("fairness must stay idle when the link is not congested")
 	}
-	if allowed1 >= 20 {
-		t.Fatal("hogging JPEG monitor must be budget-capped")
-	}
-	if allowed0 == 0 {
-		t.Fatal("the other monitor must still send under a JPEG flood")
-	}
-	if !fair.Hogging(1) {
-		t.Fatal("JPEG flood must mark monitor 1 as hogging")
-	}
-	if fair.Hogging(0) {
-		t.Fatal("the NVENC monitor must keep its own budget")
+	f.NoteSent(0, 90_000, now)
+	if !f.Allow(0, 90_000, now, false) {
+		t.Fatal("uncongested flood must still be allowed")
 	}
 }
 
-func TestEqualSharesSplitTwoMonitors(t *testing.T) {
-	shares := EqualShares([]int{0, 1})
-	if shares[0] != 0.5 || shares[1] != 0.5 {
-		t.Fatalf("shares=%v", shares)
+func TestFairnessStopsJPEGFloodFromStarvingOtherMonitor(t *testing.T) {
+	f := NewFairnessController(100_000, time.Second)
+	f.SetShares(EqualShares([]int{0, 1}))
+	now := time.Now()
+	if !f.Allow(0, 40_000, now, true) {
+		t.Fatal("first JPEG frame should fit the monitor share")
+	}
+	f.NoteSent(0, 40_000, now)
+	if f.Allow(0, 40_000, now, true) {
+		t.Fatal("congested JPEG flood must be capped at the monitor share")
+	}
+	if !f.Allow(1, 20_000, now, true) {
+		t.Fatal("the other monitor must keep its share while JPEG floods")
 	}
 }

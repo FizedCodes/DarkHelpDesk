@@ -239,14 +239,6 @@ func TestClampFPSAndDefaultSessionRate(t *testing.T) {
 	if srv.opt.FPS != 60 {
 		t.Fatalf("session fps=%d want 60", srv.opt.FPS)
 	}
-	missing, err := New(Options{Listen: "127.0.0.1:0"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer missing.Close()
-	if missing.opt.FPS != 60 {
-		t.Fatalf("missing session fps=%d want 60", missing.opt.FPS)
-	}
 }
 
 func TestVoiceIsolationToggleDoesNotReopenMic(t *testing.T) {

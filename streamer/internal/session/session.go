@@ -53,18 +53,18 @@ type Server struct {
 	jpeg         encode.Encoder
 	forceJPEG    bool
 	encoders     map[int]encode.Encoder
-	boundAdapter map[int]uint64
 	forceKeys    map[int]bool
 	sentMonitor  map[int]bool
 	activeMon    map[int]bool
 	sendState    map[int]*monitorSendState
 	lastKeyAt    map[int]time.Time
 	counters     map[int]*monitorCounters
-	fairness     *FairnessController
-	jpegSentAt   map[int]time.Time
-	cpuConvert   map[int]bool
-	appliedRate  map[int]appliedEncodeRate
 	lastCountLog time.Time
+	fairness     *FairnessController
+	lastJPEGAt   map[int]time.Time
+	monitorLUID  map[int]uint64
+	bytesWindow  map[int]uint64
+	targetKbps   map[int]int
 	mu           sync.Mutex
 	writeMu      sync.Mutex
 	running      bool
@@ -105,26 +105,26 @@ func New(opt Options) (*Server, error) {
 	mix := mixer.New()
 	diag.Printf("session ready codec=%s output=auto mic=auto captureMic=%v", enc.Codec(), mix.Snapshot().CaptureMic)
 	return &Server{
-		opt:          opt,
-		cap:          cap,
-		enc:          enc,
-		jpeg:         encode.JPEG(),
-		audio:        aud,
-		input:        input.Open(),
-		mixer:        mix,
-		encoders:     map[int]encode.Encoder{},
-		boundAdapter: map[int]uint64{},
-		forceKeys:    map[int]bool{},
-		sentMonitor:  map[int]bool{},
-		activeMon:    map[int]bool{},
-		sendState:    map[int]*monitorSendState{},
-		lastKeyAt:    map[int]time.Time{},
-		counters:     map[int]*monitorCounters{},
-		fairness:     NewFairnessController(1_500_000, time.Second),
-		jpegSentAt:   map[int]time.Time{},
-		cpuConvert:   map[int]bool{},
-		appliedRate:  map[int]appliedEncodeRate{},
-		idleExit:     func() { os.Exit(0) },
+		opt:         opt,
+		cap:         cap,
+		enc:         enc,
+		jpeg:        encode.JPEG(),
+		audio:       aud,
+		input:       input.Open(),
+		mixer:       mix,
+		encoders:    map[int]encode.Encoder{},
+		forceKeys:   map[int]bool{},
+		sentMonitor: map[int]bool{},
+		activeMon:   map[int]bool{},
+		sendState:   map[int]*monitorSendState{},
+		lastKeyAt:   map[int]time.Time{},
+		counters:    map[int]*monitorCounters{},
+		fairness:    NewFairnessController(750_000, time.Second),
+		lastJPEGAt:  map[int]time.Time{},
+		monitorLUID: map[int]uint64{},
+		bytesWindow: map[int]uint64{},
+		targetKbps:  map[int]int{},
+		idleExit:    func() { os.Exit(0) },
 	}, nil
 }
 
@@ -241,7 +241,18 @@ func (s *Server) logCounters() {
 	}
 	s.mu.Unlock()
 	for index, item := range snapshot {
-		diag.Printf("video mon=%d captured=%d encoded=%d sent=%d dropped=%d bytes=%d skipCongest=%d skipIdle=%d skipReplace=%d idleRefresh=%d", index, item.captured, item.encoded, item.sent, item.dropped, item.bytes, item.skipCongest, item.skipIdle, item.skipReplace, item.idleRefresh)
+		target := 0
+		sentKbps := 0
+		s.mu.Lock()
+		if s.targetKbps != nil {
+			target = s.targetKbps[index]
+		}
+		if s.bytesWindow != nil {
+			sentKbps = int(s.bytesWindow[index] * 8 / 10 / 1000)
+			s.bytesWindow[index] = 0
+		}
+		s.mu.Unlock()
+		diag.Printf("video mon=%d captured=%d encoded=%d sent=%d dropped=%d bytes=%d skipCongest=%d skipIdle=%d skipReplace=%d idleRefresh=%d targetKbps=%d sentKbps=%d", index, item.captured, item.encoded, item.sent, item.dropped, item.bytes, item.skipCongest, item.skipIdle, item.skipReplace, item.idleRefresh, target, sentKbps)
 	}
 }
 
@@ -525,7 +536,6 @@ type capturedBatch struct {
 	quality int
 	lowData bool
 	fps     int
-	paceFPS int
 }
 
 func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
@@ -548,7 +558,6 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 		var lastCaptureErr time.Time
 		var lastBlackLog time.Time
 		var blackSince time.Time
-		quietFrames := 0
 		for {
 			s.mu.Lock()
 			fps := s.opt.FPS
@@ -560,38 +569,16 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 			if low && fps > 12 {
 				fps = 12
 			}
-			paceFPS := fps
-			idle := false
-			if !s.singleAdapterHotPath(nil) {
-				paceFPS = capture.StaticCaptureFPS(fps, quietFrames, quietFrames == 0)
-				idle = paceFPS < fps
-			}
 			if setter, ok := s.cap.(interface{ SetFPS(int) }); ok {
-				setter.SetFPS(paceFPS)
-			}
-			if setter, ok := s.cap.(interface{ SetIdle(bool) }); ok {
-				setter.SetIdle(idle)
+				setter.SetFPS(fps)
 			}
 			frames, err := s.cap.CaptureMonitors(monitor)
-			dirty := false
 			if err == nil {
 				for _, item := range frames {
 					atomic.AddUint64(&s.counterFor(item.Index).captured, 1)
 					s.noteMonitorCapture(item)
-					if item.Frame.Dirty {
-						dirty = true
-					}
-					// Adapter bind happens on the encode worker so capture never waits on an encoder COM thread.
 				}
 				s.logCounters()
-				if recovered, ok := s.cap.(interface{ Recovered() bool }); ok && recovered.Recovered() {
-					s.requestAllKeyframes()
-					diag.Printf("capture recovery forced keyframe")
-				}
-			}
-			quietFrames = capture.NextQuietFrames(quietFrames, dirty)
-			if dirty {
-				paceFPS = fps
 			}
 			if err != nil {
 				if time.Since(lastCaptureErr) >= 2*time.Second {
@@ -619,7 +606,7 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 				} else {
 					blackSince = time.Time{}
 				}
-				item := capturedBatch{frames: frames, monitor: monitor, quality: slider, lowData: low, fps: encode.ClampFPS(fps), paceFPS: encode.ClampFPS(paceFPS)}
+				item := capturedBatch{frames: frames, monitor: monitor, quality: slider, lowData: low, fps: fps}
 				select {
 				case dropped := <-latestCap:
 					for _, mon := range dropped.frames {
@@ -635,14 +622,7 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 				default:
 				}
 			}
-			waitFPS := fps
-			if idle {
-				waitFPS = paceFPS
-			}
-			if waitFPS <= 0 {
-				waitFPS = fps
-			}
-			next = next.Add(time.Second / time.Duration(waitFPS))
+			next = next.Add(time.Second / time.Duration(fps))
 			wait := time.Until(next)
 			if wait < 0 {
 				next = time.Now()
@@ -664,6 +644,7 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 		scaleBufs := map[int][]byte{}
 		for item := range latestCap {
 			writer.SetFrameBudget(frameBudgetBytes(item.quality, item.fps))
+			congested := writer.IsCongested()
 			quality := item.quality
 			if item.lowData && quality > 3 {
 				quality = 3
@@ -672,11 +653,6 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 			forceJPEG := s.forceJPEG
 			s.mu.Unlock()
 			now := time.Now()
-			singleAdapter := s.singleAdapterHotPath(item.frames)
-			congested := false
-			if singleAdapter {
-				congested = writer.IsCongested()
-			}
 			activity := make([]encode.MonitorActivity, len(item.frames))
 			for i, mon := range item.frames {
 				pending := s.keyframePending(mon.Index) || s.monitorNeedsKeyframe(mon.Index)
@@ -687,283 +663,154 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 				s.setMonitorActive(mon.Index, activity[i].Active)
 			}
 			shares := encode.AllocateMonitorBitrateShares(activity)
+			hybrid := false
+			seenLUID := map[uint64]bool{}
+			for _, mon := range item.frames {
+				if mon.Frame.AdapterLUID != 0 {
+					seenLUID[mon.Frame.AdapterLUID] = true
+				}
+			}
+			hybrid = len(seenLUID) > 1
 			indexes := make([]int, 0, len(item.frames))
 			for _, mon := range item.frames {
 				indexes = append(indexes, mon.Index)
 			}
-			if s.fairness != nil && (!singleAdapter || congested) {
+			if s.fairness != nil {
 				s.fairness.SetShares(EqualShares(indexes))
 			}
 			tag := item.monitor == "" || item.monitor == "all" || len(item.frames) > 1
-			// One encode goroutine, matching PR #19. Per-monitor workers plus a
-			// shared capture D3D device stalled NeedInput on a single adapter.
 			for i, mon := range item.frames {
-				s.encodeAndSendMonitor(writer, item, mon, i, shares, tag, congested, quality, forceJPEG, now, scaleBufs, singleAdapter)
+				pending := s.keyframePending(mon.Index) || s.monitorNeedsKeyframe(mon.Index)
+				dirty := mon.Frame.Dirty || s.monitorPendingDirty(mon.Index)
+				idle := s.monitorIdleRefreshDue(mon.Index, now)
+				if !capture.ShouldEncodeMonitorEx(dirty, s.monitorSent(mon.Index), pending, s.monitorPendingDirty(mon.Index), idle) {
+					atomic.AddUint64(&s.counterFor(mon.Index).skipIdle, 1)
+					continue
+				}
+				if congested && !pending && s.monitorSent(mon.Index) {
+					if dirty {
+						s.markMonitorPendingDirty(mon.Index)
+					}
+					s.noteMonitorSkip(mon.Index)
+					atomic.AddUint64(&s.counterFor(mon.Index).skipCongest, 1)
+					continue
+				}
+				width, height, bgra, nextBuf := encode.ScaleMonitorInto(scaleBufs[mon.Index], mon.Frame.Width, mon.Frame.Height, mon.Frame.BGRA, item.lowData)
+				scaleBufs[mon.Index] = nextBuf
+				encoder := s.encoderFor(mon.Index, forceJPEG)
+				if mon.Frame.AdapterLUID != 0 {
+					encode.BindAdapter(encoder, mon.Frame.AdapterLUID, mon.Frame.AdapterVendor)
+					s.mu.Lock()
+					if s.monitorLUID == nil {
+						s.monitorLUID = map[int]uint64{}
+					}
+					s.monitorLUID[mon.Index] = mon.Frame.AdapterLUID
+					s.mu.Unlock()
+				}
+				if setter, ok := encoder.(interface{ SetAllowOtherHW(bool) }); ok {
+					setter.SetAllowOtherHW(hybrid)
+				}
+				if setter, ok := encoder.(interface{ SetLowData(bool) }); ok {
+					setter.SetLowData(item.lowData)
+				}
+				if setter, ok := encoder.(interface{ SetFPS(int) }); ok {
+					setter.SetFPS(item.fps)
+				}
+				if encode.EncoderPath(encoder) == "JPEG" {
+					if width > encode.JPEGFallbackMaxWidth() {
+						width, height, bgra, nextBuf = encode.ScaleMonitorInto(scaleBufs[mon.Index], width, height, bgra, true)
+						scaleBufs[mon.Index] = nextBuf
+						if width > encode.JPEGFallbackMaxWidth() {
+							dstW := encode.JPEGFallbackMaxWidth()
+							dstH := height * dstW / width
+							bgra = encode.ScaleBGRAInto(scaleBufs[mon.Index], width, height, dstW, dstH&^1, bgra)
+							width, height = dstW, dstH&^1
+						}
+					}
+					quality = encode.CapJPEGQuality(quality)
+					s.mu.Lock()
+					last := s.lastJPEGAt[mon.Index]
+					s.mu.Unlock()
+					if !last.IsZero() && time.Since(last) < time.Second/time.Duration(encode.JPEGFallbackMaxFPS()) {
+						continue
+					}
+				}
+				share := 1.0
+				if i < len(shares) && shares[i] > 0 {
+					share = shares[i]
+				}
+				encode.SetBitrateScale(encoder, writer.BitrateScale()*share)
+				if pending {
+					encoder.RequestKeyframe()
+				}
+				encoded, err := encoder.Encode(width, height, bgra, quality)
+				if err != nil || encoded.Buffering || len(encoded.Bytes) == 0 {
+					atomic.AddUint64(&s.counterFor(mon.Index).dropped, 1)
+					if dirty {
+						s.markMonitorPendingDirty(mon.Index)
+					}
+					continue
+				}
+				atomic.AddUint64(&s.counterFor(mon.Index).encoded, 1)
+				if idle && !dirty && !pending {
+					atomic.AddUint64(&s.counterFor(mon.Index).idleRefresh, 1)
+				}
+				kind := protocol.TypeVideo
+				payload := encoded.Bytes
+				if encoded.JPEG {
+					kind = protocol.TypeJPEG
+				}
+				if tag {
+					if encoded.JPEG {
+						kind = protocol.TypeJPEGMonitor
+					} else {
+						kind = protocol.TypeVideoMonitor
+					}
+					payload = protocol.TagMonitorPacket(mon.Index, encoded.Bytes)
+				}
+				if s.fairness != nil && !s.fairness.Allow(mon.Index, len(payload), time.Now(), congested) {
+					atomic.AddUint64(&s.counterFor(mon.Index).skipCongest, 1)
+					s.markMonitorPendingDirty(mon.Index)
+					continue
+				}
+				writer.sendMonitorVideo(mon.Index, kind, payload)
+				if s.fairness != nil {
+					s.fairness.NoteSent(mon.Index, len(payload), time.Now())
+				}
+				atomic.AddUint64(&s.counterFor(mon.Index).sent, 1)
+				atomic.AddUint64(&s.counterFor(mon.Index).bytes, uint64(len(payload)))
+				s.mu.Lock()
+				if s.bytesWindow == nil {
+					s.bytesWindow = map[int]uint64{}
+				}
+				s.bytesWindow[mon.Index] += uint64(len(payload))
+				if encoded.JPEG {
+					if s.lastJPEGAt == nil {
+						s.lastJPEGAt = map[int]time.Time{}
+					}
+					s.lastJPEGAt[mon.Index] = time.Now()
+				}
+				if reporter, ok := encoder.(interface{ TargetBitrate() int }); ok {
+					if s.targetKbps == nil {
+						s.targetKbps = map[int]int{}
+					}
+					s.targetKbps[mon.Index] = reporter.TargetBitrate() / 1000
+				} else {
+					if s.targetKbps == nil {
+						s.targetKbps = map[int]int{}
+					}
+					s.targetKbps[mon.Index] = encode.BitrateForQuality(quality, item.lowData, width) / 1000
+				}
+				s.mu.Unlock()
+				s.markMonitorSent(mon.Index, videoPacketIsKeyframe(kind, payload) || encoded.JPEG)
+				if s.monitorNeedsKeyframe(mon.Index) {
+					s.requestMonitorKeyframe(mon.Index)
+				}
 			}
 		}
 	}()
 
 	wg.Wait()
-}
-
-func (s *Server) encodeAndSendMonitor(writer *packetWriter, item capturedBatch, mon capture.MonitorFrame, i int, shares []float64, tag, congested bool, quality int, forceJPEG bool, now time.Time, scaleBufs map[int][]byte, singleAdapter bool) {
-	pending := s.keyframePending(mon.Index) || s.monitorNeedsKeyframe(mon.Index)
-	dirty := mon.Frame.Dirty || s.monitorPendingDirty(mon.Index)
-	idle := s.monitorIdleRefreshDue(mon.Index, now)
-	if !capture.ShouldEncodeMonitorEx(dirty, s.monitorSent(mon.Index), pending, s.monitorPendingDirty(mon.Index), idle) {
-		atomic.AddUint64(&s.counterFor(mon.Index).skipIdle, 1)
-		return
-	}
-	monitorCongested := writer.IsMonitorCongested(mon.Index)
-	if singleAdapter {
-		monitorCongested = congested
-	}
-	if monitorCongested && !pending && s.monitorSent(mon.Index) {
-		if dirty {
-			s.markMonitorPendingDirty(mon.Index)
-		}
-		s.noteMonitorSkip(mon.Index)
-		atomic.AddUint64(&s.counterFor(mon.Index).skipCongest, 1)
-		return
-	}
-	width, height, bgra := mon.Frame.Width, mon.Frame.Height, mon.Frame.BGRA
-	s.mu.Lock()
-	buf := scaleBufs[mon.Index]
-	s.mu.Unlock()
-	width, height, bgra, nextBuf := encode.ScaleMonitorInto(buf, mon.Frame.Width, mon.Frame.Height, mon.Frame.BGRA, item.lowData)
-	s.mu.Lock()
-	scaleBufs[mon.Index] = nextBuf
-	s.mu.Unlock()
-	encoder := s.encoderFor(mon.Index, forceJPEG)
-	jpegPath := encoder.Codec() == "jpeg" || forceJPEG
-	if jpegPath {
-		if fps := encode.JPEGFallbackMaxFPS(); item.fps > fps {
-			s.mu.Lock()
-			last := s.jpegSentAt[mon.Index]
-			s.mu.Unlock()
-			if !last.IsZero() && now.Sub(last) < time.Second/time.Duration(fps) {
-				return
-			}
-		}
-		quality = encode.CapJPEGQuality(quality)
-		maxW := encode.JPEGFallbackMaxWidth()
-		if width > maxW {
-			dstH := height * maxW / width
-			width, height = maxW&^1, dstH&^1
-			bgra = encode.ScaleBGRAInto(nil, mon.Frame.Width, mon.Frame.Height, width, height, mon.Frame.BGRA)
-		}
-	}
-	if mon.Frame.AdapterLUID != 0 {
-		s.bindMonitorAdapter(mon.Index, mon.Frame.AdapterLUID, mon.Frame.AdapterVendor)
-	}
-	s.setMonitorCPUConvert(mon.Index, encoder, singleAdapter)
-	s.watchEncodeProgress(mon.Index, encoder, dirty, now)
-	if setter, ok := encoder.(interface{ SetLowData(bool) }); ok {
-		setter.SetLowData(item.lowData)
-	}
-	encoderFPS := encode.ClampFPS(item.fps)
-	if setter, ok := encoder.(interface{ SetFPS(int) }); ok {
-		setter.SetFPS(encoderFPS)
-	}
-	share := 1.0
-	if i < len(shares) && shares[i] > 0 {
-		share = shares[i]
-	}
-	scale := writer.BitrateScale() * share
-	encode.SetBitrateScale(encoder, scale)
-	s.logAppliedEncodeRate(mon.Index, item.fps, item.paceFPS, encoderFPS, width, quality, item.lowData, scale)
-	if pending {
-		encoder.RequestKeyframe()
-	}
-	var encoded encode.Encoded
-	var err error
-	if singleAdapter {
-		encoded, err = encoder.Encode(width, height, bgra, quality)
-	} else {
-		gpuFrame := encode.GPUFrame{}
-		if width == mon.Frame.Width && height == mon.Frame.Height && mon.Frame.AdapterLUID != 0 {
-			gpuFrame = encode.GPUFrame{
-				Texture:     mon.Frame.GPUTexture,
-				Device:      mon.Frame.GPUDevice,
-				Width:       width,
-				Height:      height,
-				AdapterLUID: mon.Frame.AdapterLUID,
-			}
-		}
-		encoded, err = encode.EncodeMaybeGPU(encoder, width, height, bgra, quality, gpuFrame)
-	}
-	if err != nil || encoded.Buffering || len(encoded.Bytes) == 0 {
-		atomic.AddUint64(&s.counterFor(mon.Index).dropped, 1)
-		if dirty {
-			s.markMonitorPendingDirty(mon.Index)
-		}
-		return
-	}
-	if s.fairness != nil && (!singleAdapter || congested) && !s.fairness.Allow(mon.Index, len(encoded.Bytes), now) {
-		atomic.AddUint64(&s.counterFor(mon.Index).skipCongest, 1)
-		if dirty {
-			s.markMonitorPendingDirty(mon.Index)
-		}
-		return
-	}
-	atomic.AddUint64(&s.counterFor(mon.Index).encoded, 1)
-	if idle && !dirty && !pending {
-		atomic.AddUint64(&s.counterFor(mon.Index).idleRefresh, 1)
-	}
-	kind := protocol.TypeVideo
-	payload := encoded.Bytes
-	if encoded.JPEG {
-		kind = protocol.TypeJPEG
-		s.mu.Lock()
-		if s.jpegSentAt == nil {
-			s.jpegSentAt = map[int]time.Time{}
-		}
-		s.jpegSentAt[mon.Index] = now
-		s.mu.Unlock()
-	}
-	if tag {
-		if encoded.JPEG {
-			kind = protocol.TypeJPEGMonitor
-		} else {
-			kind = protocol.TypeVideoMonitor
-		}
-		payload = protocol.TagMonitorPacket(mon.Index, encoded.Bytes)
-	}
-	writer.sendMonitorVideo(mon.Index, kind, payload)
-	if s.fairness != nil && (!singleAdapter || congested) {
-		s.fairness.NoteSent(mon.Index, len(payload), now)
-	}
-	atomic.AddUint64(&s.counterFor(mon.Index).sent, 1)
-	atomic.AddUint64(&s.counterFor(mon.Index).bytes, uint64(len(payload)))
-	s.markMonitorSent(mon.Index, videoPacketIsKeyframe(kind, payload) || encoded.JPEG)
-	if s.monitorNeedsKeyframe(mon.Index) {
-		s.requestMonitorKeyframe(mon.Index)
-	}
-}
-
-func (s *Server) setMonitorCPUConvert(index int, encoder encode.Encoder, force bool) {
-	s.mu.Lock()
-	if s.cpuConvert == nil {
-		s.cpuConvert = map[int]bool{}
-	}
-	already, seen := s.cpuConvert[index]
-	s.mu.Unlock()
-	if seen && already == force {
-		return
-	}
-	encode.SetForceCPUConvert(encoder, force)
-	s.mu.Lock()
-	if s.cpuConvert == nil {
-		s.cpuConvert = map[int]bool{}
-	}
-	s.cpuConvert[index] = force
-	s.mu.Unlock()
-}
-
-func (s *Server) singleAdapterHotPath(frames []capture.MonitorFrame) bool {
-	if reporter, ok := s.cap.(interface{ AdapterCount() int }); ok {
-		if count := reporter.AdapterCount(); count > 0 {
-			return capture.SingleAdapterHotPath(count)
-		}
-	}
-	luids := make([]uint64, 0, len(frames))
-	for _, frame := range frames {
-		luids = append(luids, frame.Frame.AdapterLUID)
-	}
-	return capture.FramesShareAdapter(luids)
-}
-
-func (s *Server) watchEncodeProgress(index int, encoder encode.Encoder, dirty bool, now time.Time) {
-	encoded := atomic.LoadUint64(&s.counterFor(index).encoded)
-	s.mu.Lock()
-	state := s.monitorStateLocked(index)
-	if encoded != state.lastEncoded {
-		state.lastEncoded = encoded
-		state.encodeAdvance = now
-		state.watchdogResync = false
-		s.mu.Unlock()
-		return
-	}
-	if state.encodeAdvance.IsZero() {
-		state.encodeAdvance = now
-		s.mu.Unlock()
-		return
-	}
-	stalled := dirty && now.Sub(state.encodeAdvance) >= encode.EncodeWatchdogAfter()
-	alreadyResynced := state.watchdogResync
-	if stalled {
-		state.watchdogResync = true
-		state.encodeAdvance = now
-	}
-	s.mu.Unlock()
-	if !stalled {
-		return
-	}
-	if !alreadyResynced {
-		diag.Printf("encoder watchdog resync monitor=%d after %s without encoded frames", index, encode.EncodeWatchdogAfter())
-		encode.ResyncEncoder(encoder)
-		encoder.RequestKeyframe()
-		return
-	}
-	diag.Errorf("encoder watchdog rebuild monitor=%d after resync did not restore output", index)
-	encode.RebuildEncoder(encoder)
-	encoder.RequestKeyframe()
-}
-
-type appliedEncodeRate struct {
-	requestedFPS int
-	pacingFPS    int
-	encoderFPS   int
-	bitrate      int
-	loggedAt     time.Time
-}
-
-func (s *Server) logAppliedEncodeRate(index, requestedFPS, pacingFPS, encoderFPS, width, quality int, lowData bool, scale float64) {
-	if pacingFPS <= 0 {
-		pacingFPS = requestedFPS
-	}
-	if encoderFPS <= 0 {
-		encoderFPS = encode.ClampFPS(requestedFPS)
-	}
-	bitrate := encode.BitrateForQualityScaled(quality, lowData, width, scale)
-	next := appliedEncodeRate{requestedFPS: requestedFPS, pacingFPS: pacingFPS, encoderFPS: encoderFPS, bitrate: bitrate}
-	now := time.Now()
-	s.mu.Lock()
-	if s.appliedRate == nil {
-		s.appliedRate = map[int]appliedEncodeRate{}
-	}
-	prev, seen := s.appliedRate[index]
-	same := seen && prev.requestedFPS == next.requestedFPS && prev.pacingFPS == next.pacingFPS && prev.encoderFPS == next.encoderFPS && prev.bitrate == next.bitrate
-	if same || (seen && now.Sub(prev.loggedAt) < 5*time.Second) {
-		s.mu.Unlock()
-		return
-	}
-	next.loggedAt = now
-	s.appliedRate[index] = next
-	s.mu.Unlock()
-	diag.Printf("encode rate mon=%d requestedFPS=%d pacingFPS=%d encoderFPS=%d bitrate=%d", index, requestedFPS, pacingFPS, encoderFPS, bitrate)
-}
-
-func (s *Server) bindMonitorAdapter(index int, luid uint64, vendor uint32) {
-	if luid == 0 {
-		return
-	}
-	s.mu.Lock()
-	if s.boundAdapter == nil {
-		s.boundAdapter = map[int]uint64{}
-	}
-	already := s.boundAdapter[index] == luid
-	s.mu.Unlock()
-	if already {
-		return
-	}
-	encode.BindEncoderAdapter(s.encoderFor(index, false), luid, vendor)
-	s.mu.Lock()
-	if s.boundAdapter == nil {
-		s.boundAdapter = map[int]uint64{}
-	}
-	s.boundAdapter[index] = luid
-	s.mu.Unlock()
 }
 
 func (s *Server) encoderFor(index int, jpeg bool) encode.Encoder {
@@ -1131,7 +978,6 @@ func (s *Server) resetMonitorEncoders() {
 	s.mu.Lock()
 	extras := s.encoders
 	s.encoders = map[int]encode.Encoder{}
-	s.boundAdapter = map[int]uint64{}
 	s.sentMonitor = map[int]bool{}
 	s.forceKeys = map[int]bool{}
 	s.sendState = map[int]*monitorSendState{}
@@ -1205,8 +1051,7 @@ func (s *Server) pumpMixer(writer *packetWriter, done <-chan struct{}) {
 			if reporter, ok := s.enc.(encode.ReasonReporter); ok {
 				reason = reporter.Reason()
 			}
-			path := s.EncodePath()
-			codecKey := s.Codec() + "|" + reason + "|" + path + "|" + version.ShortHash()
+			codecKey := s.Codec() + "|" + reason
 			s.mu.Lock()
 			changed := codecKey != s.lastCodec
 			if changed {
@@ -1214,7 +1059,7 @@ func (s *Server) pumpMixer(writer *packetWriter, done <-chan struct{}) {
 			}
 			s.mu.Unlock()
 			if changed {
-				writer.sendJSON(protocol.Message{Type: "codec", Codec: s.Codec(), Reason: reason, EncodePath: path, CapturePath: s.CapturePath(), StreamerVersion: version.Number, StreamerHash: version.ShortHash(), MonitorPaths: s.monitorPathMap()})
+				writer.sendJSON(protocol.Message{Type: "codec", Codec: s.Codec(), Reason: reason, EncodePath: s.EncodePath(), CapturePath: s.CapturePath(), StreamerVersion: version.Number, StreamerHash: version.ShortHash(), MonitorPaths: s.monitorPathMap()})
 			}
 		}
 	}

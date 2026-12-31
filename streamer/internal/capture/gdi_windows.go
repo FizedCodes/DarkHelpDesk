@@ -80,7 +80,6 @@ type gdiCapturer struct {
 	bgra       []byte
 	snaps      [2][]byte
 	snapI      int
-	lastHash   map[string]uint64
 }
 
 var (
@@ -208,22 +207,8 @@ func (c *gdiCapturer) Capture(monitorID string) (Frame, error) {
 	}
 	dst := c.snaps[i][:need]
 	copy(dst, bgra)
-	dirty := c.noteHash(monitorID, dst, w, h)
-	return Frame{Width: w, Height: h, BGRA: dst, X: x, Y: y, Dirty: dirty}, nil
-}
-
-func (c *gdiCapturer) noteHash(monitorID string, bgra []byte, width, height int) bool {
-	if c.lastHash == nil {
-		c.lastHash = map[string]uint64{}
-	}
-	key := monitorID
-	if key == "" {
-		key = "all"
-	}
-	next := FrameHash(bgra, width, height)
-	prev, seen := c.lastHash[key]
-	c.lastHash[key] = next
-	return !seen || prev != next
+	_ = monitorID
+	return Frame{Width: w, Height: h, BGRA: dst, X: x, Y: y, Dirty: true}, nil
 }
 
 func (c *gdiCapturer) CaptureMonitors(monitorID string) ([]MonitorFrame, error) {

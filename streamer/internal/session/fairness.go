@@ -5,26 +5,22 @@ import (
 	"time"
 )
 
-const (
-	monitorBudgetFloor = 0.35
-)
+const monitorBudgetFloor = 0.35
 
-// MonitorBudget is one display's share of the shared video socket.
-type MonitorBudget struct {
-	Share     float64
-	Bytes     uint64
-	WindowAt  time.Time
-	Hogging   bool
-	SkipUntil time.Time
-}
-
-// FairnessController gives each monitor a bandwidth budget so one JPEG flood
-// cannot starve another display.
+// FairnessController gives each monitor a bandwidth budget so one JPEG or
+// software flood cannot starve another display. It engages only while the
+// shared video socket is congested.
 type FairnessController struct {
 	mu      sync.Mutex
-	budgets map[int]*MonitorBudget
+	budgets map[int]*monitorBudget
 	window  time.Duration
 	limit   uint64
+}
+
+type monitorBudget struct {
+	Share    float64
+	Bytes    uint64
+	WindowAt time.Time
 }
 
 // NewFairnessController splits limitBytesPerWindow across active monitors.
@@ -36,19 +32,19 @@ func NewFairnessController(limitBytesPerWindow uint64, window time.Duration) *Fa
 		limitBytesPerWindow = 1_500_000
 	}
 	return &FairnessController{
-		budgets: map[int]*MonitorBudget{},
+		budgets: map[int]*monitorBudget{},
 		window:  window,
 		limit:   limitBytesPerWindow,
 	}
 }
 
-func (f *FairnessController) budget(index int) *MonitorBudget {
+func (f *FairnessController) budget(index int) *monitorBudget {
 	if f.budgets == nil {
-		f.budgets = map[int]*MonitorBudget{}
+		f.budgets = map[int]*monitorBudget{}
 	}
 	item := f.budgets[index]
 	if item == nil {
-		item = &MonitorBudget{Share: 1}
+		item = &monitorBudget{Share: 1}
 		f.budgets[index] = item
 	}
 	return item
@@ -69,17 +65,17 @@ func (f *FairnessController) SetShares(shares map[int]float64) {
 	}
 }
 
-func (f *FairnessController) resetWindow(item *MonitorBudget, now time.Time) {
+func (f *FairnessController) resetWindow(item *monitorBudget, now time.Time) {
 	if item.WindowAt.IsZero() || now.Sub(item.WindowAt) >= f.window {
 		item.Bytes = 0
 		item.WindowAt = now
-		item.Hogging = false
 	}
 }
 
 // Allow reports whether this monitor may send another frame of size bytes.
-func (f *FairnessController) Allow(index int, bytes int, now time.Time) bool {
-	if f == nil {
+// When congested is false, every monitor is allowed.
+func (f *FairnessController) Allow(index int, bytes int, now time.Time, congested bool) bool {
+	if f == nil || !congested {
 		return true
 	}
 	f.mu.Lock()
@@ -95,15 +91,9 @@ func (f *FairnessController) Allow(index int, bytes int, now time.Time) bool {
 		capBytes = 32 * 1024
 	}
 	if item.Bytes+uint64(bytes) > capBytes && item.Bytes > 0 {
-		item.Hogging = true
 		return false
 	}
 	return true
-}
-
-// WouldExceed reports whether adding bytes would pass the monitor budget.
-func (f *FairnessController) WouldExceed(index int, bytes int, now time.Time) bool {
-	return f != nil && !f.Allow(index, bytes, now)
 }
 
 // NoteSent records bytes against a monitor budget.
@@ -116,16 +106,6 @@ func (f *FairnessController) NoteSent(index int, bytes int, now time.Time) {
 	item := f.budget(index)
 	f.resetWindow(item, now)
 	item.Bytes += uint64(bytes)
-}
-
-// Hogging reports whether a monitor exceeded its budget in the current window.
-func (f *FairnessController) Hogging(index int) bool {
-	if f == nil {
-		return false
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.budget(index).Hogging
 }
 
 // EqualShares splits the link evenly across the given monitor indexes.

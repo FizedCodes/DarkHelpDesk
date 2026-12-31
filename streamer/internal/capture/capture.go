@@ -9,8 +9,6 @@ type Frame struct {
 	X             int
 	Y             int
 	Dirty         bool
-	GPUTexture    uintptr
-	GPUDevice     uintptr
 	AdapterLUID   uint64
 	AdapterVendor uint32
 }

@@ -127,8 +127,9 @@ describe("4-byte Annex-B start codes, decoder reuse, and streamer overwrite", ()
     expect(hw).toContain("e.hwFailed = true");
     expect(hw).toContain("UseSoftwareH264(e.hwFailed)");
     expect(hw).toContain("falling back from hardware H.264 to software H.264");
-    expect(hw).toContain("retrying hardware after software fallback");
-    expect(hw).toContain("reset and recreate after transient failure");
+    const encode = await readFile(path.join(root, "streamer/internal/encode/encode.go"), "utf8");
+    expect(encode).toContain("retrying hardware after software fallback");
+    expect(hw).toContain("switchToSoftware");
     expect(hw).toContain("guidMFMTMpeg2Level, H264LevelForFrame(width, height)");
     expect(hw).toContain("H.264 SPS codec");
 

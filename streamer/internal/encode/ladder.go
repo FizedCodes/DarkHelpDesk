@@ -13,8 +13,7 @@ const (
 type LadderRung int
 
 const (
-	RungMatchedHWGPU LadderRung = iota
-	RungMatchedHWCPU
+	RungMatchedHWCPU LadderRung = iota
 	RungOtherHWCPU
 	RungSoftware
 	RungJPEG
@@ -22,8 +21,6 @@ const (
 
 func (r LadderRung) String() string {
 	switch r {
-	case RungMatchedHWGPU:
-		return "matched-hw-gpu"
 	case RungMatchedHWCPU:
 		return "matched-hw-cpu"
 	case RungOtherHWCPU:
@@ -37,16 +34,14 @@ func (r LadderRung) String() string {
 	}
 }
 
-// EncoderLadder tracks the active fallback rung for one monitor. A broken
-// encoder is not retried on every frame; JPEG periodically retries H.264.
+// EncoderLadder tracks the active fallback rung for one monitor. Other-adapter
+// hardware, software, and JPEG engage only after the adapter-matched encoder fails.
 type EncoderLadder struct {
 	Rung          LadderRung
-	GPURejected   bool
-	GPUTimeouts   int
 	MatchedFailed bool
 	OtherFailed   bool
+	AllowOtherHW  bool
 	JPEGSince     time.Time
-	LastAdvance   time.Time
 }
 
 // JPEGRetryAfter is how long JPEG fallback waits before retrying H.264.
@@ -71,16 +66,14 @@ func (l *EncoderLadder) PathLabel(hwName string) string {
 		return "JPEG"
 	case RungSoftware:
 		return "SW"
-	case RungMatchedHWGPU:
-		return shortHWPath(hwName, true)
 	case RungMatchedHWCPU, RungOtherHWCPU:
-		return shortHWPath(hwName, false)
+		return shortHWPath(hwName)
 	default:
 		return "SW"
 	}
 }
 
-func shortHWPath(hwName string, gpu bool) string {
+func shortHWPath(hwName string) string {
 	codec := "HW"
 	switch EncoderVendor(hwName) {
 	case encoderVendorNVENC:
@@ -90,46 +83,30 @@ func shortHWPath(hwName string, gpu bool) string {
 	case encoderVendorQSV:
 		codec = "QSV"
 	}
-	if gpu {
-		return codec + " GPU"
-	}
 	return codec + " CPU"
 }
 
-// NoteGPUReject moves from matched HW GPU-convert to the same encoder with CPU-convert.
-func (l *EncoderLadder) NoteGPUReject() {
-	if l == nil {
-		return
-	}
-	l.GPURejected = true
-	if l.Rung == RungMatchedHWGPU {
-		l.Rung = RungMatchedHWCPU
-	}
-}
-
 // NoteMatchedHWFailure advances past the matched hardware encoder.
-func (l *EncoderLadder) NoteMatchedHWFailure(now time.Time) LadderRung {
+func (l *EncoderLadder) NoteMatchedHWFailure() LadderRung {
 	if l == nil {
 		return RungSoftware
 	}
 	l.MatchedFailed = true
-	l.LastAdvance = now
-	if l.Rung <= RungMatchedHWCPU {
+	if l.AllowOtherHW {
 		l.Rung = RungOtherHWCPU
+		return l.Rung
 	}
+	l.Rung = RungSoftware
 	return l.Rung
 }
 
 // NoteOtherHWFailure advances to software H.264.
-func (l *EncoderLadder) NoteOtherHWFailure(now time.Time) LadderRung {
+func (l *EncoderLadder) NoteOtherHWFailure() LadderRung {
 	if l == nil {
 		return RungSoftware
 	}
 	l.OtherFailed = true
-	l.LastAdvance = now
-	if l.Rung <= RungOtherHWCPU {
-		l.Rung = RungSoftware
-	}
+	l.Rung = RungSoftware
 	return l.Rung
 }
 
@@ -138,7 +115,6 @@ func (l *EncoderLadder) NoteSoftwareFailure(now time.Time) LadderRung {
 	if l == nil {
 		return RungJPEG
 	}
-	l.LastAdvance = now
 	l.Rung = RungJPEG
 	l.JPEGSince = now
 	return l.Rung
@@ -159,28 +135,22 @@ func (l *EncoderLadder) BeginH264Retry() {
 	}
 	l.JPEGSince = time.Time{}
 	switch {
-	case !l.MatchedFailed && !l.GPURejected:
-		l.Rung = RungMatchedHWGPU
 	case !l.MatchedFailed:
 		l.Rung = RungMatchedHWCPU
-	case !l.OtherFailed:
+	case l.AllowOtherHW && !l.OtherFailed:
 		l.Rung = RungOtherHWCPU
 	default:
 		l.Rung = RungSoftware
 	}
 }
 
-// Reset returns the ladder to matched hardware GPU-convert.
+// Reset returns the ladder to the adapter-matched hardware encoder.
 func (l *EncoderLadder) Reset() {
 	if l == nil {
 		return
 	}
-	*l = EncoderLadder{}
-}
-
-// AllowGPUConvert is true only on the matched hardware GPU rung.
-func (l *EncoderLadder) AllowGPUConvert() bool {
-	return l == nil || l.Rung == RungMatchedHWGPU
+	allow := l.AllowOtherHW
+	*l = EncoderLadder{AllowOtherHW: allow}
 }
 
 // CapJPEGQuality lowers the quality slider while JPEG fallback is active.
@@ -192,4 +162,21 @@ func CapJPEGQuality(quality int) int {
 		return jpegFallbackQual
 	}
 	return quality
+}
+
+// NextLadderRung is the ordered fallback used by tests and the live encoder.
+func NextLadderRung(current LadderRung, allowOtherHW bool) LadderRung {
+	switch current {
+	case RungMatchedHWCPU:
+		if allowOtherHW {
+			return RungOtherHWCPU
+		}
+		return RungSoftware
+	case RungOtherHWCPU:
+		return RungSoftware
+	case RungSoftware:
+		return RungJPEG
+	default:
+		return RungJPEG
+	}
 }

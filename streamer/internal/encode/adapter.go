@@ -58,7 +58,7 @@ func vendorFromAdapter(vendorID uint32) string {
 }
 
 // SelectHardwareEncoder chooses a hardware H.264 MFT on the same adapter as the
-// captured output. NVENC, then AMF, then QSV is used only among matching adapters.
+// captured output. Cross-adapter hardware is refused when the capture LUID is known.
 func SelectHardwareEncoder(cands []HWEncoderCandidate, captureLUID uint64, captureVendor uint32) (HWEncoderCandidate, string, bool) {
 	if len(cands) == 0 {
 		return HWEncoderCandidate{}, "no hardware H.264 MFT", false
@@ -91,7 +91,6 @@ func SelectHardwareEncoder(cands []HWEncoderCandidate, captureLUID uint64, captu
 		if captureLUID != 0 || captureVendor != 0 {
 			return HWEncoderCandidate{}, "no adapter match; refuse cross-adapter hardware MFT", false
 		}
-		// Unknown capture adapter: first activatable hardware MFT, chosen once.
 		return cands[0], "no adapter match; fallback to first activatable hardware MFT", true
 	}
 	best := pool[0]
@@ -108,25 +107,35 @@ func SelectHardwareEncoder(cands []HWEncoderCandidate, captureLUID uint64, captu
 	return best, reason, true
 }
 
-// EncoderSelection caches the hardware MFT chosen at encoder start.
-type EncoderSelection struct {
-	Chosen HWEncoderCandidate
-	Reason string
-	Ready  bool
+// OtherHardwareEncoder picks a hardware MFT on a different adapter for CPU-side NV12 fallback.
+func OtherHardwareEncoder(cands []HWEncoderCandidate, captureLUID uint64, matched HWEncoderCandidate) (HWEncoderCandidate, bool) {
+	if captureLUID == 0 {
+		return HWEncoderCandidate{}, false
+	}
+	var best HWEncoderCandidate
+	found := false
+	bestRank := 99
+	for _, cand := range cands {
+		if cand.AdapterLUID == 0 || cand.AdapterLUID == captureLUID {
+			continue
+		}
+		if cand.Name == matched.Name && cand.AdapterLUID == matched.AdapterLUID {
+			continue
+		}
+		rank := vendorRank(EncoderVendor(cand.Name))
+		if !found || rank < bestRank {
+			best = cand
+			bestRank = rank
+			found = true
+		}
+	}
+	return best, found
 }
 
-// SelectHardwareEncoderOnce returns the cached choice after the first decision.
-func SelectHardwareEncoderOnce(cache *EncoderSelection, cands []HWEncoderCandidate, captureLUID uint64, captureVendor uint32) (HWEncoderCandidate, string, bool) {
-	if cache != nil && cache.Ready {
-		return cache.Chosen, cache.Reason, true
-	}
-	chosen, reason, ok := SelectHardwareEncoder(cands, captureLUID, captureVendor)
-	if ok && cache != nil {
-		cache.Chosen = chosen
-		cache.Reason = reason
-		cache.Ready = true
-	}
-	return chosen, reason, ok
+// HasOtherAdapterHardware reports whether a second adapter exposes a hardware encoder.
+func HasOtherAdapterHardware(cands []HWEncoderCandidate, captureLUID uint64) bool {
+	_, ok := OtherHardwareEncoder(cands, captureLUID, HWEncoderCandidate{})
+	return ok
 }
 
 // AdapterLUID packs a Windows LUID into a uint64.

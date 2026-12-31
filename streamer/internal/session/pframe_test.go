@@ -65,8 +65,6 @@ func TestPostEncodeDropForcesKeyframeAndSuppressesOrphanPFrames(t *testing.T) {
 func TestWriterDoesNotDropEncodedPFramesAfterDequeue(t *testing.T) {
 	c := newCongestionController()
 	c.observeVideoWrite(25*time.Millisecond, false, 0)
-	c.observeVideoWrite(25*time.Millisecond, false, 0)
-	c.observeVideoWrite(25*time.Millisecond, false, 0)
 	if !c.isCongested() {
 		t.Fatal("slow write should mark congestion for pre-encode skip")
 	}
