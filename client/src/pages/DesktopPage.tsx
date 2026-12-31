@@ -119,6 +119,7 @@ export function DesktopPage({
   const onDesktopRoute = isDesktopViewerRoute({ popout, mobile, pathname: location.pathname }) && sessionVisible;
   const screenRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const rfbRef = useRef<RFB | null>(null);
   const webrtcRef = useRef<WebrtcViewerHandle | null>(null);
@@ -557,7 +558,6 @@ export function DesktopPage({
   const viewerBackgroundedNow = () =>
     viewerIsBackgrounded({
       visibilityState: typeof document !== "undefined" ? document.visibilityState : "visible",
-      documentHasFocus: typeof document !== "undefined" && typeof document.hasFocus === "function" ? document.hasFocus() : true,
       hiddenTabEnabled: featureFlags().hiddenTab,
     });
 
@@ -606,6 +606,7 @@ export function DesktopPage({
     const handle = await attachWebrtcViewer({
       sessionId: session,
       canvas,
+      video: videoRef.current,
       stage: stageRef.current,
       viewOnly: sessionViewOnly({ viewOnly: viewOnlyRef.current, miniPlayerActive: miniPlayerActiveRef.current }),
       clickToTrack: clickToTrackRef.current,
@@ -1130,19 +1131,14 @@ export function DesktopPage({
         onDesktopRoute,
         documentHidden: viewerIsBackgrounded({
           visibilityState: typeof document !== "undefined" ? document.visibilityState : "visible",
-          documentHasFocus: typeof document !== "undefined" && typeof document.hasFocus === "function" ? document.hasFocus() : true,
           hiddenTabEnabled: featureFlags().hiddenTab,
         }),
       }));
     };
     syncPause();
     document.addEventListener("visibilitychange", syncPause);
-    window.addEventListener("blur", syncPause);
-    window.addEventListener("focus", syncPause);
     return () => {
       document.removeEventListener("visibilitychange", syncPause);
-      window.removeEventListener("blur", syncPause);
-      window.removeEventListener("focus", syncPause);
     };
   }, [onDesktopRoute, status, sessionVisible]);
 
@@ -1448,6 +1444,16 @@ export function DesktopPage({
           <a className="btn" href={popoutHref} target="_blank" rel="noreferrer">
             Pop out
           </a>
+        ) : null}
+        {featureFlags().pipVideo ? (
+          <button
+            className="btn"
+            onClick={() => {
+              void webrtcRef.current?.requestPictureInPicture();
+            }}
+          >
+            Pop-out (PiP)
+          </button>
         ) : null}
         <button
           className="btn"
@@ -2116,6 +2122,13 @@ export function DesktopPage({
               ref={canvasRef}
               tabIndex={0}
               className={`desktop-viewer-canvas ${VIEWER_CANVAS_CLASS} ${engine === "webrtc" ? "" : "hidden"}`}
+            />
+            <video
+              ref={videoRef}
+              className="desktop-pip-video"
+              muted
+              playsInline
+              aria-hidden="true"
             />
           </ZoomViewport>
         </div>

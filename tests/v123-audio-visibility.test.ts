@@ -76,7 +76,7 @@ describe("v1.23 audio jitter, visibility, reconnect, and flags", () => {
     expect(visibilityResumeAction({ wasHidden: true, visible: true })).toEqual({
       resync: true,
       dropBacklog: true,
-      dropAudio: true,
+      dropAudio: false,
       requestKeyframe: true,
     });
     expect(dropHiddenBacklog([1, 2, 3, 4], 2)).toEqual([3, 4]);

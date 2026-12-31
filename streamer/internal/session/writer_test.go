@@ -106,10 +106,18 @@ func TestPacketWriterDropsQueuedMediaWhenViewerHidden(t *testing.T) {
 		t.Fatal("hidden viewer must not keep a queued video frame")
 	default:
 	}
-	select {
-	case <-writer.audio:
-		t.Fatal("hidden viewer must not keep a queued audio packet")
-	default:
+	keptAudio := 0
+	for {
+		select {
+		case <-writer.audio:
+			keptAudio++
+		default:
+			goto audioCounted
+		}
+	}
+audioCounted:
+	if keptAudio == 0 {
+		t.Fatal("hidden viewer must keep audio flowing")
 	}
 	writer.setViewerHidden(false)
 	writer.sendVideo(protocol.TypeVideo, []byte{1, 0, 0, 1, 0x65})

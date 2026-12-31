@@ -19,8 +19,11 @@ export function viewerIsBackgrounded(signals: ViewerPresenceSignals): boolean {
   if (signals.visibilityState === "hidden") return true;
   if (!signals.hiddenTabEnabled) return false;
   if (signals.frozen) return true;
-  if (signals.documentHasFocus === false) return true;
   return false;
+}
+
+export function blurKeepsViewerLive(signals: ViewerPresenceSignals): boolean {
+  return signals.visibilityState !== "hidden" && !signals.frozen && !viewerIsBackgrounded(signals);
 }
 
 export function shouldPauseDecode(hidden: boolean, hiddenTabEnabled: boolean): boolean {
@@ -61,7 +64,17 @@ export function visibilityResumeAction(options: { wasHidden: boolean; visible: b
   requestKeyframe: boolean;
 } {
   const resync = options.wasHidden && options.visible;
-  return { resync, dropBacklog: resync, dropAudio: resync, requestKeyframe: resync };
+  return { resync, dropBacklog: resync, dropAudio: false, requestKeyframe: resync };
+}
+
+export function shouldPauseAudio(options: { hidden: boolean; hiddenTabEnabled: boolean }): boolean {
+  if (options.hiddenTabEnabled) return false;
+  return options.hidden;
+}
+
+export function shouldDropHiddenAudio(options: { hiddenTab: boolean; viewerHidden: boolean }): boolean {
+  if (options.hiddenTab) return false;
+  return options.viewerHidden;
 }
 
 export function shouldDropUntilLiveKeyframe(options: {
@@ -181,8 +194,11 @@ export function simulateResumeBurst(events: Array<{ type: "blur" | "visible" | "
 } {
   let state = emptyResumeCoalesce();
   for (const event of events) {
-    if (event.type === "blur" || event.type === "pause") {
+    if (event.type === "pause") {
       state = noteResumeBackground(state);
+      continue;
+    }
+    if (event.type === "blur" || event.type === "focus") {
       continue;
     }
     state = coalesceViewerResume(state, event.at).state;
@@ -262,7 +278,7 @@ export function hiddenClientShouldDropAudio(options: {
   hiddenTab: boolean;
   viewerHidden: boolean;
 }): boolean {
-  return options.hiddenTab && options.viewerHidden;
+  return shouldDropHiddenAudio(options);
 }
 
 export interface BackgroundPeriodSimResult {
@@ -298,6 +314,21 @@ export function simulateBackgroundPeriod(options: {
     hiddenTabEnabled,
   };
   const backgrounded = viewerIsBackgrounded(signals);
+  if (options.mode === "blur") {
+    return {
+      disconnected: false,
+      reconnects: 0,
+      droppedVideoBacklog: false,
+      droppedAudioBacklog: false,
+      requestedKeyframe: false,
+      liveWithinMs: 0,
+      replayedBacklog: false,
+      catchingUp: false,
+      live: true,
+      mode: options.mode,
+      durationMs: options.durationMs,
+    };
+  }
   let live = true;
   let reconnects = 0;
   let lastBeat = 0;
@@ -332,7 +363,7 @@ export function simulateBackgroundPeriod(options: {
     disconnected: !live && !hiddenTabEnabled,
     reconnects: hiddenTabEnabled ? 0 : reconnects,
     droppedVideoBacklog: resume.dropBacklog && hiddenTabEnabled,
-    droppedAudioBacklog: resume.dropAudio && hiddenTabEnabled,
+    droppedAudioBacklog: false,
     requestedKeyframe: resume.requestKeyframe && hiddenTabEnabled,
     liveWithinMs,
     replayedBacklog: hiddenTabEnabled ? false : replayedBacklog,

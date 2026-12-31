@@ -71,7 +71,7 @@ export function decideAudioRoute(options: {
   hiddenTab?: boolean;
 }): { target: "audio" | "video"; drop: boolean } {
   if (options.hiddenTab && options.viewerHidden) {
-    return { target: options.audioWsOpen ? "audio" : "video", drop: true };
+    return { target: options.audioWsOpen ? "audio" : "video", drop: false };
   }
   if (!options.audioWsOpen) return { target: "video", drop: false };
   if (options.audioBufferedAmount > AUDIO_WS_DROP_BYTES) return { target: "audio", drop: true };

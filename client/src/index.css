@@ -718,6 +718,14 @@ select {
   box-shadow: none;
 }
 
+.desktop-pip-video {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
 .desktop-monitor-tile {
   border: 0;
 }

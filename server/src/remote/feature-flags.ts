@@ -15,6 +15,7 @@ export const FEATURE_FLAG_ENV = {
   cpuBackoff: "DHD_CPU_BACKOFF",
   parallelMonitors: "DHD_PARALLEL_MONITORS",
   zeroCopy: "DHD_ZERO_COPY",
+  pipVideo: "DHD_PIP_VIDEO",
 } as const;
 
 export type FeatureFlagName = keyof typeof FEATURE_FLAG_ENV;
@@ -36,6 +37,7 @@ export interface FeatureFlags {
   cpuBackoff: boolean;
   parallelMonitors: boolean;
   zeroCopy: boolean;
+  pipVideo: boolean;
 }
 
 export const DEFAULT_FEATURE_FLAGS: FeatureFlags = {
@@ -55,6 +57,7 @@ export const DEFAULT_FEATURE_FLAGS: FeatureFlags = {
   cpuBackoff: true,
   parallelMonitors: true,
   zeroCopy: true,
+  pipVideo: true,
 };
 
 export function parseFlagValue(raw: string | undefined, fallback: boolean): boolean {
@@ -90,6 +93,7 @@ export function readFeatureFlags(env: NodeJS.ProcessEnv = process.env): FeatureF
     cpuBackoff: parseFlagValue(env[FEATURE_FLAG_ENV.cpuBackoff], true),
     parallelMonitors: parseFlagValue(env[FEATURE_FLAG_ENV.parallelMonitors], true),
     zeroCopy: parseFlagValue(env[FEATURE_FLAG_ENV.zeroCopy], true),
+    pipVideo: parseFlagValue(env[FEATURE_FLAG_ENV.pipVideo], true),
   };
 }
 
@@ -121,6 +125,7 @@ export function streamerFlagArgs(flags: FeatureFlags = readFeatureFlags()): stri
 export function featureFlagsQuery(flags: FeatureFlags = readFeatureFlags()): string {
   return [...STREAMER_FLAG_ARGS, ["floatConsole", "float-console"] as [keyof FeatureFlags, string]]
     .map(([key, name]) => `${name}=${flags[key] ? "1" : "0"}`)
+    .concat([`pip-video=${flags.pipVideo ? "1" : "0"}`])
     .join("&");
 }
 
@@ -132,7 +137,7 @@ export function mergeFeatureFlags(base: FeatureFlags, overlay?: Partial<FeatureF
 export function readFeatureFlagsFromSearch(search: string, base: FeatureFlags = readFeatureFlags()): FeatureFlags {
   const params = new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);
   const next = { ...base };
-  for (const [key, query] of [...STREAMER_FLAG_ARGS, ["floatConsole", "float-console"] as [keyof FeatureFlags, string]]) {
+  for (const [key, query] of [...STREAMER_FLAG_ARGS, ["floatConsole", "float-console"] as [keyof FeatureFlags, string], ["pipVideo", "pip-video"] as [keyof FeatureFlags, string]]) {
     const raw = params.get(query);
     if (raw != null && raw !== "") next[key] = parseFlagValue(raw, base[key]);
   }

@@ -90,6 +90,7 @@ describe("RD lag resync, visibility, stats, liveness, logs, and bezels", () => {
     const session = await fs.readFile(path.join(root, "client/src/webrtcSession.ts"), "utf8");
     expect(session).toContain("visibilitychange");
     expect(session).toContain("window.addEventListener(\"focus\", onFocus)");
+    expect(session).toContain("Focus returning to a still-visible viewer must not resume");
     expect(session).toContain("shouldSkipVideoDraw(pageHidden || readBackgrounded())");
     expect(session).toContain("viewer-state");
     expect(session).toContain("document.addEventListener(\"freeze\", onFreeze)");

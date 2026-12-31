@@ -50,10 +50,13 @@ import {
   shouldPauseDecode,
   shouldRetryPendingKeyframe,
   shouldSuppressLagResync,
+  shouldPauseAudio,
   viewerIsBackgrounded,
   visibilityResumeAction,
   type ResumeCoalesceState,
 } from "./visibilitySession";
+import { startViewerHeartbeat, type HeartbeatClock } from "./viewerHeartbeat";
+import { createPipVideoTrack, pipVideoSupport, requestViewerPip } from "./pipVideo";
 import { readViewerAudioCounters } from "./webrtcAudio";
 import { AUDIO_WS_RETRY_MS, shouldRetryAudioSocket, webrtcViewerSocketUrl } from "./webrtcAudioChannel";
 import {
@@ -103,11 +106,13 @@ export interface WebrtcViewerHandle {
   setClickToTrack: (enabled: boolean) => void;
   setLocalMuted: (muted: boolean) => void;
   setDecodePaused: (paused: boolean) => void;
+  requestPictureInPicture: () => Promise<boolean>;
 }
 
 export async function attachWebrtcViewer(options: {
   sessionId: string;
   canvas: HTMLCanvasElement;
+  video?: HTMLVideoElement | null;
   stage?: HTMLElement | null;
   viewOnly: boolean;
   monitors?: DesktopMonitorRect[];
@@ -186,11 +191,19 @@ export async function attachWebrtcViewer(options: {
     viewerIsBackgrounded({
       visibilityState: typeof document !== "undefined" ? document.visibilityState : "visible",
       frozen: pageFrozen,
-      documentHasFocus: typeof document !== "undefined" && typeof document.hasFocus === "function" ? document.hasFocus() : true,
       hiddenTabEnabled: featureFlags().hiddenTab,
     });
   let pageFrozen = false;
   let pageHidden = typeof document !== "undefined" && document.visibilityState === "hidden";
+  let pipSink = featureFlags().pipVideo && pipVideoSupport({ pipVideoEnabled: featureFlags().pipVideo }).supported
+    ? createPipVideoTrack()
+    : null;
+  if (pipSink && options.video) {
+    options.video.srcObject = new MediaStream([pipSink.track]);
+    options.video.muted = true;
+    options.video.playsInline = true;
+    void options.video.play().catch(() => undefined);
+  }
   let decodePaused = false;
   let wasHidden = pageHidden;
   let awaitingLiveKeyframe = false;
@@ -429,7 +442,7 @@ export async function attachWebrtcViewer(options: {
     if (!featureFlags().hiddenTab) return;
     resumeCoalesce = noteResumeBackground(resumeCoalesce);
     hiddenLatest.clear();
-    flushAudioBacklog();
+    if (!featureFlags().hiddenTab) flushAudioBacklog();
     sendControl({ type: "viewer-state", hidden: true });
   };
   const resumeFromBackground = () => {
@@ -448,7 +461,7 @@ export async function attachWebrtcViewer(options: {
     resumeCoalesce = coalesced.state;
     if (!coalesced.resume) return;
     if (resume.dropBacklog) hiddenLatest.clear();
-    if (resume.dropAudio) flushAudioBacklog();
+    if (resume.dropAudio && !featureFlags().hiddenTab) flushAudioBacklog();
     awaitingLiveKeyframe = true;
     catchingUp = false;
     catchingUpSince = 0;
@@ -698,7 +711,8 @@ export async function attachWebrtcViewer(options: {
   };
 
   const playPcm = (payload: Uint8Array, adpcm = false) => {
-    if (shouldPauseDecode(pageHidden || readBackgrounded(), featureFlags().hiddenTab) || awaitingLiveKeyframe) return;
+    if (shouldPauseAudio({ hidden: pageHidden || readBackgrounded(), hiddenTabEnabled: featureFlags().hiddenTab })) return;
+    if (!featureFlags().hiddenTab && awaitingLiveKeyframe) return;
     const packet = adpcm ? decodeAdpcmFrame(payload) : parsePcm16Frame(payload);
     if (!packet) return;
     noteDesktopAudioPacket(packet);
@@ -735,6 +749,13 @@ export async function attachWebrtcViewer(options: {
       canvas.width = frame.displayWidth || frame.codedWidth;
       canvas.height = frame.displayHeight || frame.codedHeight;
       canvas.getContext("2d")?.drawImage(frame, 0, 0);
+      if (pipSink && monitorIndex === 0) {
+        try {
+          pipSink.write(frame.clone());
+        } catch {
+          pipSink = null;
+        }
+      }
     }
     frame.close();
     viewerDecodeMs = (typeof performance !== "undefined" ? performance.now() : Date.now()) - decodeStarted;
@@ -1174,7 +1195,7 @@ export async function attachWebrtcViewer(options: {
     else options.onDisconnect();
   };
 
-  const pingTimer = window.setInterval(() => {
+  const runViewerTick = () => {
     if (closed) return;
     noteActivity();
     pingSentAt = Date.now();
@@ -1221,7 +1242,8 @@ export async function attachWebrtcViewer(options: {
         return;
       }
     }
-  }, 1000);
+  };
+  const heartbeat: HeartbeatClock = startViewerHeartbeat(runViewerTick, 1000);
   const fallbackTimer = window.setTimeout(() => {
     if (shouldFallbackToWebSocket({ dataChannelOpen: channel.readyState === "open", elapsedMs: Date.now() - startedAt, iceState: pc.iceConnectionState })) {
       enableWsFallback();
@@ -1315,8 +1337,6 @@ export async function attachWebrtcViewer(options: {
   const onBlur = () => {
     clickTrack.onBlur();
     applyCursor();
-    if (!featureFlags().hiddenTab) return;
-    if (readBackgrounded()) enterBackground();
   };
   const onUp = (event: Event) => {
     const mouse = event as MouseEvent;
@@ -1390,9 +1410,7 @@ export async function attachWebrtcViewer(options: {
     if (wasHidden || shouldResyncOnVisible({ wasHidden, visible: true })) resumeFromBackground();
   };
   const onFocus = () => {
-    if (document.visibilityState === "hidden") return;
-    if (!wasHidden && !pageHidden) return;
-    resumeFromBackground();
+    // Focus returning to a still-visible viewer must not resume or request a keyframe.
   };
   const onFreeze = () => {
     pageFrozen = true;
@@ -1440,12 +1458,13 @@ export async function attachWebrtcViewer(options: {
         wasHidden = true;
         if (featureFlags().hiddenTab) resumeCoalesce = noteResumeBackground(resumeCoalesce);
         hiddenLatest.clear();
-        flushAudioBacklog();
+        if (!featureFlags().hiddenTab) flushAudioBacklog();
         return;
       }
       hiddenLatest.clear();
       resumeFromBackground();
     },
+    requestPictureInPicture: () => requestViewerPip(options.video ?? null),
     setViewOnly: (next: boolean) => {
       viewGate.setViewOnly(next);
       clickTrack.setViewOnly(next);
@@ -1466,7 +1485,9 @@ export async function attachWebrtcViewer(options: {
     },
     close: () => {
       closed = true;
-      window.clearInterval(pingTimer);
+      heartbeat.stop();
+      pipSink?.close();
+      pipSink = null;
       window.clearTimeout(fallbackTimer);
       window.clearTimeout(firstFrameKeyframeTimer);
       window.clearTimeout(viewerTimer);

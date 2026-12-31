@@ -12,15 +12,23 @@ import {
 } from "../client/src/visibilitySession.js";
 
 describe("v1.23.2 catching-up resume loop", () => {
-  it("coalesces blur, visible, and focus into one resync", () => {
+  it("coalesces hidden, visible, and unpause into one resync", () => {
     const burst = simulateResumeBurst([
-      { type: "blur", at: 1_000 },
+      { type: "pause", at: 1_000 },
       { type: "visible", at: 1_040 },
       { type: "focus", at: 1_080 },
       { type: "unpause", at: 1_120 },
     ]);
     expect(burst.resyncs).toBe(1);
     expect(burst.epoch).toBe(1);
+  });
+
+  it("does not treat blur or focus as a resume", () => {
+    const burst = simulateResumeBurst([
+      { type: "blur", at: 1_000 },
+      { type: "focus", at: 1_080 },
+    ]);
+    expect(burst.resyncs).toBe(0);
   });
 
   it("does not grow the rx/dec gap for deltas dropped while waiting for a keyframe", () => {
@@ -87,6 +95,6 @@ describe("v1.23.2 catching-up resume loop", () => {
         lastForcedAt: 8_000,
       }).force,
     ).toBe(false);
-    expect(APP_VERSION).toBe("1.24.4");
+    expect(APP_VERSION).toBe("1.24.5");
   });
 });

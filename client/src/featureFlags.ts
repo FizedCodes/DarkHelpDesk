@@ -15,6 +15,7 @@ export interface FeatureFlags {
   cpuBackoff: boolean;
   parallelMonitors: boolean;
   zeroCopy: boolean;
+  pipVideo: boolean;
 }
 
 export const DEFAULT_FEATURE_FLAGS: FeatureFlags = {
@@ -34,6 +35,7 @@ export const DEFAULT_FEATURE_FLAGS: FeatureFlags = {
   cpuBackoff: true,
   parallelMonitors: true,
   zeroCopy: true,
+  pipVideo: true,
 };
 
 const QUERY_KEYS: Array<[keyof FeatureFlags, string]> = [
@@ -53,6 +55,7 @@ const QUERY_KEYS: Array<[keyof FeatureFlags, string]> = [
   ["cpuBackoff", "cpu-backoff"],
   ["parallelMonitors", "parallel-monitors"],
   ["zeroCopy", "zero-copy"],
+  ["pipVideo", "pip-video"],
 ];
 
 function parseQueryFlag(raw: string | null, fallback: boolean): boolean {

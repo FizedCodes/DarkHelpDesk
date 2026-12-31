@@ -116,7 +116,7 @@ func (w *packetWriter) setViewerHidden(hidden bool) {
 	w.viewerHidden = hidden
 	w.stateMu.Unlock()
 	if hidden {
-		w.dropQueuedMedia()
+		w.dropQueuedVideo()
 	}
 }
 
@@ -126,7 +126,7 @@ func (w *packetWriter) viewerIsHidden() bool {
 	return w.viewerHidden
 }
 
-func (w *packetWriter) dropQueuedMedia() {
+func (w *packetWriter) dropQueuedVideo() {
 	for i := 0; i < maxMonitorSlots; i++ {
 		select {
 		case pkt := <-w.video[i]:
@@ -135,23 +135,9 @@ func (w *packetWriter) dropQueuedMedia() {
 		default:
 		}
 	}
-	for {
-		select {
-		case <-w.audio:
-		default:
-			return
-		}
-	}
 }
 
 func (w *packetWriter) sendAudioKind(kind byte, payload []byte) {
-	if w.viewerIsHidden() {
-		select {
-		case <-w.audio:
-		default:
-		}
-		return
-	}
 	pkt := outboundPacket{kind: kind, payload: payload, queuedAt: time.Now()}
 	select {
 	case w.audio <- pkt:

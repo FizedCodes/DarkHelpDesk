@@ -25,13 +25,13 @@ import { protocolPingShouldClose as serverPingShouldClose } from "../server/src/
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 describe("hidden tab, occlusion, and live resume", () => {
-  it("treats hidden, freeze, and blur without visibilitychange as backgrounded", () => {
+  it("treats hidden and freeze as backgrounded, and ignores blur while visible", () => {
     expect(viewerIsBackgrounded({ visibilityState: "hidden", hiddenTabEnabled: true })).toBe(true);
     expect(viewerIsBackgrounded({
       visibilityState: "visible",
       documentHasFocus: false,
       hiddenTabEnabled: true,
-    })).toBe(true);
+    })).toBe(false);
     expect(viewerIsBackgrounded({
       visibilityState: "visible",
       frozen: true,
@@ -55,7 +55,7 @@ describe("hidden tab, occlusion, and live resume", () => {
     expect(result.reconnects).toBe(0);
     expect(result.live).toBe(true);
     expect(result.droppedVideoBacklog).toBe(true);
-    expect(result.droppedAudioBacklog).toBe(true);
+    expect(result.droppedAudioBacklog).toBe(false);
     expect(result.requestedKeyframe).toBe(true);
     expect(result.replayedBacklog).toBe(false);
     expect(result.catchingUp).toBe(false);
@@ -69,19 +69,19 @@ describe("hidden tab, occlusion, and live resume", () => {
     })).toBe(false);
   });
 
-  it("survives blur or occlusion without a visibilitychange event", () => {
+  it("keeps playing through blur while the viewer stays visible", () => {
     const result = simulateBackgroundPeriod({ durationMs: 8_000, mode: "blur" });
     expect(result.disconnected).toBe(false);
     expect(result.live).toBe(true);
-    expect(result.droppedVideoBacklog).toBe(true);
-    expect(result.droppedAudioBacklog).toBe(true);
-    expect(result.requestedKeyframe).toBe(true);
+    expect(result.droppedVideoBacklog).toBe(false);
+    expect(result.droppedAudioBacklog).toBe(false);
+    expect(result.requestedKeyframe).toBe(false);
     expect(result.replayedBacklog).toBe(false);
     expect(shouldTreatBackgroundAsFatal({ backgrounded: true, hiddenTabEnabled: true })).toBe(false);
     expect(visibilityResumeAction({ wasHidden: true, visible: true })).toEqual({
       resync: true,
       dropBacklog: true,
-      dropAudio: true,
+      dropAudio: false,
       requestKeyframe: true,
     });
   });
@@ -106,14 +106,14 @@ describe("hidden tab, occlusion, and live resume", () => {
     expect(serverPingShouldClose({ hiddenTab: true, socketOpen: true, missedPong: true })).toBe(false);
     expect(protocolPingShouldClose({ hiddenTab: false, socketOpen: true, missedPong: true })).toBe(true);
     expect(hiddenClientShouldDropVideo({ hiddenTab: true, viewerHidden: true })).toBe(true);
-    expect(hiddenClientShouldDropAudio({ hiddenTab: true, viewerHidden: true })).toBe(true);
+    expect(hiddenClientShouldDropAudio({ hiddenTab: true, viewerHidden: true })).toBe(false);
     expect(decideHiddenVideoDrop({ hiddenTab: true, viewerHidden: true, kindIsVideo: true })).toBe(true);
     expect(decideAudioRoute({
       audioWsOpen: true,
       audioBufferedAmount: 0,
       viewerHidden: true,
       hiddenTab: true,
-    }).drop).toBe(true);
+    }).drop).toBe(false);
   });
 
   it("wires occlusion listeners, backlog drop, and silent reconnect in the viewer", async () => {
