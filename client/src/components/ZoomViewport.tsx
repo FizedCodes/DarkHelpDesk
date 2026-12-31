@@ -7,8 +7,10 @@ export function ZoomViewport({
   children,
   onZoomChange,
   zoomLevel,
+  wheelZoom = false,
 }: {
   enabled: boolean;
+  wheelZoom?: boolean;
   className?: string;
   children: ReactNode;
   onZoomChange?: (zoom: number) => void;
@@ -21,6 +23,8 @@ export function ZoomViewport({
   const [view, setView] = useState<ZoomPanState>(() => resetZoomPan());
   const viewRef = useRef(view);
   viewRef.current = view;
+  const wheelZoomRef = useRef(wheelZoom);
+  wheelZoomRef.current = wheelZoom;
   const lastZoom = useRef(view.zoom);
 
   useEffect(() => {
@@ -44,6 +48,7 @@ export function ZoomViewport({
     if (!node) return;
     const onWheel = (event: WheelEvent) => {
       if (!enabled) return;
+      if (!event.ctrlKey && !wheelZoomRef.current) return;
       event.preventDefault();
       event.stopPropagation();
       const rect = node.getBoundingClientRect();
@@ -70,6 +75,7 @@ export function ZoomViewport({
 
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (!enabled) return;
+    if (isInteractiveTarget(event.target)) return;
     pointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
     event.currentTarget.setPointerCapture(event.pointerId);
     if (pointersRef.current.size >= 2) {
@@ -151,4 +157,8 @@ export function ZoomViewport({
       ) : null}
     </div>
   );
+}
+
+function isInteractiveTarget(target: EventTarget | null): boolean {
+  return target instanceof Element && Boolean(target.closest("input, select, textarea, button, label, a, [data-no-zoom-drag]"));
 }

@@ -29,7 +29,8 @@ describe("v1.24.8 viewer layout, scroll room, and zoom hold", () => {
     expect(page).toContain("rd-player-first");
     expect(css).toContain(".desktop-page.rd-player-first > .desktop-stage");
     expect(css).toMatch(/\.desktop-page\.rd-player-first > \.desktop-stage \{[^}]*order:\s*1/s);
-    expect(css).toMatch(/\.desktop-page\.rd-player-first > :not\(\.desktop-stage\) \{[^}]*order:\s*2/s);
+    expect(css).toMatch(/\.desktop-page\.rd-player-first > \.rd-top-bar \{[^}]*order:\s*-1/s);
+    expect(css).toMatch(/\.desktop-page\.rd-player-first > \.rd-remote-bar \{[^}]*order:\s*2/s);
     expect(css).not.toMatch(/\.desktop-toolbar[^{]*\{[^}]*position:\s*sticky/s);
     expect(css).not.toMatch(/\.rd-status-row[^{]*\{[^}]*position:\s*sticky/s);
     expect(layout).toContain('onDesktop && !compactChrome ? "relative" : "sticky top-0"');
@@ -269,9 +270,48 @@ describe("v1.24.8 viewer layout, scroll room, and zoom hold", () => {
     expect(session).toContain("Date.now() - audioReportAt >= 10000");
   });
 
-  it("bumps the viewer to 1.24.8", async () => {
-    expect(APP_VERSION).toBe("1.24.8");
+  it("bumps the viewer to 1.24.9", async () => {
+    expect(APP_VERSION).toBe("1.24.9");
     const version = await readFile(path.join(root, "streamer/internal/version/version.go"), "utf8");
-    expect(version).toContain('Number = "1.24.8"');
+    expect(version).toContain('Number = "1.24.9"');
+  });
+
+  it("keeps the player under the viewport minus the bottom margin and the controls in two bars", async () => {
+    const page = await readFile(path.join(root, "client/src/pages/DesktopPage.tsx"), "utf8");
+    expect(page).toContain("const playerCapHeight = Math.max(160, (stageBox.height || viewportHeight) - clampBottomMargin(bottomMargin));");
+    expect(page).toContain("boxHeight: playerCapHeight");
+    expect(page).toContain("maxWidth: `${Math.round(playerCapHeight * aspect)}px`");
+    const capped = singleMonitorStageSize({ videoWidth: 1920, videoHeight: 1080, boxWidth: 1600, boxHeight: 900 - 190 });
+    expect(capped.height).toBeLessThanOrEqual(710);
+    expect(capped.height).toBeGreaterThan(600);
+    const topBar = page.slice(page.indexOf("className=\"rd-top-bar"), page.indexOf("{mobile && controlsOpen"));
+    for (const label of ["Preview", "Grab Screenshot", "Audio Mixer", "Pop out", "Fullscreen", "Quality", "FPS", "Zoom out", "Zoom in", "Reset zoom", "Zoom mode", "Refresh displays", "Fit to window", "Bottom margin"]) {
+      expect(topBar).toContain(label);
+    }
+    const remoteBar = page.slice(page.indexOf('className="rd-remote-bar'), page.indexOf('className="desktop-scroll-room'));
+    for (const label of ["WebRTC", "Connect", "Disconnect", "Clipboard", "View-Only", "Click to track", "Ctrl+Alt+Del"]) {
+      expect(remoteBar).toContain(label);
+    }
+    expect(remoteBar).not.toContain("Audio Mixer");
+    expect(topBar).not.toContain("Ctrl+Alt+Del");
+  });
+
+  it("scrolls the page on a plain wheel and zooms only with Ctrl or Zoom mode", async () => {
+    const zoom = await readFile(path.join(root, "client/src/components/ZoomViewport.tsx"), "utf8");
+    expect(zoom).toContain("if (!event.ctrlKey && !wheelZoomRef.current) return;");
+    expect(zoom).toContain("if (isInteractiveTarget(event.target)) return;");
+    const page = await readFile(path.join(root, "client/src/pages/DesktopPage.tsx"), "utf8");
+    expect((page.match(/wheelZoom=\{zoomMode\}/g) ?? []).length).toBe(3);
+    const session = await readFile(path.join(root, "client/src/webrtcSession.ts"), "utf8");
+    expect(session).toContain("if (!wheel.shiftKey) return;");
+  });
+
+  it("drags the side-by-side split from the handle and keeps it per host", async () => {
+    const page = await readFile(path.join(root, "client/src/pages/DesktopPage.tsx"), "utf8");
+    const handle = page.slice(page.indexOf('className="side-split-handle"'), page.indexOf('onDoubleClick', page.indexOf('className="side-split-handle"')));
+    expect(handle).toContain("onPointerMove");
+    expect(handle).toContain("setSplitRatio(clampSplitRatio(");
+    expect(handle).toContain("saveViewerPrefs(selected.id, { splitRatio, fitMode })");
+    expect(page).toContain("setSplitRatio(clampSplitRatio(prefs.splitRatio))");
   });
 });

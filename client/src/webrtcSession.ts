@@ -1378,6 +1378,7 @@ export async function attachWebrtcViewer(options: {
     if (!viewGate.allowsInput()) return;
     const wheel = event as WheelEvent;
     if (!(event.target instanceof HTMLCanvasElement)) return;
+    if (!wheel.shiftKey) return;
     event.preventDefault();
     const point = pointFromEvent(wheel, event.target);
     if (point) sendInput({ type: "mouse", x: point.x, y: point.y });

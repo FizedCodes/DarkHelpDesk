@@ -195,9 +195,11 @@ export function DesktopPage({
   const [splitRatio, setSplitRatio] = useState(SPLIT_DEFAULT);
   const [fitMode, setFitMode] = useState<FitMode>("window");
   const [bottomMargin, setBottomMargin] = useState(BOTTOM_MARGIN_PRESET_PX);
+  const [zoomMode, setZoomMode] = useState(false);
   const [viewportHeight, setViewportHeight] = useState(() => (typeof window === "undefined" ? 800 : window.innerHeight));
   const [viewerZoom, setViewerZoom] = useState(1);
   const [stageBox, setStageBox] = useState({ width: 0, height: 0 });
+  const playerCapHeight = Math.max(160, (stageBox.height || viewportHeight) - clampBottomMargin(bottomMargin));
   const [videoSize, setVideoSize] = useState({ width: 0, height: 0 });
   const [problemPills, setProblemPills] = useState<ProblemPill[]>([]);
   const problemClearRef = useRef<Record<string, number>>({});
@@ -1566,27 +1568,6 @@ export function DesktopPage({
           {streamerNeedsUpdate(labStreamerHash, liveStats?.streamerHash) ? <span className="text-xs text-[var(--muted)]">{STREAMER_UPDATE_NOTICE}</span> : null}
         </div>
       ) : null}
-      {!mobile ? (
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="engine-toggle" role="group" aria-label="Remote Desktop engine">
-          <button className={engine === "webrtc" ? "active" : ""} onClick={() => setEngine("webrtc")}>
-            WebRTC
-          </button>
-          <button className={engine === "vnc" ? "active" : ""} onClick={() => setEngine("vnc")}>
-            VNC
-          </button>
-        </div>
-        <button className="btn btn-accent" onClick={() => void connect()} disabled={!selected || connecting}>
-          Connect
-        </button>
-        <button className="btn" onClick={() => void disconnect()} disabled={!canDisconnect}>
-          Disconnect
-        </button>
-        {!popout ? (
-          <a className="btn" href={popoutHref} target="_blank" rel="noreferrer">
-            Pop out
-          </a>
-        ) : null}
         {featureFlags().pipVideo ? (
           <button
             className="btn"
@@ -1694,8 +1675,6 @@ export function DesktopPage({
             {localMuted ? "Unmute" : "Mute"}
           </button>
         ) : null}
-      </div>
-      ) : null}
       {!mobile ? (
         <div className="rd-status-row">
           <span className={`status-pill ${catchingUp ? "status-pill-catching" : live ? "status-pill-live" : showPreview ? "status-pill-preview" : `status-pill-${status.toLowerCase()}`}`}>
@@ -1769,7 +1748,7 @@ export function DesktopPage({
           </button>
         </div>
       ) : (
-      <div className="desktop-toolbar flex flex-wrap items-center gap-1.5">
+      <div className="rd-top-bar desktop-toolbar flex flex-wrap items-center gap-1.5">
         {monitors.length > 0 ? (
           <button className={`monitor-box ${monitor === "all" ? "monitor-box-active" : ""}`} onClick={() => setMonitor("all")}>
             <div className="text-xs font-semibold">All</div>
@@ -1860,6 +1839,119 @@ export function DesktopPage({
             2 in (190 px)
           </button>
         </label>
+        <button className="btn" onClick={() => void loadPreview()} disabled={!selected || previewBusy}>
+          {previewBusy ? "Loading preview…" : "Preview"}
+        </button>
+        <button className="btn" onClick={() => void grabScreenshot()} disabled={!selected || shotRunning}>
+          Grab Screenshot
+        </button>
+        <button className="btn" onClick={() => setMixerOpen(true)}>
+          Audio Mixer
+        </button>
+        {!popout ? (
+          <a className="btn" href={popoutHref} target="_blank" rel="noreferrer">
+            Pop out
+          </a>
+        ) : null}
+        {featureFlags().pipVideo ? (
+          <button
+            className="btn"
+            onClick={() => {
+              void webrtcRef.current?.requestPictureInPicture();
+            }}
+          >
+            Pop-out (PiP)
+          </button>
+        ) : null}
+        <button
+          className="btn"
+          onClick={() => {
+            const node = stageRef.current;
+            if (!node) return;
+            if (document.fullscreenElement) void document.exitFullscreen();
+            else void node.requestFullscreen();
+          }}
+        >
+          Fullscreen
+        </button>
+        <label className="text-xs text-[var(--muted)]">
+          Quality
+          <select
+            className="input ml-2 inline-block w-20"
+            value={quality}
+            onChange={(e) => {
+              qualityTouched.current = true;
+              setQuality(Number(e.target.value));
+            }}
+          >
+            {[1, 2, 3, 4, 5, 6, 7, 8, 9].map((value) => (
+              <option key={value} value={value}>
+                {value}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="text-xs text-[var(--muted)]">
+          FPS
+          <select
+            className="input ml-2 inline-block w-24"
+            value={fps}
+            onChange={(e) => setFps(Number(e.target.value) === 60 ? 60 : 30)}
+          >
+            <option value={30}>30 FPS</option>
+            <option value={60}>60 FPS</option>
+          </select>
+        </label>
+        {audioSuspended ? (
+          <button
+            className="btn text-xs"
+            onClick={() => {
+              unlockDesktopAudio();
+              setAudioSuspended(shouldShowUnmutePrompt(desktopAudioState()));
+            }}
+          >
+            Click to unmute audio
+          </button>
+        ) : live || status === "Stalled" ? (
+          <button
+            className="btn text-xs"
+            onClick={() => {
+              const next = !localMuted;
+              setLocalMuted(next);
+              webrtcRef.current?.setLocalMuted(next);
+            }}
+          >
+            {localMuted ? "Unmute" : "Mute"}
+          </button>
+        ) : null}
+        <div className="desktop-zoom-bar">
+          <button className="btn text-xs" type="button" onClick={() => bumpViewerZoom(-1)}>
+            Zoom out
+          </button>
+          <button className="btn text-xs" type="button" onClick={() => bumpViewerZoom(1)}>
+            Zoom in
+          </button>
+          <button
+            className="btn text-xs"
+            type="button"
+            onClick={() => {
+              holdVisibleFrame();
+              setViewerZoom(1);
+              requestZoomKeyframe(selectedMonitorIndex);
+            }}
+          >
+            Reset zoom
+          </button>
+          <button
+            className={`btn text-xs ${zoomMode ? "btn-accent" : ""}`}
+            type="button"
+            aria-pressed={zoomMode}
+            title="On: plain wheel zooms the player. Off: the wheel scrolls the page. Ctrl+wheel always zooms."
+            onClick={() => setZoomMode((prev) => !prev)}
+          >
+            Zoom mode {zoomMode ? "on" : "off"}
+          </button>
+        </div>
       </div>
       )}
       {mobile && controlsOpen ? portalMobileSheet(
@@ -1987,12 +2079,15 @@ export function DesktopPage({
                   videoWidth,
                   videoHeight,
                   boxWidth: stageBox.width || 1280,
-                  boxHeight: stageBox.height || viewportHeight,
+                  boxHeight: playerCapHeight,
                 });
                 return { width: fitted.width, height: fitted.height, maxWidth: "100%", aspectRatio: `${videoWidth} / ${videoHeight}`, marginLeft: "auto", marginRight: "auto" };
               })()
             : !mobile
-              ? { aspectRatio: String(combinedMonitorAspect(orderedMonitors) || 16 / 9), width: "100%", height: "auto" }
+              ? (() => {
+                  const aspect = combinedMonitorAspect(orderedMonitors) || 16 / 9;
+                  return { aspectRatio: String(aspect), width: "100%", maxWidth: `${Math.round(playerCapHeight * aspect)}px`, height: "auto", marginLeft: "auto", marginRight: "auto" };
+                })()
               : undefined
         }
         onClick={() => {
@@ -2087,6 +2182,7 @@ export function DesktopPage({
                     </button>
                   ) : null}
                   <ZoomViewport
+                    wheelZoom={zoomMode}
                     enabled={viewOnly}
                     className="h-full w-full"
                     zoomLevel={viewerZoom}
@@ -2109,29 +2205,6 @@ export function DesktopPage({
           <div
             ref={splitBoxRef}
             className={`desktop-stage-surface absolute inset-0 z-10 flex overflow-hidden p-2 ${orderedMonitors.length === 2 ? "" : "gap-2 overflow-auto"} ${frozen ? "opacity-50" : ""}`}
-            onPointerMove={(event) => {
-              if (!splitDragRef.current || !splitBoxRef.current) return;
-              const rect = splitBoxRef.current.getBoundingClientRect();
-              setSplitRatio(clampSplitRatio((event.clientX - rect.left) / Math.max(1, rect.width)));
-            }}
-            onPointerUp={() => {
-              if (splitDragRef.current && selected?.id) {
-                void saveViewerPrefs(selected.id, { splitRatio, fitMode });
-              }
-              splitDragRef.current = false;
-            }}
-            onPointerCancel={() => {
-              if (splitDragRef.current && selected?.id) {
-                void saveViewerPrefs(selected.id, { splitRatio, fitMode });
-              }
-              splitDragRef.current = false;
-            }}
-            onLostPointerCapture={() => {
-              if (splitDragRef.current && selected?.id) {
-                void saveViewerPrefs(selected.id, { splitRatio, fitMode });
-              }
-              splitDragRef.current = false;
-            }}
           >
             {orderedMonitors.map((item, index) => (
               <div
@@ -2161,9 +2234,18 @@ export function DesktopPage({
                         if (splitHoldTimer.current != null) window.clearTimeout(splitHoldTimer.current);
                         splitHoldTimer.current = window.setTimeout(() => setSplitResetVisible(true), 450);
                       }}
+                      onPointerMove={(event) => {
+                        if (!splitDragRef.current || !splitBoxRef.current) return;
+                        const rect = splitBoxRef.current.getBoundingClientRect();
+                        setSplitRatio(clampSplitRatio((event.clientX - rect.left) / Math.max(1, rect.width)));
+                      }}
                       onPointerUp={() => {
                         if (splitHoldTimer.current != null) window.clearTimeout(splitHoldTimer.current);
                         splitHoldTimer.current = null;
+                        if (splitDragRef.current && selected?.id) {
+                          void saveViewerPrefs(selected.id, { splitRatio, fitMode });
+                        }
+                        splitDragRef.current = false;
                       }}
                       onPointerCancel={() => {
                         if (splitHoldTimer.current != null) window.clearTimeout(splitHoldTimer.current);
@@ -2273,6 +2355,7 @@ export function DesktopPage({
                     </button>
                   ) : null}
                   <ZoomViewport
+                    wheelZoom={zoomMode}
                     enabled={viewOnly}
                     className="h-full w-full"
                     zoomLevel={viewerZoom}
@@ -2296,6 +2379,7 @@ export function DesktopPage({
           style={sideBySide || !webrtcViewerUsesCrop(engine) ? undefined : cropStyle}
         >
           <ZoomViewport
+            wheelZoom={zoomMode}
             enabled={viewOnly}
             className="h-full w-full"
             zoomLevel={viewerZoom}
@@ -2338,25 +2422,49 @@ export function DesktopPage({
         ) : null}
       </div>
       {!mobile ? (
-        <div className="desktop-zoom-bar">
-          <button className="btn text-xs" type="button" onClick={() => bumpViewerZoom(-1)}>
-            Zoom out
+      <div className="rd-remote-bar flex flex-wrap items-center gap-2">
+        <div className="engine-toggle" role="group" aria-label="Remote Desktop engine">
+          <button className={engine === "webrtc" ? "active" : ""} onClick={() => setEngine("webrtc")}>
+            WebRTC
           </button>
-          <button className="btn text-xs" type="button" onClick={() => bumpViewerZoom(1)}>
-            Zoom in
-          </button>
-          <button
-            className="btn text-xs"
-            type="button"
-            onClick={() => {
-              holdVisibleFrame();
-              setViewerZoom(1);
-              requestZoomKeyframe(selectedMonitorIndex);
-            }}
-          >
-            Reset zoom
+          <button className={engine === "vnc" ? "active" : ""} onClick={() => setEngine("vnc")}>
+            VNC
           </button>
         </div>
+        <button className="btn btn-accent" onClick={() => void connect()} disabled={!selected || connecting}>
+          Connect
+        </button>
+        <button className="btn" onClick={() => void disconnect()} disabled={!canDisconnect}>
+          Disconnect
+        </button>
+        <button className="btn" onClick={() => setClipboardOpen((prev) => !prev)}>
+          Clipboard
+        </button>
+        <span className={`status-pill ${viewOnly ? "status-pill-view" : "status-pill-control"}`}>
+          {viewOnly ? "View-Only" : "Control Active"}
+        </span>
+        <label className="flex items-center gap-2 text-sm text-[var(--muted)]">
+          <input type="checkbox" checked={viewOnly} onChange={(e) => setViewOnly(e.target.checked)} />
+          View-Only
+        </label>
+        <label className="flex items-center gap-2 text-sm text-[var(--muted)]" title={clickToTrack ? "Click screen to track" : "Live hover tracking"}>
+          <input
+            type="checkbox"
+            checked={clickToTrack}
+            onChange={(e) => setClickToTrack(e.target.checked)}
+          />
+          Click to track
+        </label>
+        {!viewOnly ? (
+          <span className="status-pill status-pill-control">{clickToTrack ? "Click screen to track" : "Live hover tracking"}</span>
+        ) : null}
+        <button className="btn text-xs" onClick={() => setRecordingHotkey(true)} title="Click, then press a new shortcut">
+          {recordingHotkey ? "Press shortcut…" : `Toggle ${formatHotkey(hotkey)}`}
+        </button>
+        <button className="btn" onClick={() => rfbRef.current?.sendCtrlAltDel()} disabled={viewOnly || status !== "Live"}>
+          Ctrl+Alt+Del
+        </button>
+      </div>
       ) : null}
       {!mobile ? (
         <div

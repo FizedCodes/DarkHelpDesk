@@ -646,15 +646,26 @@ select {
   flex-direction: column;
 }
 
+.desktop-page.rd-player-first > .rd-top-bar {
+  order: -1;
+}
+
+.desktop-page.rd-player-first > .desktop-stage-loader,
 .desktop-page.rd-player-first > .desktop-stage {
   order: 1;
+}
+
+.desktop-page.rd-player-first > .desktop-stage {
   max-width: 100%;
   margin-left: auto;
   margin-right: auto;
 }
 
-.desktop-page.rd-player-first > :not(.desktop-stage) {
+.desktop-page.rd-player-first > .rd-remote-bar {
   order: 2;
+}
+
+.desktop-page.rd-player-first > :not(.desktop-stage) {
   padding-left: 0.75rem;
   padding-right: 0.75rem;
 }
