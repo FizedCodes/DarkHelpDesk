@@ -853,6 +853,7 @@ type texture2DDesc struct {
 var (
 	iidDXGIDevice   = guid(0x54ec77fa, 0x1377, 0x44e6, 0x8c, 0x32, 0x88, 0xfd, 0x5f, 0x44, 0xc8, 0x4c)
 	iidDXGIOutput1  = guid(0x00cddea8, 0x939b, 0x4b83, 0xa3, 0x40, 0xa6, 0x85, 0x22, 0x66, 0x66, 0xcc)
+	iidDXGIOutput6  = guid(0x068346e8, 0xaaec, 0x4b84, 0xad, 0xd7, 0x13, 0x7f, 0x51, 0x3f, 0x77, 0xa1)
 	iidDXGIFactory1 = guid(0x770aae78, 0xf26f, 0x4dba, 0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87)
 	iidTexture2D    = guid(0x6f15aaf2, 0xd208, 0x4e89, 0x9a, 0xb4, 0x48, 0x95, 0x35, 0xd3, 0x4f, 0x9c)
 )
@@ -932,23 +933,20 @@ type dxgiAdapterDesc1 struct {
 	Flags                 uint32
 }
 
-func duplicateOutputsOnAllAdapters() ([]dxgiOutput, []dxgiDevice, error) {
+type dxgiAdapterRef struct {
+	adapter uintptr
+	desc    dxgiAdapterDesc1
+	luid    uint64
+	index   int
+	name    string
+}
+
+func enumerateCaptureAdapters() (uintptr, []dxgiAdapterRef, error) {
 	factory, err := createDXGIFactory1()
 	if err != nil {
-		return duplicateOutputsDefaultAdapter()
+		return 0, nil, err
 	}
-	defer release(factory)
-
-	var devices []dxgiDevice
-	var outputs []dxgiOutput
-	seen := map[[2]int]bool{}
-	type adapterRef struct {
-		adapter uintptr
-		desc    dxgiAdapterDesc1
-		luid    uint64
-		index   int
-	}
-	var adapters []adapterRef
+	var adapters []dxgiAdapterRef
 	for index := 0; ; index++ {
 		var adapter uintptr
 		hr := comCall(factory, 12, uintptr(index), uintptr(unsafe.Pointer(&adapter))) // EnumAdapters1
@@ -968,35 +966,311 @@ func duplicateOutputsOnAllAdapters() ([]dxgiOutput, []dxgiDevice, error) {
 			release(adapter)
 			continue
 		}
-		adapters = append(adapters, adapterRef{adapter: adapter, desc: desc, luid: AdapterLUID(desc.AdapterLuidLow, desc.AdapterLuidHigh), index: index})
+		adapters = append(adapters, dxgiAdapterRef{adapter: adapter, desc: desc, luid: AdapterLUID(desc.AdapterLuidLow, desc.AdapterLuidHigh), index: index, name: name})
 	}
-	claim := func(requireOwner bool) {
-		for _, item := range adapters {
-			owned, adapterOutputs, err := duplicateAdapterWithRetry(item.adapter, item.desc, item.luid, seen, requireOwner)
-			if err != nil {
-				diag.Printf("dxgi adapter %d duplicate failed: %v", item.index, err)
-			}
-			if len(adapterOutputs) == 0 {
-				if owned.device != 0 {
-					release(owned.context)
-					release(owned.device)
-				}
-				continue
-			}
-			devices = append(devices, owned)
-			outputs = append(outputs, adapterOutputs...)
-		}
-	}
-	claim(true)
-	claim(false)
+	return factory, adapters, nil
+}
+
+func releaseAdapterRefs(factory uintptr, adapters []dxgiAdapterRef) {
 	for _, item := range adapters {
 		release(item.adapter)
+	}
+	release(factory)
+}
+
+type dxgiOutputDesc1 struct {
+	DeviceName            [32]uint16
+	Desktop               rect
+	AttachedToDesktop     int32
+	Rotation              uint32
+	Monitor               uintptr
+	BitsPerColor          uint32
+	ColorSpace            uint32
+	RedPrimary            [2]float32
+	GreenPrimary          [2]float32
+	BluePrimary           [2]float32
+	WhitePoint            [2]float32
+	MinLuminance          float32
+	MaxLuminance          float32
+	MaxFullFrameLuminance float32
+}
+
+func readOutputDesc(output uintptr) dxgiOutputDesc {
+	if output6, err := queryInterface(output, &iidDXGIOutput6); err == nil && output6 != 0 {
+		var desc1 dxgiOutputDesc1
+		hr := comCall(output6, 27, uintptr(unsafe.Pointer(&desc1))) // IDXGIOutput6::GetDesc1
+		release(output6)
+		if hr == 0 {
+			return dxgiOutputDesc{
+				DeviceName:        desc1.DeviceName,
+				Desktop:           desc1.Desktop,
+				AttachedToDesktop: desc1.AttachedToDesktop,
+				Rotation:          desc1.Rotation,
+				Monitor:           desc1.Monitor,
+			}
+		}
+	}
+	var desc dxgiOutputDesc
+	comCall(output, 7, uintptr(unsafe.Pointer(&desc)))
+	return desc
+}
+
+func enumerateDXGIOutputCandidates() []DXGIOutputCandidate {
+	factory, adapters, err := enumerateCaptureAdapters()
+	if err != nil {
+		return nil
+	}
+	defer releaseAdapterRefs(factory, adapters)
+	var cands []DXGIOutputCandidate
+	for _, item := range adapters {
+		for index := 0; ; index++ {
+			var output uintptr
+			hr := comCall(item.adapter, 7, uintptr(index), uintptr(unsafe.Pointer(&output)))
+			if uint32(hr) == dxgiErrorNotFound || output == 0 {
+				break
+			}
+			if hr != 0 {
+				release(output)
+				break
+			}
+			desc := readOutputDesc(output)
+			release(output)
+			cands = append(cands, DXGIOutputCandidate{
+				AdapterLUID:   item.luid,
+				AdapterName:   item.name,
+				Vendor:        item.desc.VendorID,
+				DeviceName:    windows.UTF16ToString(desc.DeviceName[:]),
+				MonitorHandle: uint64(desc.Monitor),
+				Desktop: DesktopRect{
+					Left:   int(desc.Desktop.Left),
+					Top:    int(desc.Desktop.Top),
+					Right:  int(desc.Desktop.Right),
+					Bottom: int(desc.Desktop.Bottom),
+				},
+				Attached: desc.AttachedToDesktop != 0,
+			})
+		}
+	}
+	return cands
+}
+
+func adapterByLUID(adapters []dxgiAdapterRef, luid uint64) (dxgiAdapterRef, bool) {
+	for _, item := range adapters {
+		if item.luid == luid {
+			return item, true
+		}
+	}
+	return dxgiAdapterRef{}, false
+}
+
+func outputMatchesChoice(desc dxgiOutputDesc, choice MonitorCaptureChoice) bool {
+	if choice.MonitorHandle != 0 && uint64(desc.Monitor) == choice.MonitorHandle {
+		return true
+	}
+	name := windows.UTF16ToString(desc.DeviceName[:])
+	if choice.GDIName != "" && name == choice.GDIName {
+		return true
+	}
+	return int(desc.Desktop.Left) == choice.Desktop.Left &&
+		int(desc.Desktop.Top) == choice.Desktop.Top &&
+		int(desc.Desktop.Right) == choice.Desktop.Right &&
+		int(desc.Desktop.Bottom) == choice.Desktop.Bottom
+}
+
+func findOutputOnAdapter(adapter uintptr, choice MonitorCaptureChoice) (uintptr, dxgiOutputDesc, bool) {
+	for index := 0; ; index++ {
+		var output uintptr
+		hr := comCall(adapter, 7, uintptr(index), uintptr(unsafe.Pointer(&output)))
+		if uint32(hr) == dxgiErrorNotFound || output == 0 {
+			break
+		}
+		if hr != 0 {
+			release(output)
+			break
+		}
+		desc := readOutputDesc(output)
+		if desc.AttachedToDesktop != 0 && outputMatchesChoice(desc, choice) {
+			return output, desc, true
+		}
+		release(output)
+	}
+	return 0, dxgiOutputDesc{}, false
+}
+
+func duplicateOutputsOnAllAdapters() ([]dxgiOutput, []dxgiDevice, error) {
+	factory, adapters, err := enumerateCaptureAdapters()
+	if err != nil {
+		return duplicateOutputsDefaultAdapter()
+	}
+	defer releaseAdapterRefs(factory, adapters)
+
+	cands := make([]DXGIOutputCandidate, 0)
+	for _, item := range adapters {
+		for index := 0; ; index++ {
+			var output uintptr
+			hr := comCall(item.adapter, 7, uintptr(index), uintptr(unsafe.Pointer(&output)))
+			if uint32(hr) == dxgiErrorNotFound || output == 0 {
+				break
+			}
+			if hr != 0 {
+				release(output)
+				break
+			}
+			desc := readOutputDesc(output)
+			release(output)
+			cands = append(cands, DXGIOutputCandidate{
+				AdapterLUID:   item.luid,
+				AdapterName:   item.name,
+				Vendor:        item.desc.VendorID,
+				DeviceName:    windows.UTF16ToString(desc.DeviceName[:]),
+				MonitorHandle: uint64(desc.Monitor),
+				Desktop: DesktopRect{
+					Left:   int(desc.Desktop.Left),
+					Top:    int(desc.Desktop.Top),
+					Right:  int(desc.Desktop.Right),
+					Bottom: int(desc.Desktop.Bottom),
+				},
+				Attached: desc.AttachedToDesktop != 0,
+			})
+		}
+	}
+	choices := AssignMonitorAdapters(cands, outputOwners())
+	devicesByLUID := map[uint64]dxgiDevice{}
+	var devices []dxgiDevice
+	var outputs []dxgiOutput
+	for _, choice := range choices {
+		encoder := PlannedCaptureEncoder(choice.CaptureVendor)
+		diag.Printf("%s", FormatMonitorAdapterDiag(choice, encoder, choice.Reason))
+		item, out, ok := duplicateChoice(adapters, devicesByLUID, choice)
+		if !ok {
+			diag.Printf("dxgi owner capture failed gdi=%s captureLUID=%#x; trying listed adapter %#x", choice.GDIName, choice.CaptureLUID, choice.EnumeratedLUID)
+			if choice.EnumeratedLUID != 0 && choice.EnumeratedLUID != choice.CaptureLUID {
+				fallback := choice
+				fallback.CaptureLUID = choice.EnumeratedLUID
+				fallback.CaptureVendor = choice.DXGIVendor
+				item, out, ok = duplicateChoice(adapters, devicesByLUID, fallback)
+			}
+		}
+		if !ok {
+			outputs = append(outputs, dxgiOutput{
+				width:         choice.Desktop.Right - choice.Desktop.Left,
+				height:        choice.Desktop.Bottom - choice.Desktop.Top,
+				x:             choice.Desktop.Left,
+				y:             choice.Desktop.Top,
+				adapterLUID:   choice.CaptureLUID,
+				adapterVendor: choice.CaptureVendor,
+				monitorHandle: uintptr(choice.MonitorHandle),
+				gdi:           true,
+			})
+			continue
+		}
+		already := false
+		for _, existing := range devices {
+			if existing.luid == item.luid && existing.device == item.device {
+				already = true
+				break
+			}
+		}
+		if !already {
+			stored := item
+			stored.adapter = 0
+			devices = append(devices, stored)
+		}
+		outputs = append(outputs, out)
 	}
 	if len(outputs) == 0 {
 		releaseDevices(devices)
 		return duplicateOutputsDefaultAdapter()
 	}
 	return outputs, devices, nil
+}
+
+func ensureAdapterDevice(adapters []dxgiAdapterRef, devicesByLUID map[uint64]dxgiDevice, luid uint64) (dxgiDevice, dxgiAdapterRef, error) {
+	if dev, ok := devicesByLUID[luid]; ok && dev.device != 0 {
+		item, found := adapterByLUID(adapters, luid)
+		if !found {
+			return dxgiDevice{}, dxgiAdapterRef{}, fmt.Errorf("adapter LUID %#x missing", luid)
+		}
+		return dev, item, nil
+	}
+	item, found := adapterByLUID(adapters, luid)
+	if !found {
+		return dxgiDevice{}, dxgiAdapterRef{}, fmt.Errorf("adapter LUID %#x not enumerated", luid)
+	}
+	var last error
+	for attempt := 0; attempt < encode.DuplicateRetryLimit(); attempt++ {
+		if attempt > 0 {
+			time.Sleep(encode.DuplicateBackoff(attempt - 1))
+		}
+		device, context, err := createD3DDeviceOnAdapter(item.adapter)
+		if err != nil {
+			last = err
+			continue
+		}
+		dev := dxgiDevice{device: device, context: context, luid: item.luid, vendor: item.desc.VendorID}
+		devicesByLUID[luid] = dev
+		return dev, item, nil
+	}
+	if last == nil {
+		last = fmt.Errorf("D3D11CreateDevice failed")
+	}
+	return dxgiDevice{}, item, last
+}
+
+func duplicateChoice(adapters []dxgiAdapterRef, devicesByLUID map[uint64]dxgiDevice, choice MonitorCaptureChoice) (dxgiDevice, dxgiOutput, bool) {
+	dev, item, err := ensureAdapterDevice(adapters, devicesByLUID, choice.CaptureLUID)
+	if err != nil {
+		diag.Printf("dxgi device on capture LUID %#x failed: %v", choice.CaptureLUID, err)
+		return dxgiDevice{}, dxgiOutput{}, false
+	}
+	output, desc, found := findOutputOnAdapter(item.adapter, choice)
+	if !found {
+		diag.Printf("dxgi output not listed on capture adapter gdi=%s luid=%#x handle=%#x desktop=%d,%d", choice.GDIName, choice.CaptureLUID, choice.MonitorHandle, choice.Desktop.Left, choice.Desktop.Top)
+		return dxgiDevice{}, dxgiOutput{}, false
+	}
+	width := int(desc.Desktop.Right - desc.Desktop.Left)
+	height := int(desc.Desktop.Bottom - desc.Desktop.Top)
+	dupOut := dxgiOutput{
+		device:        dev.device,
+		context:       dev.context,
+		width:         width,
+		height:        height,
+		x:             int(desc.Desktop.Left),
+		y:             int(desc.Desktop.Top),
+		adapterLUID:   dev.luid,
+		adapterVendor: dev.vendor,
+		monitorHandle: desc.Monitor,
+	}
+	if desc.Rotation > 1 || width <= 0 || height <= 0 {
+		release(output)
+		dupOut.gdi = true
+		return dev, dupOut, true
+	}
+	output1, qiErr := queryInterface(output, &iidDXGIOutput1)
+	release(output)
+	if qiErr != nil {
+		dupOut.gdi = true
+		return dev, dupOut, true
+	}
+	dupOut.output1 = output1
+	if err := duplicateOutput(dev.device, &dupOut); err != nil {
+		release(output1)
+		dupOut.output1 = 0
+		diag.Printf("dxgi DuplicateOutput on owner adapter failed gdi=%s luid=%#x: %v", choice.GDIName, dev.luid, err)
+		return dxgiDevice{}, dxgiOutput{}, false
+	}
+	staging, err := createStaging(dev.device, width, height)
+	if err != nil {
+		release(dupOut.dup)
+		release(output1)
+		dupOut.dup = 0
+		dupOut.output1 = 0
+		dupOut.gdi = true
+		return dev, dupOut, true
+	}
+	dupOut.staging = staging
+	dupOut.cache = make([]byte, width*height*4)
+	return dev, dupOut, true
 }
 
 func duplicateOutputsDefaultAdapter() ([]dxgiOutput, []dxgiDevice, error) {

@@ -354,7 +354,9 @@ func (e *mfEncoder) encodeNV12Texture(nv12 uintptr, width, height int, key bool)
 	e.annexBuf = e.annexBuf[:0]
 	maxDrain := 4
 	if e.async {
-		maxDrain = 2
+		// Async MFTs require METransformHaveOutput before every ProcessOutput.
+		// A second ProcessOutput without another HaveOutput returns E_UNEXPECTED.
+		maxDrain = 1
 	}
 	need := nv12Size(width, height)
 	for i := 0; i < maxDrain; i++ {

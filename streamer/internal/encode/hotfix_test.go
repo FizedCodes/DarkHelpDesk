@@ -98,6 +98,10 @@ func TestQSVProcessOutputUnexpectedFallsBackWithoutStallingTheOtherMonitor(t *te
 	if !intel.usingSoftware {
 		t.Fatalf("QSV ProcessOutput E_UNEXPECTED must fall back within about 1s, software=%v fails=%d", intel.usingSoftware, intel.fails)
 	}
+	nvOut, err := nvidia.Encode(8, 8, bgra, 6)
+	if err != nil || len(nvOut.Bytes) == 0 {
+		t.Fatalf("the healthy monitor must keep encoding: %+v %v", nvOut, err)
+	}
 	if nvenc.calls.Load() < 2 {
 		t.Fatal("the healthy monitor must keep encoding")
 	}
@@ -110,21 +114,18 @@ func TestGPUConvert601BufferingDoesNotResetConsecutiveFailures(t *testing.T) {
 	if _, err := enc.Encode(8, 8, bgra, 6); err != nil {
 		t.Fatal(err)
 	}
-	if enc.fails != 1 {
-		t.Fatalf("first ProcessOutput failure must count, fails=%d", enc.fails)
+	if !enc.usingSoftware {
+		t.Fatal("ProcessOutput E_UNEXPECTED must fall back on the same frame")
+	}
+	if enc.FallbackReason() == "" {
+		t.Fatal("first ProcessOutput failure must keep the fallback reason")
 	}
 	out, err := enc.Encode(8, 8, bgra, 6)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if enc.fails == 0 {
-		t.Fatal("601/buffering must not reset the consecutive-failure count")
-	}
-	if enc.fails < 1 {
-		t.Fatalf("buffering cleared the failure count: %+v fails=%d", out, enc.fails)
-	}
-	if enc.usingSoftware {
-		t.Fatal("one failure plus buffering must not cascade to software")
+	if len(out.Bytes) == 0 {
+		t.Fatalf("fallback encoder must keep producing frames: %+v", out)
 	}
 }
 

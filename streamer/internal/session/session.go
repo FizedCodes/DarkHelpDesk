@@ -984,10 +984,11 @@ func (s *Server) pumpMediaSerial(writer *packetWriter, done <-chan struct{}) {
 				encode.NoteCapture(encoder)
 				encodeStarted := time.Now()
 				needScale := width != srcW || height != srcH
-				encoded, err := encoder.Encode(width, height, bgra, quality)
-				if mon.Frame.GPU.Valid() && flags.Current().ZeroCopy && !s.monitorReadback(mon.Index) {
-					encoded, err = encodeCaptured(encoder, width, height, bgra, mon.Frame.GPU, quality, needScale)
+				gpu := mon.Frame.GPU
+				if !flags.Current().ZeroCopy || s.monitorReadback(mon.Index) {
+					gpu = capture.GPUSurface{}
 				}
+				encoded, err := encodeCaptured(encoder, width, height, bgra, gpu, quality, needScale)
 				s.noteEncodeFallback(mon.Index, encoder, mon.Frame.GPU, encoded, err)
 				encodeNs := time.Since(encodeStarted).Nanoseconds()
 				if err != nil || encoded.Buffering || len(encoded.Bytes) == 0 {
@@ -2006,7 +2007,7 @@ func (s *Server) EncodePath() string {
 		if got == "SW" || got == "software" {
 			software = true
 		}
-		if path == "" && got != "" {
+		if path == "" && got != "" && got != encode.PendingPath {
 			path = got
 		}
 	}
@@ -2025,6 +2026,9 @@ func (s *Server) monitorPathMap() map[string]string {
 	out := map[string]string{}
 	if s.enc != nil {
 		path := encode.EncoderPath(s.enc)
+		if path == "" || path == encode.PendingPath {
+			path = encode.TilePath(s.enc)
+		}
 		if path == "" {
 			path = encode.PendingPath
 		}
@@ -2035,6 +2039,9 @@ func (s *Server) monitorPathMap() map[string]string {
 			continue
 		}
 		path := encode.EncoderPath(enc)
+		if path == "" || path == encode.PendingPath {
+			path = encode.TilePath(enc)
+		}
 		if path == "" {
 			path = encode.PendingPath
 		}

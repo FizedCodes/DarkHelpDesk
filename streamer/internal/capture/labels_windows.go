@@ -91,33 +91,53 @@ func enrichMonitorLabels(mons []protocol.Monitor) []protocol.Monitor {
 	return out
 }
 
-// outputOwnerLUIDs maps a GDI device name to the adapter Windows is using to
-// drive that path. Optimus can list the laptop panel on the NVIDIA adapter even
-// when the Intel adapter owns it; capture must follow the owner.
-func outputOwnerLUIDs() map[string]uint64 {
-	out := map[string]uint64{}
+func packLUID(id luid) uint64 {
+	return uint64(id.LowPart) | uint64(uint32(id.HighPart))<<32
+}
+
+// outputOwners maps a GDI device name to the DisplayConfig source and target
+// adapters. Capture follows the target LUID: that is the GPU scanning the
+// connector out. Optimus can list the laptop panel on NVIDIA even when Intel
+// owns the target, and Source LUID can name the compositor instead of scanout.
+func outputOwners() []DisplayOwner {
 	user32 := windows.NewLazySystemDLL("user32.dll")
 	getSizes := user32.NewProc("GetDisplayConfigBufferSizes")
 	query := user32.NewProc("QueryDisplayConfig")
 	if getSizes.Find() != nil || query.Find() != nil {
-		return out
+		return nil
 	}
 	var pathCount, modeCount uint32
 	if hr, _, _ := getSizes.Call(qdcOnlyActivePaths, uintptr(unsafe.Pointer(&pathCount)), uintptr(unsafe.Pointer(&modeCount))); hr != 0 || pathCount == 0 {
-		return out
+		return nil
 	}
 	paths := make([]displayConfigPathInfo, pathCount)
 	modes := make([]displayConfigModeInfo, modeCount)
 	if hr, _, _ := query.Call(qdcOnlyActivePaths, uintptr(unsafe.Pointer(&pathCount)), uintptr(unsafe.Pointer(&paths[0])), uintptr(unsafe.Pointer(&modeCount)), uintptr(unsafe.Pointer(&modes[0])), 0); hr != 0 {
-		return out
+		return nil
 	}
+	out := make([]DisplayOwner, 0, pathCount)
 	for i := uint32(0); i < pathCount; i++ {
 		gdiName := gdiNameForTarget(paths[i])
 		if gdiName == "" {
 			continue
 		}
-		id := paths[i].SourceInfo.AdapterID
-		out[gdiName] = uint64(id.LowPart) | uint64(uint32(id.HighPart))<<32
+		out = append(out, DisplayOwner{
+			GDIName:    gdiName,
+			TargetLUID: packLUID(paths[i].TargetInfo.AdapterID),
+			SourceLUID: packLUID(paths[i].SourceInfo.AdapterID),
+		})
+	}
+	return out
+}
+
+// outputOwnerLUIDs maps a GDI device name to the adapter Windows is using to
+// scan that path out. Prefer the DisplayConfig target LUID.
+func outputOwnerLUIDs() map[string]uint64 {
+	out := map[string]uint64{}
+	for _, owner := range outputOwners() {
+		if luid := OwnerAdapterLUID(owner); luid != 0 {
+			out[owner.GDIName] = luid
+		}
 	}
 	return out
 }
@@ -201,43 +221,10 @@ func gdiNameForTarget(path displayConfigPathInfo) string {
 
 func monitorAdapterVendors() map[string]uint32 {
 	out := map[string]uint32{}
-	factory, err := createDXGIFactory1()
-	if err != nil {
-		return out
-	}
-	defer release(factory)
-	vendorByLUID := map[uint64]uint32{}
-	for index := 0; ; index++ {
-		var adapter uintptr
-		hr := comCall(factory, 12, uintptr(index), uintptr(unsafe.Pointer(&adapter)))
-		if hr != 0 || adapter == 0 {
-			break
-		}
-		var desc dxgiAdapterDesc1
-		comCall(adapter, 10, uintptr(unsafe.Pointer(&desc)))
-		luid := uint64(desc.AdapterLuidLow) | uint64(uint32(desc.AdapterLuidHigh))<<32
-		vendorByLUID[luid] = desc.VendorID
-		for outputIndex := 0; ; outputIndex++ {
-			var output uintptr
-			ohr := comCall(adapter, 7, uintptr(outputIndex), uintptr(unsafe.Pointer(&output)))
-			if ohr != 0 || output == 0 {
-				break
-			}
-			var odesc dxgiOutputDesc
-			comCall(output, 7, uintptr(unsafe.Pointer(&odesc)))
-			name := windows.UTF16ToString(odesc.DeviceName[:])
-			if name != "" {
-				if _, exists := out[name]; !exists {
-					out[name] = desc.VendorID
-				}
-			}
-			release(output)
-		}
-		release(adapter)
-	}
-	for name, luid := range outputOwnerLUIDs() {
-		if vendor, ok := vendorByLUID[luid]; ok && vendor != 0 {
-			out[name] = vendor
+	cands := enumerateDXGIOutputCandidates()
+	for _, choice := range AssignMonitorAdapters(cands, outputOwners()) {
+		if choice.GDIName != "" && choice.CaptureVendor != 0 {
+			out[choice.GDIName] = choice.CaptureVendor
 		}
 	}
 	return out

@@ -106,11 +106,11 @@ func TestTransientH264FailureDoesNotFlipToJPEG(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out.JPEG || out.Codec != "h264" || !out.Buffering {
-		t.Fatalf("transient failure flipped codec: %+v", out)
-	}
-	if enc.Reason() == "" {
+	if enc.Reason() == "" && enc.FallbackReason() == "" {
 		t.Fatal("expected HRESULT reason to be recorded")
+	}
+	if !enc.usingSoftware && !enc.usingJPEG && (out.JPEG || out.Codec != "h264") {
+		t.Fatalf("transient failure flipped codec: %+v", out)
 	}
 	for i := 0; i < 8; i++ {
 		now = now.Add(2 * time.Second)

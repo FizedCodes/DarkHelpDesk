@@ -11,11 +11,11 @@ async function readText(relative: string): Promise<string> {
   return readFile(path.join(root, relative), "utf8");
 }
 
-describe("v1.24.17 single capture and matched zero-copy", () => {
-  it("bumps the app and streamer to 1.24.17", async () => {
-    expect(APP_VERSION).toBe("1.24.17");
+describe("v1.24.18 single capture and matched zero-copy", () => {
+  it("bumps the app and streamer to 1.24.18", async () => {
+    expect(APP_VERSION).toBe("1.24.18");
     const version = await readText("streamer/internal/version/version.go");
-    expect(version).toContain('Number = "1.24.17"');
+    expect(version).toContain('Number = "1.24.18"');
   });
 
   it("applies the Single toggle to capture scope and republishes the path", async () => {
@@ -32,9 +32,10 @@ describe("v1.24.17 single capture and matched zero-copy", () => {
     const capture = await readText("streamer/internal/capture/dxgi_windows.go");
     const labels = await readText("streamer/internal/capture/labels_windows.go");
     expect(labels).toContain("func outputOwnerLUIDs");
-    expect(capture).toContain("outputOwnedByOtherAdapter");
-    expect(capture).toContain("claim(true)");
-    expect(capture).toContain("claim(false)");
+    expect(labels).toContain("TargetInfo.AdapterID");
+    expect(capture).toContain("AssignMonitorAdapters");
+    expect(capture).toContain("IDXGIOutput6");
+    expect(capture).toContain("findOutputOnAdapter");
   });
 
   it("shows the CPU-copy reason on a hardware tile", () => {

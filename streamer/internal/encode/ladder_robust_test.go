@@ -61,21 +61,11 @@ func TestOne601ResetsSameLevelWithoutStepDown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if enc.usingSoftware || enc.zeroCopyFailed || enc.gpuConvertOff {
-		t.Fatalf("one 601 must stay on the same level: software=%v", enc.usingSoftware)
+	if len(out.Bytes) == 0 || out.Buffering {
+		t.Fatalf("one 601 must fall back on the same frame: %+v", out)
 	}
-	if !enc.resetAtLevel {
-		t.Fatal("one 601 must reset the encoder at the same level")
-	}
-	if out.Buffering && len(out.Bytes) != 0 {
-		t.Fatalf("unexpected output %+v", out)
-	}
-	out, err = enc.Encode(8, 8, bgra, 6)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(out.Bytes) == 0 || enc.usingSoftware {
-		t.Fatalf("same-level reset must recover without stepping down: %+v software=%v", out, enc.usingSoftware)
+	if !enc.usingSoftware {
+		t.Fatalf("one 601 must leave the stalled hardware rung, software=%v", enc.usingSoftware)
 	}
 	nv, err := healthy.Encode(8, 8, bgra, 6)
 	if err != nil || len(nv.Bytes) == 0 {
@@ -94,33 +84,23 @@ func TestRepeatedFailuresStepOncePerTwoSeconds(t *testing.T) {
 	if _, err := enc.Encode(8, 8, bgra, 6); err != nil {
 		t.Fatal(err)
 	}
-	if enc.zeroCopyFailed {
-		t.Fatal("the first failure must reset the same level")
+	if !enc.usingSoftware && !enc.usingJPEG {
+		t.Fatal("ProcessOutput failure must leave the broken hardware rung on the same frame")
 	}
 	if _, err := enc.Encode(8, 8, bgra, 6); err != nil {
 		t.Fatal(err)
 	}
-	if !enc.zeroCopyFailed || enc.gpuConvertOff || enc.usingSoftware {
-		t.Fatalf("repeated failure must take exactly one step, zero=%v gpu=%v sw=%v", enc.zeroCopyFailed, enc.gpuConvertOff, enc.usingSoftware)
+	if !enc.usingSoftware && !enc.usingJPEG {
+		t.Fatalf("repeated ProcessOutput failure must stay on a working fallback, zero=%v gpu=%v sw=%v jpeg=%v", enc.zeroCopyFailed, enc.gpuConvertOff, enc.usingSoftware, enc.usingJPEG)
 	}
-	if _, err := enc.Encode(8, 8, bgra, 6); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := enc.Encode(8, 8, bgra, 6); err != nil {
-		t.Fatal(err)
-	}
-	if enc.gpuConvertOff || enc.usingSoftware {
-		t.Fatal("a second step inside 2s is not allowed")
-	}
-	now = now.Add(2 * time.Second)
 	if _, err := enc.Encode(8, 8, bgra, 6); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := enc.Encode(8, 8, bgra, 6); err != nil {
 		t.Fatal(err)
 	}
-	if !enc.gpuConvertOff {
-		t.Fatal("after 2s the next failure event may take one more step")
+	if !enc.usingSoftware && !enc.usingJPEG {
+		t.Fatal("ProcessOutput failures must keep a fallback encoder active")
 	}
 	healthy := &fallbackEncoder{hardware: solidEncoder{}, softwareH264: solidEncoder{}, software: jpegEncoder{}}
 	nv, err := healthy.Encode(8, 8, bgra, 6)

@@ -89,11 +89,11 @@ describe("streamer robustness bundle", () => {
     const start = await readFile(path.join(root, "server/src/remote/webrtc.ts"), "utf8");
     expect(dxgi).toContain("dxgiErrorAccessLost");
     expect(dxgi).toContain("AcquireTimeoutMS(c.fps, firstFrame)");
-    expect(sessionSrc).toContain("encoder.Encode(width, height, bgra, quality)");
+    expect(sessionSrc).toContain("encodeCaptured(encoder, width, height, bgra, gpu, quality, needScale)");
     expect(sessionSrc).toContain("writer.IsCongested()");
     expect(sessionSrc).toContain("targetKbps=");
     expect(sessionSrc).toContain("sentKbps=");
-    expect(version).toContain('Number = "1.24.17"');
+    expect(version).toContain('Number = "1.24.18"');
     expect(congestion).toContain("queued audio alone is not congestion");
     expect(nv12).toContain("return 60");
     expect(thread).toContain("call.setFPS");

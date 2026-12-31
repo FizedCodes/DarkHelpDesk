@@ -105,10 +105,18 @@ func TestHardwareBlacklistSkipsStepUp(t *testing.T) {
 	now := time.Now()
 	enc.clock = func() time.Time { return now }
 	bgra := make([]byte, 8*8*4)
-	for i := 0; i < 4; i++ {
-		if _, err := enc.Encode(8, 8, bgra, 6); err != nil {
-			t.Fatal(err)
-		}
+	if _, err := enc.Encode(8, 8, bgra, 6); err != nil {
+		t.Fatal(err)
+	}
+	if !enc.usingSoftware {
+		t.Fatal("ProcessOutput failure must fall back on the same frame")
+	}
+	now = now.Add(30 * time.Second)
+	if _, err := enc.Encode(8, 8, bgra, 6); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := enc.Encode(8, 8, bgra, 6); err != nil {
+		t.Fatal(err)
 	}
 	if !enc.usingSoftware || !enc.matchedBanned {
 		t.Fatalf("two hardware failures must blacklist the MFT and fall back, software=%v banned=%v fails=%d", enc.usingSoftware, enc.matchedBanned, enc.matchedHWFails)

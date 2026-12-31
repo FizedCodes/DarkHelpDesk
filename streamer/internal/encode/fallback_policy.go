@@ -104,6 +104,15 @@ func (e *fallbackEncoder) noteFailureLocked(encoder Encoder, width, height int, 
 		e.noteStepUpResultLocked(false)
 		return Encoded{Codec: "h264", Buffering: true, Width: width, Height: height}, nil
 	}
+	if ImmediateFallbackError(why) {
+		// ProcessOutput / MFT timeout must not stall the tile. Leave this rung
+		// now and encode the same frame on the next working encoder.
+		e.resetAtLevel = true
+		e.lastStepAt = time.Time{}
+		if len(src) > 0 {
+			return e.stepDownUntilOutputLocked(encoder, width, height, src, quality)
+		}
+	}
 	if !e.resetAtLevel {
 		e.resetSameLevelLocked(why)
 		return Encoded{Codec: "h264", Buffering: true, Width: width, Height: height}, nil
@@ -118,6 +127,12 @@ func (e *fallbackEncoder) noteFailureLocked(encoder Encoder, width, height int, 
 
 func isPersistentMFTError(why string) bool {
 	return containsAny(why, "0x8000ffff", "0x8000FFFF", "E_UNEXPECTED", "ProcessOutput", "ProcessInput")
+}
+
+// ImmediateFallbackError is true for encoder faults that must leave the current
+// rung on the same frame: ProcessOutput failure, async MFT timeout, E_UNEXPECTED.
+func ImmediateFallbackError(why string) bool {
+	return isPersistentMFTError(why) || containsAny(why, "timed out waiting for MFT event", "MFT event 601")
 }
 
 func containsAny(s string, parts ...string) bool {
@@ -248,6 +263,29 @@ func (e *fallbackEncoder) stepDownLocked(encoder Encoder, srcW, srcH int, src []
 	e.reason = why
 	e.levelFails = append(e.levelFails, e.now())
 	return Encoded{Codec: "h264", Buffering: true, Width: srcW, Height: srcH}, nil
+}
+
+func (e *fallbackEncoder) stepDownUntilOutputLocked(encoder Encoder, srcW, srcH int, src []byte, quality int) (Encoded, error) {
+	var last Encoded
+	for step := 0; step < 5; step++ {
+		e.lastStepAt = time.Time{}
+		out, err := e.stepDownLocked(encoder, srcW, srcH, src, quality)
+		last = out
+		if err != nil {
+			return out, err
+		}
+		if len(out.Bytes) > 0 && !out.Buffering {
+			return out, nil
+		}
+		if e.usingJPEG {
+			break
+		}
+		encoder = e.activeH264()
+	}
+	if last.Codec == "" {
+		last = Encoded{Codec: "h264", Buffering: true, Width: srcW, Height: srcH}
+	}
+	return last, nil
 }
 
 func (e *fallbackEncoder) logStepLocked(step, reason string) {

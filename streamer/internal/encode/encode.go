@@ -372,10 +372,10 @@ func (e *fallbackEncoder) acceptOutputLocked(out Encoded) (Encoded, error) {
 	e.encodedCount++
 	e.noteShareOrReadbackFPSLocked()
 	e.noteOutputProgressLocked()
-	if !e.matchedBanned {
+	if e.ladder.Rung == RungMatchedHWCPU && !e.usingSoftware && !e.matchedBanned {
 		e.matchedHWFails = 0
 	}
-	if !e.otherBanned {
+	if e.ladder.Rung == RungOtherHWCPU && !e.otherBanned {
 		e.otherHWFails = 0
 	}
 	e.levelFails = nil
@@ -522,16 +522,22 @@ func (e *fallbackEncoder) Path() string {
 	}
 	if e.ladder.Rung == RungOtherHWCPU && e.otherHW != nil {
 		if reporter, ok := e.otherHW.(PathReporter); ok {
-			if path := reporter.Path(); path != "" {
+			if path := reporter.Path(); path != "" && path != PendingPath {
 				return path
 			}
 		}
 		return e.ladder.PathLabel(e.hwName)
 	}
 	if reporter, ok := e.hardware.(PathReporter); ok {
-		if path := reporter.Path(); path != "" {
+		if path := reporter.Path(); path != "" && path != PendingPath {
 			return path
 		}
+	}
+	if e.hwName != "" {
+		return e.ladder.PathLabel(e.hwName)
+	}
+	if e.encodedCount > 0 {
+		return e.ladder.PathLabel(e.hwName)
 	}
 	return e.ladder.PathLabel(e.hwName)
 }

@@ -205,6 +205,9 @@ func (e *mfEncoder) SetGPUConvert(enabled bool) {
 }
 
 func (e *mfEncoder) Path() string {
+	if e.hwName != "" {
+		return shortHWPath(e.hwName)
+	}
 	if e.hardware {
 		return shortHWPath(e.hwName)
 	}
@@ -457,6 +460,8 @@ func (e *mfEncoder) ResetEncoder() {
 	}
 	e.forceKey = true
 	e.needInputTimeouts = 0
+	e.needInputCount = 0
+	e.haveOutputCount = 0
 	e.width, e.height = 0, 0
 	if e.softwareOnly || !e.hardware {
 		e.releaseD3D()
@@ -740,7 +745,9 @@ func (e *mfEncoder) encodeNV12(nv12 []byte, key bool) ([]byte, error) {
 	e.annexBuf = e.annexBuf[:0]
 	maxDrain := 4
 	if e.async {
-		maxDrain = 2
+		// Async MFTs require METransformHaveOutput before every ProcessOutput.
+		// A second ProcessOutput without another HaveOutput returns E_UNEXPECTED.
+		maxDrain = 1
 	}
 	for i := 0; i < maxDrain; i++ {
 		var outSample uintptr

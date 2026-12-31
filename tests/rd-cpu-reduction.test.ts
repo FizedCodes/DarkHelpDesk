@@ -16,7 +16,7 @@ describe("remote CPU reduction bundle", () => {
     expect(dxgi).toContain("CaptureMonitors");
     expect(dxgi).toContain("AcquireTimeoutMS(c.fps, firstFrame)");
     expect(session).toContain("CaptureMonitors(monitor)");
-    expect(session).toContain("encoder.Encode(width, height, bgra, quality)");
+    expect(session).toContain("encodeCaptured(encoder, width, height, bgra, gpu, quality, needScale)");
     expect(dxgi).not.toContain("friend PC");
   });
 

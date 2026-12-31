@@ -43,14 +43,14 @@ describe("v1.24.0 parallel monitors and GPU zero-copy", () => {
   });
 
   it("bumps the app and streamer to 1.24.0 and keeps the serial fallback", async () => {
-    expect(APP_VERSION).toBe("1.24.17");
+    expect(APP_VERSION).toBe("1.24.18");
     const version = await readFile(path.join(root, "streamer/internal/version/version.go"), "utf8");
     const session = await readFile(path.join(root, "streamer/internal/session/session.go"), "utf8");
     const pipeline = await readFile(path.join(root, "streamer/internal/session/pipeline.go"), "utf8");
     const flags = await readFile(path.join(root, "streamer/internal/flags/flags.go"), "utf8");
-    expect(version).toContain('Number = "1.24.17"');
+    expect(version).toContain('Number = "1.24.18"');
     expect(session).toContain("pumpMediaSerial");
-    expect(session).toContain("encoder.Encode(width, height, bgra, quality)");
+    expect(session).toContain("encodeCaptured(encoder, width, height, bgra, gpu, quality, needScale)");
     expect(pipeline).toContain("pumpMediaParallel");
     expect(pipeline).toContain("LockOSThread");
     expect(flags).toContain("DHD_PARALLEL_MONITORS");

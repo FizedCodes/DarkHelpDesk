@@ -51,6 +51,6 @@ describe("v1.23.1 flag query, idle verify, and timings", () => {
     expect(session).toContain("viewer-stats");
     expect(session).toContain("StreamerMs:");
     expect(session).not.toContain("StreamerMs:     0");
-    expect(APP_VERSION).toBe("1.24.17");
+    expect(APP_VERSION).toBe("1.24.18");
   });
 });
