@@ -130,3 +130,13 @@ func CompleteCaptureChunks(availableSamples, chunkSamples, maxChunks int) int {
 	}
 	return n
 }
+
+// DesktopChunkCount is how many 20 ms chunks one desktop tick emits. A tick on
+// time emits one chunk; extra chunks only drain whole chunks a late tick left behind.
+func DesktopChunkCount(availableSamples int) int {
+	n := CompleteCaptureChunks(availableSamples, CanonicalChunkFrames*CanonicalChannels, CatchUpMaxChunks)
+	if n == 0 {
+		return 1
+	}
+	return n
+}

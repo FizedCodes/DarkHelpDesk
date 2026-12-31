@@ -184,37 +184,6 @@ func TestMicBoostSoftClipKnee(t *testing.T) {
 	}
 }
 
-func TestDesktopDriftCorrectionKeepsOverflowNearZero(t *testing.T) {
-	var fifo SampleFIFO
-	target := CanonicalChunkFrames * CanonicalChannels * 4
-	overflows := 0
-	for tick := 0; tick < 400; tick++ {
-		chunk := make([]int16, CanonicalChunkFrames*CanonicalChannels+4)
-		fifo.Push(chunk)
-		fifo.CorrectDesktopDrift(target)
-		if fifo.Len() > SampleFIFOMaxSamples {
-			overflows++
-		}
-		_ = fifo.TakeFrames(CanonicalChunkFrames)
-	}
-	if fifo.Overflows != 0 || overflows != 0 {
-		t.Fatalf("drift correction let overflow grow: overflows=%d len=%d", fifo.Overflows, fifo.Len())
-	}
-	if fifo.Len() > target*2 {
-		t.Fatalf("fifo stayed too full: %d", fifo.Len())
-	}
-
-	var slow SampleFIFO
-	for tick := 0; tick < 80; tick++ {
-		slow.Push(make([]int16, CanonicalChunkFrames*CanonicalChannels-4))
-		slow.CorrectDesktopDrift(target)
-		_ = slow.TakeFrames(CanonicalChunkFrames)
-	}
-	if slow.Len() == 0 {
-		t.Fatal("slow clock insert left the fifo empty")
-	}
-}
-
 func TestSampleFIFODropsOldestPastCap(t *testing.T) {
 	var fifo SampleFIFO
 	first := make([]int16, SampleFIFOMaxSamples)

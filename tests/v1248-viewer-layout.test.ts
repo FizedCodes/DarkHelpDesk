@@ -178,7 +178,7 @@ describe("v1.24.8 viewer layout, scroll room, and zoom hold", () => {
     expect(drawn).toBe(true);
   });
 
-  it("fades concealment to silence and resyncs a stuck audio buffer", async () => {
+  it("fades concealment to silence and never loops the last chunk", () => {
     expect(concealHeldSample(0.8, 20)).toBeGreaterThan(0);
     expect(concealHeldSample(0.8, 60)).toBe(0);
     let held = 0.8;
@@ -193,35 +193,15 @@ describe("v1.24.8 viewer layout, scroll room, and zoom hold", () => {
     const heard: number[] = [];
     for (let i = 0; i < 48000 * 0.08; i += 1) heard.push(buffer.pullFrame().left);
     expect(heard.slice(Math.ceil(48000 * 0.06)).every((sample) => sample === 0)).toBe(true);
-    for (let i = 0; i < 48000 * 0.6; i += 1) buffer.pullFrame();
-    expect(Math.abs(buffer.holdL)).toBe(0);
-    expect(buffer.resyncs).toBeGreaterThan(0);
-    expect(shouldResyncAudio({ concealMs: 600, underrunMs: 0, overflowMs: 0, playbackStuckMs: 0, packetsArriving: true })).toBe(true);
-    expect(shouldResyncAudio({ concealMs: 0, underrunMs: 0, overflowMs: 0, playbackStuckMs: 600, packetsArriving: true })).toBe(true);
-    expect(shouldResyncAudio({ concealMs: 0, underrunMs: 0, overflowMs: 600, playbackStuckMs: 0, packetsArriving: true })).toBe(true);
     expect(jitterTargetMs(2, 40)).toBeLessThanOrEqual(80);
     expect(jitterTargetMs(40, 300)).toBeGreaterThan(80);
     expect(jitterTargetMs(4, 306)).toBeGreaterThan(80);
-    expect(PCM_WORKLET_JITTER_SOURCE).toContain("this.concealMs >= 60");
-    expect(PCM_WORKLET_JITTER_SOURCE).toContain("rtt > 150");
-    expect(PCM_WORKLET_JITTER_SOURCE).toContain("this.overflowMs > 500");
-    const audio = await readFile(path.join(root, "client/src/webrtcAudio.ts"), "utf8");
-    expect(audio).toContain('console.info("audio resync")');
+  });
 
-    const overflowing = new AdaptiveJitterBuffer(48000, 80);
-    const chunk = new Float32Array(960);
-    chunk.fill(0.2);
-    for (let i = 0; i < 40; i += 1) overflowing.push(chunk, 1000 + i * 20);
-    expect(overflowing.resyncs).toBeGreaterThan(0);
-
-    const clock = { sampleRate: 48000, currentTime: 0 };
-    const processors: Record<string, new () => {
-      port: { onmessage: ((event: { data: unknown }) => void) | null; messages: unknown[]; postMessage: (msg: unknown) => void };
-      process: (inputs: unknown, outputs: Float32Array[][]) => boolean;
-      pull: () => void;
-      primed: boolean;
-      playedSamples: number;
-    }> = {};
+  it("trims viewer overflow in place and resyncs only after a 1 s stall, at most every 10 s", () => {
+    expect(PCM_WORKLET_JITTER_SOURCE).toContain("trimHead(excess)");
+    expect(PCM_WORKLET_JITTER_SOURCE).not.toContain("this.overflowMs");
+    const clock = { sampleRate: 48000, currentTime: 1 };
     class FakeProcessor {
       port = {
         onmessage: null as ((event: { data: unknown }) => void) | null,
@@ -231,55 +211,62 @@ describe("v1.24.8 viewer layout, scroll room, and zoom hold", () => {
         },
       };
     }
+    type Worklet = { port: FakeProcessor["port"]; process: (inputs: unknown, outputs: Float32Array[][]) => boolean; queuedSamples: number; trims: number };
+    const registry: Record<string, new () => Worklet> = {};
     const load = new Function("clock", "AudioWorkletProcessor", "registerProcessor", `with (clock) { ${PCM_WORKLET_JITTER_SOURCE} }`);
-    load(clock, FakeProcessor, (name: string, cls: (typeof processors)[string]) => {
-      processors[name] = cls;
+    load(clock, FakeProcessor, (name: string, cls: new () => Worklet) => {
+      registry[name] = cls;
     });
-    const Processor = processors["dhd-pcm-jitter"];
-    expect(Processor).toBeTruthy();
-    const worklet = new Processor!();
-    const packet = new Float32Array(960);
-    packet.fill(0.4);
-    for (let i = 0; i < 8; i += 1) {
-      clock.currentTime = i * 0.02;
-      worklet.port.onmessage?.({ data: packet });
-    }
-    const quantum = 128;
-    const played: number[] = [];
-    for (let step = 0; step < 30; step += 1) {
-      clock.currentTime = 0.16 + step * (quantum / 48000);
-      const left = new Float32Array(quantum);
-      const right = new Float32Array(quantum);
-      worklet.process([], [[left, right]]);
-      played.push(...left);
-    }
-    expect(played.some((sample) => sample !== 0)).toBe(true);
-    const concealed: number[] = [];
-    for (let step = 0; step < 40; step += 1) {
-      clock.currentTime = 0.24 + step * (quantum / 48000);
-      const left = new Float32Array(quantum);
-      const right = new Float32Array(quantum);
-      worklet.process([], [[left, right]]);
-      concealed.push(...left);
-    }
-    const silentFrom = Math.ceil(48000 * 0.06);
-    expect(concealed.slice(silentFrom).every((sample) => sample === 0)).toBe(true);
-    expect(concealed.slice(0, 200).some((sample) => Math.abs(sample) > 0 && Math.abs(sample) < 0.4)).toBe(true);
+    const Processor = registry["dhd-pcm-jitter"]!;
+    const packet = new Float32Array(960 * 2).fill(0.4);
+    const resyncCount = (worklet: Worklet) => worklet.port.messages.filter((msg) => Boolean(msg && (msg as { resync?: boolean }).resync)).length;
 
-    const stuck = new Processor!();
-    for (let i = 0; i < 8; i += 1) {
-      clock.currentTime = i * 0.02;
-      stuck.port.onmessage?.({ data: packet });
-    }
-    clock.currentTime = 0.2;
-    stuck.process([], [[new Float32Array(quantum), new Float32Array(quantum)]]);
-    stuck.pull = () => undefined;
-    for (let step = 0; step < 220; step += 1) {
-      clock.currentTime = 0.22 + step * 0.02;
-      stuck.port.onmessage?.({ data: packet });
-      stuck.process([], [[new Float32Array(quantum), new Float32Array(quantum)]]);
-    }
-    expect(stuck.port.messages.some((msg) => Boolean(msg && typeof msg === "object" && (msg as { resync?: boolean }).resync))).toBe(true);
+    const overflowing = new Processor();
+    for (let i = 0; i < 40; i += 1) overflowing.port.onmessage?.({ data: packet });
+    expect(overflowing.trims).toBeGreaterThan(0);
+    expect(resyncCount(overflowing)).toBe(0);
+    expect(overflowing.queuedSamples).toBeGreaterThan(0);
+    expect(overflowing.queuedSamples).toBeLessThanOrEqual(Math.round(48000 * 0.3) * 2);
+
+    const worklet = new Processor();
+    let t = 1;
+    const quantum = 128;
+    const run = (seconds: number, feed: () => void) => {
+      const end = t + seconds;
+      let nextFeed = t;
+      while (t < end) {
+        if (t >= nextFeed - 1e-9) {
+          feed();
+          nextFeed += 0.02;
+        }
+        clock.currentTime = t;
+        worklet.process([], [[new Float32Array(quantum), new Float32Array(quantum)]]);
+        t += quantum / 48000;
+      }
+    };
+    const real = () => worklet.port.onmessage?.({ data: packet });
+    const silent = () => worklet.port.onmessage?.({ data: new Float32Array(0) });
+    for (let i = 0; i < 4; i += 1) real();
+    run(2, silent);
+    expect(resyncCount(worklet)).toBe(1);
+    for (let i = 0; i < 4; i += 1) real();
+    run(8, silent);
+    expect(resyncCount(worklet)).toBe(1);
+    run(1.5, silent);
+    expect(resyncCount(worklet)).toBe(2);
+  });
+
+  it("keeps the audio resync guard and reports to the host every 10 s", async () => {
+    expect(shouldResyncAudio({ concealMs: 1500, playbackStuckMs: 0, packetsArriving: true, sinceLastResyncMs: 5000 })).toBe(false);
+    expect(shouldResyncAudio({ concealMs: 900, playbackStuckMs: 0, packetsArriving: true, sinceLastResyncMs: 20000 })).toBe(false);
+    expect(shouldResyncAudio({ concealMs: 1500, playbackStuckMs: 0, packetsArriving: true, sinceLastResyncMs: 10000 })).toBe(true);
+    expect(shouldResyncAudio({ concealMs: 0, playbackStuckMs: 1200, packetsArriving: true, sinceLastResyncMs: 10000 })).toBe(true);
+    expect(shouldResyncAudio({ concealMs: 1500, playbackStuckMs: 0, packetsArriving: false, sinceLastResyncMs: 10000 })).toBe(false);
+    const audio = await readFile(path.join(root, "client/src/webrtcAudio.ts"), "utf8");
+    expect(audio).toContain('console.info("audio resync")');
+    const session = await readFile(path.join(root, "client/src/webrtcSession.ts"), "utf8");
+    expect(session).toContain("audioReport: true");
+    expect(session).toContain("Date.now() - audioReportAt >= 10000");
   });
 
   it("bumps the viewer to 1.24.8", async () => {

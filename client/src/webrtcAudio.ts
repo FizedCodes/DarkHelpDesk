@@ -481,6 +481,11 @@ registerProcessor("${PCM_WORKLET_NAME}", DhdPcmRingProcessor);
 `;
 
 export const PCM_WORKLET_JITTER_SOURCE = `
+const DHD_XFADE_FRAMES = 240;
+const DHD_STALL_MS = 1000;
+const DHD_RESYNC_MIN_MS = 10000;
+const DHD_ARRIVAL_MS = 200;
+const DHD_TRIM_CEILING_MS = 150;
 class DhdPcmJitterProcessor extends AudioWorkletProcessor {
   constructor() {
     super();
@@ -489,6 +494,8 @@ class DhdPcmJitterProcessor extends AudioWorkletProcessor {
     this.primed = false;
     this.holdL = 0;
     this.holdR = 0;
+    this.outL = 0;
+    this.outR = 0;
     this.targetMs = 60;
     this.jitterMs = 0;
     this.lastArrival = 0;
@@ -496,26 +503,21 @@ class DhdPcmJitterProcessor extends AudioWorkletProcessor {
     this.concealedGaps = 0;
     this.concealMs = 0;
     this.resyncs = 0;
+    this.trims = 0;
     this.playedSamples = 0;
     this.lastPlayed = 0;
-    this.stuckSince = 0;
-    this.overflowMs = 0;
-    this.lastOverflowAt = 0;
+    this.stallSince = 0;
+    this.lastResyncAt = -Infinity;
+    this.xfadeLeft = 0;
+    this.xfadeL = 0;
+    this.xfadeR = 0;
     this.rttMs = 0;
     this.reportAt = 0;
     this.maxSamples = Math.round(sampleRate * 0.3) * 2;
     this.port.onmessage = (event) => {
       if (!event.data) return;
       if (event.data.flush) {
-        this.queue = [];
-        this.queuedSamples = 0;
-        this.primed = false;
-        this.holdL = 0;
-        this.holdR = 0;
-        this.concealMs = 0;
-        this.stuckSince = 0;
-        this.overflowMs = 0;
-        this.lastOverflowAt = 0;
+        this.clearQueue();
         return;
       }
       if (typeof event.data.rttMs === "number") {
@@ -535,29 +537,52 @@ class DhdPcmJitterProcessor extends AudioWorkletProcessor {
       this.lastArrival = now;
       this.queue.push(chunk);
       this.queuedSamples += chunk.length;
-      let dropped = false;
-      while (this.queuedSamples > this.maxSamples && this.queue.length > 1) {
-        const oldest = this.queue.shift();
-        this.queuedSamples -= oldest.length;
-        dropped = true;
-      }
-      if (dropped) {
-        const elapsed = this.lastOverflowAt > 0 ? Math.max(1, now - this.lastOverflowAt) : 20;
-        this.overflowMs += elapsed;
-        this.lastOverflowAt = now;
-      } else if (this.lastOverflowAt > 0 && now - this.lastOverflowAt > 250) {
-        this.overflowMs = 0;
-        this.lastOverflowAt = 0;
+      if (this.queuedSamples > this.maxSamples) {
+        const goal = Math.round(sampleRate * Math.min(this.targetMs, DHD_TRIM_CEILING_MS) / 1000) * 2;
+        this.trimHead(this.queuedSamples - goal);
       }
     };
+  }
+  trimHead(excess) {
+    let remaining = Math.max(0, Math.floor(excess / 2) * 2);
+    if (remaining === 0) return;
+    while (remaining > 0 && this.queue.length) {
+      const head = this.queue[0];
+      if (head.length <= remaining) {
+        remaining -= head.length;
+        this.queuedSamples -= head.length;
+        this.queue.shift();
+      } else {
+        this.queue[0] = head.subarray(remaining);
+        this.queuedSamples -= remaining;
+        remaining = 0;
+      }
+    }
+    if (this.queuedSamples < 0) this.queuedSamples = 0;
+    this.trims += 1;
+    this.xfadeLeft = DHD_XFADE_FRAMES;
+    this.xfadeL = this.holdL;
+    this.xfadeR = this.holdR;
+  }
+  clearQueue() {
+    this.queue = [];
+    this.queuedSamples = 0;
+    this.primed = false;
+    this.holdL = 0;
+    this.holdR = 0;
+    this.outL = 0;
+    this.outR = 0;
+    this.concealMs = 0;
+    this.stallSince = 0;
+    this.xfadeLeft = 0;
   }
   fillMs() {
     return (this.queuedSamples / 2 / sampleRate) * 1000;
   }
   pull() {
-    while (this.queue.length && (!this.queue[0] || this.queue[0].length < 2)) this.queue.shift();
+    while (this.queue.length && this.queue[0].length < 2) this.queue.shift();
     const frame = this.queue[0];
-    if (!frame || frame.length < 2) {
+    if (!frame) {
       this.underruns += 1;
       this.concealedGaps += 1;
       this.concealMs += 1000 / sampleRate;
@@ -568,6 +593,8 @@ class DhdPcmJitterProcessor extends AudioWorkletProcessor {
         this.holdL *= 0.82;
         this.holdR *= 0.82;
       }
+      this.outL = this.holdL;
+      this.outR = this.holdR;
       return;
     }
     this.concealMs = 0;
@@ -579,6 +606,16 @@ class DhdPcmJitterProcessor extends AudioWorkletProcessor {
     else this.queue[0] = rest;
     this.queuedSamples -= 2;
     if (this.queuedSamples < 0) this.queuedSamples = 0;
+    let l = this.holdL;
+    let r = this.holdR;
+    if (this.xfadeLeft > 0) {
+      const w = this.xfadeLeft / DHD_XFADE_FRAMES;
+      l = l * (1 - w) + this.xfadeL * w;
+      r = r * (1 - w) + this.xfadeR * w;
+      this.xfadeLeft -= 1;
+    }
+    this.outL = l;
+    this.outR = r;
   }
   process(_inputs, outputs) {
     const output = outputs[0];
@@ -597,26 +634,21 @@ class DhdPcmJitterProcessor extends AudioWorkletProcessor {
     }
     for (let i = 0; i < left.length; i += 1) {
       this.pull();
-      left[i] = this.holdL;
-      right[i] = this.holdR;
+      left[i] = this.outL;
+      right[i] = this.outR;
     }
     const now = currentTime * 1000;
-    if (this.playedSamples === this.lastPlayed && this.lastArrival > 0 && now - this.lastArrival < 200) {
-      if (!this.stuckSince) this.stuckSince = now;
+    if (this.playedSamples === this.lastPlayed) {
+      if (!this.stallSince) this.stallSince = now;
     } else {
-      this.stuckSince = 0;
+      this.stallSince = 0;
       this.lastPlayed = this.playedSamples;
     }
-    if (this.concealMs > 500 || this.overflowMs > 500 || (this.stuckSince && now - this.stuckSince > 500)) {
-      this.queue = [];
-      this.queuedSamples = 0;
-      this.primed = false;
-      this.holdL = 0;
-      this.holdR = 0;
-      this.concealMs = 0;
-      this.stuckSince = 0;
-      this.overflowMs = 0;
-      this.lastOverflowAt = 0;
+    const arriving = this.lastArrival > 0 && now - this.lastArrival < DHD_ARRIVAL_MS;
+    const stalled = arriving && ((this.stallSince && now - this.stallSince > DHD_STALL_MS) || this.concealMs > DHD_STALL_MS);
+    if (stalled && now - this.lastResyncAt >= DHD_RESYNC_MIN_MS) {
+      this.lastResyncAt = now;
+      this.clearQueue();
       this.resyncs += 1;
       this.port.postMessage({ resync: true, underruns: this.underruns, concealedGaps: this.concealedGaps, bufferDepthMs: 0, resyncs: this.resyncs, concealmentMs: 0 });
     }

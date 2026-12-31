@@ -47,7 +47,8 @@ type wasapiCapturer struct {
 	cachedMic      int
 	cachedDetected string
 	autoMix        []*loopClient
-	lastDriftLog   time.Time
+	driftFrames    int
+	driftSince     time.Time
 	notify         *wca.IMMNotificationClient
 	devicesDirty   bool
 	lastMicID      string
@@ -1079,7 +1080,6 @@ func (c *wasapiCapturer) drainCaptureLocked() {
 			} else {
 				item.fifo.Push(DecodeToCanonical(raw, item.format))
 			}
-			c.noteDesktopDrift(item.fifo.CorrectDesktopDrift(CanonicalChunkFrames*CanonicalChannels*4), &item.fifo)
 		}
 	} else {
 		desktop, flags, err := readClient(c.capture, c.loopFormat)
@@ -1091,12 +1091,12 @@ func (c *wasapiCapturer) drainCaptureLocked() {
 			}
 		}
 		c.loopFIFO.EnableConceal(flagsEnabled())
+		decoded := DecodeToCanonical(desktop, c.loopFormat)
 		if flagsEnabled() {
-			c.loopFIFO.Push(DecodeToCanonicalStateful(desktop, c.loopFormat, &c.loopResampler))
-		} else {
-			c.loopFIFO.Push(DecodeToCanonical(desktop, c.loopFormat))
+			decoded = DecodeToCanonicalStateful(desktop, c.loopFormat, &c.loopResampler)
 		}
-		c.noteDesktopDrift(c.loopFIFO.CorrectDesktopDrift(CanonicalChunkFrames*CanonicalChannels*4), &c.loopFIFO)
+		c.loopFIFO.Push(decoded)
+		c.noteDesktopDrift(len(decoded))
 	}
 	if c.captureMicOn && c.micOpen {
 		micRaw, flags, err := readClient(c.micCapture, c.micFormat)
@@ -1168,16 +1168,27 @@ func (c *wasapiCapturer) recoverMicLocked() {
 	}
 }
 
-func (c *wasapiCapturer) noteDesktopDrift(ppm float64, fifo *SampleFIFO) {
-	if time.Since(c.lastDriftLog) < 5*time.Second {
+// noteDesktopDrift measures the loopback device clock against the system clock
+// without changing the audio. Correction is off because inserting or dropping
+// samples on every pass raised the packet rate.
+func (c *wasapiCapturer) noteDesktopDrift(decodedSamples int) {
+	c.driftFrames += decodedSamples / CanonicalChannels
+	if c.driftSince.IsZero() {
+		c.driftSince = time.Now()
 		return
 	}
-	c.lastDriftLog = time.Now()
-	diag.Printf("desktop drift ppm=%.0f fifo=%d overflow=%d", ppm, fifo.Len(), fifo.Overflows)
+	elapsed := time.Since(c.driftSince)
+	if elapsed < 5*time.Second {
+		return
+	}
+	expected := elapsed.Seconds() * CanonicalRate
+	ppm := (float64(c.driftFrames)/expected - 1) * 1_000_000
+	diag.Printf("desktop drift ppm=%.0f fifo=%d overflow=%d", ppm, c.loopFIFO.Len(), c.loopFIFO.Overflows)
+	c.driftFrames = 0
+	c.driftSince = time.Now()
 }
 
 func (c *wasapiCapturer) takeDesktopChunksLocked(master int, muted bool) [][]int16 {
-	chunkSamples := CanonicalChunkFrames * CanonicalChannels
 	available := c.loopFIFO.Len()
 	if len(c.autoMix) > 0 {
 		available = c.autoMix[0].fifo.Len()
@@ -1187,10 +1198,7 @@ func (c *wasapiCapturer) takeDesktopChunksLocked(master int, muted bool) [][]int
 			}
 		}
 	}
-	n := CompleteCaptureChunks(available, chunkSamples, CatchUpMaxChunks)
-	if n == 0 {
-		n = 1
-	}
+	n := DesktopChunkCount(available)
 	out := make([][]int16, 0, n)
 	for i := 0; i < n; i++ {
 		var canonical []int16
