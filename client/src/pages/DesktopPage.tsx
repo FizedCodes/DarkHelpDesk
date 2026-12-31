@@ -2565,8 +2565,13 @@ export function DesktopPage({
                     >
                       {formatMonitorTileLabel({
                         index: monitors.findIndex((row) => row.id === item.id),
-                        fps: liveStats?.monitorStats?.[String(monitors.findIndex((row) => row.id === item.id))]?.fps
-                          ?? liveStats?.fpsByMonitor?.[monitors.findIndex((row) => row.id === item.id)],
+                        fps: (() => {
+                          const index = monitors.findIndex((row) => row.id === item.id);
+                          const reported = liveStats?.monitorStats?.[String(index)]?.fps;
+                          const decoded = liveStats?.fpsByMonitor?.[index];
+                          if ((reported == null || reported <= 0) && decoded != null && decoded > 0) return decoded;
+                          return reported ?? decoded;
+                        })(),
                         cap: liveStats?.fpsCap?.[String(monitors.findIndex((row) => row.id === item.id))],
                         idle: liveStats?.idle?.[String(monitors.findIndex((row) => row.id === item.id))],
                         active: outlineMonitor === monitors.findIndex((row) => row.id === item.id),

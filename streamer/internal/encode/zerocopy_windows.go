@@ -42,6 +42,7 @@ func (e *mfEncoder) EncodeCaptured(width, height int, bgra []byte, texture, devi
 		diag.Printf("convert=GPU zero-copy failed, falling back to readback: %v", err)
 		e.zeroCopyActive = false
 		e.zeroCopyEnabled = false
+		e.ResetEncoder()
 	}
 	if len(bgra) == 0 {
 		return Encoded{}, fmt.Errorf("zero-copy fallback needs a CPU frame")
@@ -188,16 +189,20 @@ func (e *mfEncoder) encodeZeroCopy(width, height int, texture, device uintptr, q
 	}
 	bitrate := BitrateForQualityScaled(slider, e.lowData, width, scale)
 	qualityVsSpeed := QualityVsSpeed(slider)
-	if err := e.bindCaptureDevice(device); err != nil {
-		return Encoded{}, err
-	}
 	capLUID := deviceAdapterLUID(device)
 	if e.captureLUID != 0 && capLUID != 0 && capLUID != e.captureLUID {
 		return Encoded{}, fmt.Errorf("capture device LUID %#x does not match bound adapter %#x", capLUID, e.captureLUID)
 	}
-	if e.transform == 0 || e.width != width || e.height != height || e.qualityVsSpeed != qualityVsSpeed || e.configuredFPS != e.frameRate() {
+	if err := e.bindCaptureDevice(device); err != nil {
+		return Encoded{}, err
+	}
+	fresh := e.transform == 0 || e.width != width || e.height != height || e.qualityVsSpeed != qualityVsSpeed || e.configuredFPS != e.frameRate()
+	if fresh {
 		if err := e.configure(width, height, bitrate, qualityVsSpeed); err != nil {
 			return Encoded{}, err
+		}
+		if e.async && e.needInputCount == 0 {
+			return Encoded{}, fmt.Errorf("timed out waiting for MFT event %d", meTransformNeedInput)
 		}
 	} else if e.bitrate != bitrate {
 		e.bitrateReadback = applyRateControl(e.transform, bitrate)
@@ -254,6 +259,19 @@ func (e *mfEncoder) bindCaptureDevice(device uintptr) error {
 	}
 	if e.d3dDevice == device && e.dxgiManager != 0 {
 		return nil
+	}
+	// Replacing the D3D manager on a streaming async MFT drops METransformNeedInput.
+	// Tear the transform down so configure starts a new stream on the new device.
+	if e.transform != 0 {
+		if e.events != 0 {
+			release(e.events)
+			e.events = 0
+		}
+		release(e.transform)
+		e.transform = 0
+		e.width, e.height, e.bitrate = 0, 0, 0
+		e.needInputCount = 0
+		e.haveOutputCount = 0
 	}
 	e.releaseD3D()
 	var resetToken uint32

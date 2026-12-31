@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"darkhelpdesk/streamer/internal/diag"
+	"darkhelpdesk/streamer/internal/winptr"
 	"unsafe"
 )
 
@@ -320,8 +321,44 @@ func (c *dxgiCapturer) refreshOutputGPU(out *dxgiOutput, timeout uintptr) error 
 		out.width, out.height = width, height
 	}
 	comCall(out.context, 47, out.gpuBGRA, tex) // CopyResource, stays on GPU
+	// Keep a CPU copy beside the GPU texture. A zero-copy MFT timeout must be
+	// able to fall back to the v1.24.15 NVENC readback path on this same frame.
+	if err := c.readbackTextureLocked(out, tex, width, height); err != nil {
+		return err
+	}
 	out.filled = true
 	out.fresh = changed
+	return nil
+}
+
+func (c *dxgiCapturer) readbackTextureLocked(out *dxgiOutput, tex uintptr, width, height int) error {
+	if out.staging == 0 || out.width != width || out.height != height {
+		if out.staging != 0 {
+			release(out.staging)
+			out.staging = 0
+		}
+		staging, err := createStaging(out.device, width, height)
+		if err != nil {
+			return err
+		}
+		out.staging = staging
+	}
+	comCall(out.context, 47, out.staging, tex)
+	var mapped mappedSubresource
+	hr := comCall(out.context, 14, out.staging, 0, 1, 0, uintptr(unsafe.Pointer(&mapped)))
+	if hr != 0 || mapped.PData == 0 {
+		return fmt.Errorf("Map failed 0x%x", hr)
+	}
+	defer comCall(out.context, 15, out.staging, 0)
+	need := width * height * 4
+	if cap(out.cache) < need {
+		out.cache = make([]byte, need)
+	}
+	out.cache = out.cache[:need]
+	src := unsafe.Slice((*byte)(winptr.FromUintptr(mapped.PData)), int(mapped.RowPitch)*height)
+	for y := 0; y < height; y++ {
+		copy(out.cache[y*width*4:(y+1)*width*4], src[y*int(mapped.RowPitch):y*int(mapped.RowPitch)+width*4])
+	}
 	return nil
 }
 

@@ -91,5 +91,6 @@ describe("remote CPU reduction bundle", () => {
     expect(formatLiveStats(30, 1.2, "H.264", snapshot)).toContain("NVENC GPU");
     expect(formatLiveStats(30, 1.2, "H.264", { encodePath: "SW" })).toContain("SW");
     expect(formatLiveStats(24.4, 3.26, "H.264")).toBe("24 FPS · 3.3 Mbps · H.264");
+    expect(formatLiveStats(42, 1.3, "H.264", { fpsByMonitor: { 0: 42, 1: 0 } })).toContain("main 42 FPS");
   });
 });

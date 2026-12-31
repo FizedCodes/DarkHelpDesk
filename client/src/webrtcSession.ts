@@ -380,9 +380,11 @@ export async function attachWebrtcViewer(options: {
       const fpsByMonitor: Record<number, number> = { ...snapshot.fpsByMonitor };
       let total = 0;
       for (const [key, row] of Object.entries(monitorStats)) {
-        if (typeof row.fps === "number") {
+        if (typeof row.fps === "number" && row.fps > 0) {
           fpsByMonitor[Number(key)] = row.fps;
           total += row.fps;
+        } else if (typeof row.fps === "number") {
+          total += fpsByMonitor[Number(key)] ?? 0;
         }
       }
       snapshot.fpsByMonitor = fpsByMonitor;

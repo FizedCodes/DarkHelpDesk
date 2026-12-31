@@ -2280,6 +2280,14 @@ func (s *Server) attachDiag(msg *protocol.Message) {
 		snap := stage.snapshot(now)
 		fps, kbps, idle := SentMonitorStats(s.sentWindow[index], s.sentBytesWin[index], elapsed, s.lastSentAt[index], now)
 		if flags.Current().MonitorStats {
+			// The 1s send window is cleared by this heartbeat. If it is empty
+			// while the rolling stage still has frames this encoder sent, keep
+			// that rate so the tile does not report 0 FPS during fallback.
+			if s.sentWindow[index] == 0 && snap.Sent > 0 {
+				fps = snap.FPS
+				kbps = snap.BitrateKbps
+				idle = false
+			}
 			snap.FPS = fps
 			snap.BitrateKbps = kbps
 			snap.Idle = idle

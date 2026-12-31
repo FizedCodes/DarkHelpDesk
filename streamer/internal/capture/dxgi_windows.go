@@ -876,18 +876,28 @@ func createD3DDeviceOnAdapter(adapter uintptr) (uintptr, uintptr, error) {
 	}
 	var device, context uintptr
 	var level uint32
-	hr, _, _ := create.Call(
-		adapter,
-		driver,
-		0,
-		0x20, // BGRA support
-		0,
-		0,
-		7,
-		uintptr(unsafe.Pointer(&device)),
-		uintptr(unsafe.Pointer(&level)),
-		uintptr(unsafe.Pointer(&context)),
-	)
+	createOn := func(flags uintptr) uintptr {
+		device, context = 0, 0
+		hr, _, _ := create.Call(
+			adapter,
+			driver,
+			0,
+			flags,
+			0,
+			0,
+			7,
+			uintptr(unsafe.Pointer(&device)),
+			uintptr(unsafe.Pointer(&level)),
+			uintptr(unsafe.Pointer(&context)),
+		)
+		return hr
+	}
+	// NVENC zero-copy binds this device to the MFT. The video processor and
+	// async NeedInput path need D3D11_CREATE_DEVICE_VIDEO_SUPPORT.
+	hr := createOn(0x20 | 0x800)
+	if hr != 0 || device == 0 {
+		hr = createOn(0x20)
+	}
 	if hr != 0 || device == 0 {
 		return 0, 0, fmt.Errorf("D3D11CreateDevice 0x%x", hr)
 	}

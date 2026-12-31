@@ -21,11 +21,11 @@ async function readText(relative: string): Promise<string> {
   return readFile(path.join(root, relative), "utf8");
 }
 
-describe("v1.24.16 viewer polish", () => {
-  it("bumps the viewer to 1.24.16", async () => {
-    expect(APP_VERSION).toBe("1.24.16");
+describe("v1.24.17 viewer polish", () => {
+  it("bumps the viewer to 1.24.17", async () => {
+    expect(APP_VERSION).toBe("1.24.17");
     const version = await readText("streamer/internal/version/version.go");
-    expect(version).toContain('Number = "1.24.16"');
+    expect(version).toContain('Number = "1.24.17"');
   });
 
   it("persists Adv statistics and zoom modifier locally", () => {

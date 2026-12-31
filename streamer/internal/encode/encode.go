@@ -303,12 +303,21 @@ func (e *fallbackEncoder) EncodeCaptured(width, height int, bgra []byte, texture
 			if err != nil {
 				why = err.Error()
 			}
-			if len(bgra) == 0 {
-				return e.noteFailureLocked(encoder, width, height, bgra, quality, why)
+			// A zero-copy timeout must not stall the tile. Leave zero-copy now,
+			// reopen the MFT, and encode this frame on the CPU-copy path.
+			e.zeroCopyFailed = true
+			e.fallbackReason = "zero-copy failed: " + why
+			e.reason = e.fallbackReason
+			SetZeroCopy(encoder, false)
+			SetZeroCopy(e.hardware, false)
+			if resetter, ok := encoder.(interface{ ResetEncoder() }); ok {
+				resetter.ResetEncoder()
 			}
-			// Stay on this monitor's CPU path for the retry of a transient GPU failure
-			// only after the ladder has actually left zero-copy.
-			return e.noteFailureLocked(encoder, width, height, bgra, quality, why)
+			diag.Printf("zero-copy failed, falling back to CPU copy: %s", why)
+			if len(bgra) == 0 {
+				return e.noteFailureLocked(encoder, width, height, bgra, quality, e.fallbackReason)
+			}
+			return e.encodeH264Locked(encoder, width, height, bgra, quality, true)
 		}
 		if len(bgra) == 0 {
 			return e.noteFailureLocked(encoder, width, height, bgra, quality, "CPU frame unavailable")
@@ -448,14 +457,12 @@ func (e *fallbackEncoder) BindAdapter(luid uint64, vendor uint32) {
 	changed := e.captureLUID != luid || e.captureVendor != vendor
 	e.captureLUID = luid
 	e.captureVendor = vendor
-	if changed && luid != 0 {
-		// A software rung or a zero-copy miss from before the capture adapter
-		// was known must not stick after the owning adapter is bound.
+	// A live zero-copy timeout stays latched. Rebinding must not retry it.
+	if changed && luid != 0 && !e.zeroCopyFailed {
 		e.usingSoftware = false
 		e.usingJPEG = false
 		e.ladder.Rung = RungMatchedHWCPU
 		e.ladder.MatchedFailed = false
-		e.zeroCopyFailed = false
 		e.fallbackReason = ""
 		e.reason = ""
 	}
@@ -732,6 +739,18 @@ func (e *fallbackEncoder) Watchdog() bool {
 	}
 	if progressAt.IsZero() || now.Sub(progressAt) < levelGrace {
 		return false
+	}
+	if now.Sub(progressAt) >= 2*time.Second {
+		e.fallbackReason = "encode watchdog: no output for 2s"
+		e.reason = e.fallbackReason
+		e.needKeyframe = true
+		e.recoveryBusy = true
+		e.resetSameLevelLocked("watchdog 2s")
+		if e.canStepDownLocked(now) {
+			e.pendingStepDown = true
+		}
+		diag.Printf("ladder watchdog 2s: submitted=%d encoded=%d", e.submittedCount, e.encodedCount)
+		return true
 	}
 	e.fallbackReason = "encode watchdog: captured frames advanced without output"
 	e.reason = e.fallbackReason

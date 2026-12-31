@@ -54,7 +54,8 @@ export function formatLiveStats(
     : "";
   const perMonitor = layout ? "" : formatMonitorFps(extra?.fpsByMonitor, extra?.monitorPaths, extra?.fpsCap, extra?.idle, extra?.activeMonitor);
   const overall = displayOverallFps(fps, extra?.fpsByMonitor);
-  const base = `${overall} FPS${perMonitor} · ${mbps.toFixed(1)} Mbps · ${codec}${path}${capture}${version}`;
+  const fpsLabel = Object.keys(extra?.fpsByMonitor ?? {}).length > 1 ? `main ${overall} FPS` : `${overall} FPS`;
+  const base = `${fpsLabel}${perMonitor} · ${mbps.toFixed(1)} Mbps · ${codec}${path}${capture}${version}`;
   if (extra?.received == null && extra?.decoded == null) {
     return base;
   }
