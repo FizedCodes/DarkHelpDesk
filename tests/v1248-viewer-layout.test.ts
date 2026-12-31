@@ -278,7 +278,7 @@ describe("v1.24.8 viewer layout, scroll room, and zoom hold", () => {
 
   it("keeps the player under the viewport minus the bottom margin and the controls in two bars", async () => {
     const page = await readFile(path.join(root, "client/src/pages/DesktopPage.tsx"), "utf8");
-    expect(page).toContain("const playerAvailableHeight = Math.max(160, viewportHeight - viewBarHeight - clampBottomMargin(bottomMargin));");
+    expect(page).toContain("const playerAvailableHeight = Math.max(160, viewportHeight - (theaterPlayer ? stageTop : viewBarHeight) - clampBottomMargin(bottomMargin));");
     expect(page).toContain("availableHeight: playerAvailableHeight");
     const capped = playerFitSize({ containerWidth: 1600, availableHeight: 900 - 190, aspect: 16 / 9 });
     expect(capped.height).toBeLessThanOrEqual(710);

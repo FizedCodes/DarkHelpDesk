@@ -98,6 +98,24 @@ describe("v1.24.10 Remote Desktop layout repair", () => {
     expect(page).toContain("const measure = () => setViewBarHeight(node.offsetHeight);");
   });
 
+  it("theater mode puts the player first and fits it above the bottom margin measured from its own top", async () => {
+    const page = await readPage();
+    const css = await readFile(path.join(root, "client/src/index.css"), "utf8");
+    expect(page).toContain('${theaterMode ? "rd-theater" : ""}');
+    expect(page).toContain("const measureStageTop = useCallback(() => {");
+    expect(page).toContain("setStageTop(Math.round(node.getBoundingClientRect().top + scrollOffsetAbove(node)));");
+    expect(page).toContain('window.addEventListener("resize", measureStageTop);');
+    expect(css).toMatch(/\.desktop-page\.rd-player-first\.rd-theater > \.desktop-stage \{[^}]*order:\s*0/s);
+    expect(css).toMatch(/\.desktop-page\.rd-player-first\.rd-theater > \.rd-top-bar \{[^}]*order:\s*1/s);
+    const viewport = 1080;
+    const stageTop = 60;
+    const bottomMargin = 190;
+    const size = playerFitSize({ containerWidth: 1897, availableHeight: viewport - stageTop - bottomMargin, aspect: 16 / 9 });
+    expect(stageTop + size.height).toBeLessThanOrEqual(viewport - bottomMargin);
+    expect(size.width * 9).toBe(size.height * 16);
+    expect(size.width).toBeLessThan(1897);
+  });
+
   it("bumps the app and streamer to 1.24.10", async () => {
     expect(APP_VERSION).toBe("1.24.10");
     const version = await readFile(path.join(root, "streamer/internal/version/version.go"), "utf8");

@@ -686,6 +686,15 @@ select {
   order: 3;
 }
 
+.desktop-page.rd-player-first.rd-theater > .desktop-stage-loader,
+.desktop-page.rd-player-first.rd-theater > .desktop-stage {
+  order: 0;
+}
+
+.desktop-page.rd-player-first.rd-theater > .rd-top-bar {
+  order: 1;
+}
+
 .desktop-scroll-room {
   flex: 0 0 auto;
   width: 100%;

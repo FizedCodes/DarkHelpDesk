@@ -1,5 +1,5 @@
 import RFB from "@novnc/novnc";
-import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { useLocation } from "react-router-dom";
 import { api, archiveRawUrl } from "../api";
@@ -95,6 +95,13 @@ interface VncProgress {
 
 type SessionStatus = "Idle" | "Connecting" | "Live" | "Stalled" | "Disconnected";
 type Engine = "webrtc" | "vnc";
+
+function scrollOffsetAbove(el: HTMLElement): number {
+  for (let node = el.parentElement; node; node = node.parentElement) {
+    if (/(auto|scroll)/.test(getComputedStyle(node).overflowY)) return node.scrollTop;
+  }
+  return window.scrollY;
+}
 
 export function DesktopPage({
   popout = false,
@@ -200,8 +207,10 @@ export function DesktopPage({
   const [viewerZoom, setViewerZoom] = useState(1);
   const [stageBox, setStageBox] = useState({ width: 0, height: 0 });
   const [viewBarHeight, setViewBarHeight] = useState(0);
+  const [stageTop, setStageTop] = useState(0);
   const topBarRef = useRef<HTMLDivElement | null>(null);
-  const playerAvailableHeight = Math.max(160, viewportHeight - viewBarHeight - clampBottomMargin(bottomMargin));
+  const theaterPlayer = theaterMode && !mobile;
+  const playerAvailableHeight = Math.max(160, viewportHeight - (theaterPlayer ? stageTop : viewBarHeight) - clampBottomMargin(bottomMargin));
   const [videoSize, setVideoSize] = useState({ width: 0, height: 0 });
   const [problemPills, setProblemPills] = useState<ProblemPill[]>([]);
   const problemClearRef = useRef<Record<string, number>>({});
@@ -1377,6 +1386,21 @@ export function DesktopPage({
     return () => observer?.disconnect();
   }, [mobile]);
 
+  const measureStageTop = useCallback(() => {
+    const node = stageRef.current;
+    if (!node) return;
+    setStageTop(Math.round(node.getBoundingClientRect().top + scrollOffsetAbove(node)));
+  }, []);
+
+  useLayoutEffect(() => {
+    if (theaterPlayer) measureStageTop();
+  });
+
+  useEffect(() => {
+    window.addEventListener("resize", measureStageTop);
+    return () => window.removeEventListener("resize", measureStageTop);
+  }, [measureStageTop]);
+
   useEffect(() => {
     const node = pageRef.current;
     const measure = () => {
@@ -1468,7 +1492,7 @@ export function DesktopPage({
   const hideNativeCanvas = nativeCanvasHidden({ sideBySide: sideBySide || nativeTiles, showPreview });
 
   return (
-    <div ref={pageRef} className={`desktop-page flex flex-col ${mobile ? "h-full min-h-0 gap-2" : `gap-2 desktop-page-scroll rd-player-first fit-width ${popout || theaterMode ? "h-full" : ""}`} ${mixerOpen && wideViewport && !mobile ? "rd-mixer-docked" : ""}`}>
+    <div ref={pageRef} className={`desktop-page flex flex-col ${mobile ? "h-full min-h-0 gap-2" : `gap-2 desktop-page-scroll rd-player-first fit-width ${popout || theaterMode ? "h-full" : ""} ${theaterMode ? "rd-theater" : ""}`} ${mixerOpen && wideViewport && !mobile ? "rd-mixer-docked" : ""}`}>
       {theaterMode || mobile || !popout ? null : (
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
