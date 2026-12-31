@@ -47,12 +47,16 @@ func (c *dxgiCapturer) PrepareIndependentCapture() error {
 		return nil
 	}
 	for i := range c.outputs {
+		if c.outputs[i].paused {
+			continue
+		}
 		if err := c.bindIndependentDevice(&c.outputs[i]); err != nil {
 			diag.Errorf("per-monitor D3D device failed mon=%d: %v", i, err)
 			c.releaseIndependentDevicesLocked()
 			return err
 		}
 	}
+	c.applyCaptureScopeLocked()
 	c.independent = true
 	diag.Printf("capture=parallel-monitors outputs=%d zeroCopy=%v", len(c.outputs), c.zeroCopy)
 	return nil

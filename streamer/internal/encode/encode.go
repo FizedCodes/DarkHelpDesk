@@ -449,12 +449,13 @@ func (e *fallbackEncoder) BindAdapter(luid uint64, vendor uint32) {
 	e.captureLUID = luid
 	e.captureVendor = vendor
 	if changed && luid != 0 {
-		// A software rung chosen before the capture adapter was known must not
-		// stick after the owning adapter is bound.
+		// A software rung or a zero-copy miss from before the capture adapter
+		// was known must not stick after the owning adapter is bound.
 		e.usingSoftware = false
 		e.usingJPEG = false
 		e.ladder.Rung = RungMatchedHWCPU
 		e.ladder.MatchedFailed = false
+		e.zeroCopyFailed = false
 		e.fallbackReason = ""
 		e.reason = ""
 	}

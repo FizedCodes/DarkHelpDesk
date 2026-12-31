@@ -148,7 +148,7 @@ export async function attachWebrtcViewer(options: {
     activeMonitor?: number | null;
     fpsCap?: Record<string, number>;
     idle?: Record<string, boolean>;
-    monitorStats?: Record<string, { fps?: number; bitrateKbps?: number; idle?: boolean; encoder?: string; convertPath?: string; fallbackReason?: string }>;
+    monitorStats?: Record<string, { fps?: number; bitrateKbps?: number; idle?: boolean; encoder?: string; convertPath?: string; fallbackReason?: string; adapterVendor?: number }>;
     slowBy?: string;
     audioUnderruns?: number;
     audioConcealed?: number;
@@ -597,7 +597,7 @@ export async function attachWebrtcViewer(options: {
     }, ICE_GRACE_MS);
   };
 
-  const handleJson = (payload: { type?: string; codec?: string; reason?: string; error?: string; locked?: boolean; captureWarning?: string; monitors?: DesktopMonitorRect[]; encodePath?: string; capturePath?: string; streamerVersion?: string; streamerHash?: string; monitorPaths?: Record<string, string>; activeMonitor?: number; fpsCap?: Record<string, number>; idle?: Record<string, boolean>; monitorStats?: Record<string, { fps?: number; bitrateKbps?: number; idle?: boolean; encoder?: string; convertPath?: string; fallbackReason?: string }>; slowBy?: string; featureFlags?: Record<string, boolean>; audioUnderruns?: number; audioConcealed?: number; audioBufferMs?: number }) => {
+  const handleJson = (payload: { type?: string; codec?: string; reason?: string; error?: string; locked?: boolean; captureWarning?: string; monitors?: DesktopMonitorRect[]; encodePath?: string; capturePath?: string; streamerVersion?: string; streamerHash?: string; monitorPaths?: Record<string, string>; activeMonitor?: number; fpsCap?: Record<string, number>; idle?: Record<string, boolean>; monitorStats?: Record<string, { fps?: number; bitrateKbps?: number; idle?: boolean; encoder?: string; convertPath?: string; fallbackReason?: string; adapterVendor?: number }>; slowBy?: string; featureFlags?: Record<string, boolean>; audioUnderruns?: number; audioConcealed?: number; audioBufferMs?: number }) => {
     noteActivity();
     const kind = classifyWebrtcJson(payload);
     if (payload.monitors && payload.monitors.length > 0) {
@@ -1000,7 +1000,7 @@ export async function attachWebrtcViewer(options: {
     if (!frame) return;
     if (frame.kind === MediaKind.json) {
       try {
-        handleJson(JSON.parse(new TextDecoder().decode(frame.payload)) as { type?: string; codec?: string; reason?: string; error?: string; locked?: boolean; captureWarning?: string; monitors?: DesktopMonitorRect[]; encodePath?: string; capturePath?: string; streamerVersion?: string; streamerHash?: string; monitorPaths?: Record<string, string>; activeMonitor?: number; fpsCap?: Record<string, number>; idle?: Record<string, boolean>; monitorStats?: Record<string, { fps?: number; bitrateKbps?: number; idle?: boolean; encoder?: string; convertPath?: string; fallbackReason?: string }>; slowBy?: string; featureFlags?: Record<string, boolean>; audioUnderruns?: number; audioConcealed?: number; audioBufferMs?: number });
+        handleJson(JSON.parse(new TextDecoder().decode(frame.payload)) as { type?: string; codec?: string; reason?: string; error?: string; locked?: boolean; captureWarning?: string; monitors?: DesktopMonitorRect[]; encodePath?: string; capturePath?: string; streamerVersion?: string; streamerHash?: string; monitorPaths?: Record<string, string>; activeMonitor?: number; fpsCap?: Record<string, number>; idle?: Record<string, boolean>; monitorStats?: Record<string, { fps?: number; bitrateKbps?: number; idle?: boolean; encoder?: string; convertPath?: string; fallbackReason?: string; adapterVendor?: number }>; slowBy?: string; featureFlags?: Record<string, boolean>; audioUnderruns?: number; audioConcealed?: number; audioBufferMs?: number });
       } catch {
         // Ignore malformed mixer payloads.
       }

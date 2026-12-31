@@ -349,6 +349,10 @@ func (s *Server) encodeAndSendMonitor(writer *packetWriter, mon capture.MonitorF
 			s.monitorLUID = map[int]uint64{}
 		}
 		s.monitorLUID[mon.Index] = mon.Frame.AdapterLUID
+		if s.monitorVendor == nil {
+			s.monitorVendor = map[int]uint32{}
+		}
+		s.monitorVendor[mon.Index] = mon.Frame.AdapterVendor
 		s.mu.Unlock()
 	}
 	if setter, ok := encoder.(interface{ SetAllowOtherHW(bool) }); ok {

@@ -91,6 +91,37 @@ func enrichMonitorLabels(mons []protocol.Monitor) []protocol.Monitor {
 	return out
 }
 
+// outputOwnerLUIDs maps a GDI device name to the adapter Windows is using to
+// drive that path. Optimus can list the laptop panel on the NVIDIA adapter even
+// when the Intel adapter owns it; capture must follow the owner.
+func outputOwnerLUIDs() map[string]uint64 {
+	out := map[string]uint64{}
+	user32 := windows.NewLazySystemDLL("user32.dll")
+	getSizes := user32.NewProc("GetDisplayConfigBufferSizes")
+	query := user32.NewProc("QueryDisplayConfig")
+	if getSizes.Find() != nil || query.Find() != nil {
+		return out
+	}
+	var pathCount, modeCount uint32
+	if hr, _, _ := getSizes.Call(qdcOnlyActivePaths, uintptr(unsafe.Pointer(&pathCount)), uintptr(unsafe.Pointer(&modeCount))); hr != 0 || pathCount == 0 {
+		return out
+	}
+	paths := make([]displayConfigPathInfo, pathCount)
+	modes := make([]displayConfigModeInfo, modeCount)
+	if hr, _, _ := query.Call(qdcOnlyActivePaths, uintptr(unsafe.Pointer(&pathCount)), uintptr(unsafe.Pointer(&paths[0])), uintptr(unsafe.Pointer(&modeCount)), uintptr(unsafe.Pointer(&modes[0])), 0); hr != 0 {
+		return out
+	}
+	for i := uint32(0); i < pathCount; i++ {
+		gdiName := gdiNameForTarget(paths[i])
+		if gdiName == "" {
+			continue
+		}
+		id := paths[i].SourceInfo.AdapterID
+		out[gdiName] = uint64(id.LowPart) | uint64(uint32(id.HighPart))<<32
+	}
+	return out
+}
+
 func internalOutputTechnology(tech uint32) bool {
 	switch tech {
 	case displayConfigOutputTechnologyInternal, displayConfigOutputTechnologyLVDS, displayConfigOutputTechnologyDisplayPortEmb, displayConfigOutputTechnologyUDIEmbedded:
@@ -175,6 +206,7 @@ func monitorAdapterVendors() map[string]uint32 {
 		return out
 	}
 	defer release(factory)
+	vendorByLUID := map[uint64]uint32{}
 	for index := 0; ; index++ {
 		var adapter uintptr
 		hr := comCall(factory, 12, uintptr(index), uintptr(unsafe.Pointer(&adapter)))
@@ -183,6 +215,8 @@ func monitorAdapterVendors() map[string]uint32 {
 		}
 		var desc dxgiAdapterDesc1
 		comCall(adapter, 10, uintptr(unsafe.Pointer(&desc)))
+		luid := uint64(desc.AdapterLuidLow) | uint64(uint32(desc.AdapterLuidHigh))<<32
+		vendorByLUID[luid] = desc.VendorID
 		for outputIndex := 0; ; outputIndex++ {
 			var output uintptr
 			ohr := comCall(adapter, 7, uintptr(outputIndex), uintptr(unsafe.Pointer(&output)))
@@ -193,11 +227,18 @@ func monitorAdapterVendors() map[string]uint32 {
 			comCall(output, 7, uintptr(unsafe.Pointer(&odesc)))
 			name := windows.UTF16ToString(odesc.DeviceName[:])
 			if name != "" {
-				out[name] = desc.VendorID
+				if _, exists := out[name]; !exists {
+					out[name] = desc.VendorID
+				}
 			}
 			release(output)
 		}
 		release(adapter)
+	}
+	for name, luid := range outputOwnerLUIDs() {
+		if vendor, ok := vendorByLUID[luid]; ok && vendor != 0 {
+			out[name] = vendor
+		}
 	}
 	return out
 }

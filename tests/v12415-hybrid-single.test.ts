@@ -11,11 +11,11 @@ async function readText(relative: string): Promise<string> {
   return readFile(path.join(root, relative), "utf8");
 }
 
-describe("v1.24.15 hybrid encode, single capture, and dual layout", () => {
-  it("bumps the app and streamer to 1.24.15", async () => {
-    expect(APP_VERSION).toBe("1.24.15");
+describe("v1.24.16 hybrid encode, single capture, and dual layout", () => {
+  it("bumps the app and streamer to 1.24.16", async () => {
+    expect(APP_VERSION).toBe("1.24.16");
     const version = await readText("streamer/internal/version/version.go");
-    expect(version).toContain('Number = "1.24.15"');
+    expect(version).toContain('Number = "1.24.16"');
   });
 
   it("fills the normal dual stage with exact 16:9 tiles", () => {

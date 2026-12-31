@@ -11,17 +11,17 @@ async function readText(relative: string): Promise<string> {
   return readFile(path.join(root, relative), "utf8");
 }
 
-describe("v1.24.15 streamer pipeline and layout refit", () => {
-  it("bumps the app and streamer to 1.24.15", async () => {
-    expect(APP_VERSION).toBe("1.24.15");
+describe("v1.24.16 streamer pipeline and layout refit", () => {
+  it("bumps the app and streamer to 1.24.16", async () => {
+    expect(APP_VERSION).toBe("1.24.16");
     const version = await readText("streamer/internal/version/version.go");
-    expect(version).toContain('Number = "1.24.15"');
+    expect(version).toContain('Number = "1.24.16"');
   });
 
   it("applies quality without resetting encoders and answers ping immediately", async () => {
     const session = await readText("streamer/internal/session/session.go");
     expect(session).toContain("quality slider=%d apply on next frame without encoder reset");
-    expect(session).toContain('writer.writeJSONNow(protocol.Message{Type: "pong"})');
+    expect(session).toContain('writer.writeJSONNow(protocol.Message{Type: "pong", CapturePath: s.CapturePath()})');
     expect(session).toContain("Do not set forceKeys unless the encoder is");
   });
 

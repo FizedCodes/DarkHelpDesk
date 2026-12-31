@@ -69,6 +69,7 @@ type Server struct {
 	fairness           *FairnessController
 	lastJPEGAt         map[int]time.Time
 	monitorLUID        map[int]uint64
+	monitorVendor      map[int]uint32
 	encoderLog         map[int]string
 	bytesWindow        map[int]uint64
 	targetKbps         map[int]int
@@ -168,6 +169,7 @@ func New(opt Options) (*Server, error) {
 		fairness:          NewFairnessController(750_000, time.Second),
 		lastJPEGAt:        map[int]time.Time{},
 		monitorLUID:       map[int]uint64{},
+		monitorVendor:     map[int]uint32{},
 		bytesWindow:       map[int]uint64{},
 		targetKbps:        map[int]int{},
 		activeTrack:       capture.NewActiveMonitorTracker(),
@@ -534,12 +536,16 @@ func (s *Server) handleMessage(writer *packetWriter, msg protocol.Message) {
 			s.requestAllKeyframes()
 		} else if monitorChanged {
 			diag.Printf("view switch monitor=%s keep encoders", msg.Monitor)
+			if scope, ok := s.cap.(interface{ SetCaptureScope(string) }); ok {
+				scope.SetCaptureScope(msg.Monitor)
+			}
+			diag.Printf("capture scope monitor=%s path=%s", msg.Monitor, s.CapturePath())
 		}
 	case "priority":
 		s.applyViewerPriority(writer, msg.PriorityMonitor, msg.PriorityMode)
 	case "ping":
 		// Bypass the JSON queue so stream RTT is not inflated by a waiting video write slot.
-		writer.writeJSONNow(protocol.Message{Type: "pong"})
+		writer.writeJSONNow(protocol.Message{Type: "pong", CapturePath: s.CapturePath()})
 	case "viewer-state":
 		if flags.Current().HiddenTab {
 			hidden := msg.Hidden != nil && *msg.Hidden
@@ -928,6 +934,10 @@ func (s *Server) pumpMediaSerial(writer *packetWriter, done <-chan struct{}) {
 						s.monitorLUID = map[int]uint64{}
 					}
 					s.monitorLUID[mon.Index] = mon.Frame.AdapterLUID
+					if s.monitorVendor == nil {
+						s.monitorVendor = map[int]uint32{}
+					}
+					s.monitorVendor[mon.Index] = mon.Frame.AdapterVendor
 					s.mu.Unlock()
 				}
 				if setter, ok := encoder.(interface{ SetAllowOtherHW(bool) }); ok {
@@ -1234,6 +1244,16 @@ func (s *Server) noteEncodeFallback(index int, encoder encode.Encoder, gpu captu
 	}
 	path := encode.EncoderPath(encoder)
 	shareFailed := reason != "" && (reason == "cross-adapter share failed" || len(reason) >= 24 && reason[:24] == "cross-adapter share fail")
+	if !gpu.Valid() && path != "SW" && path != "JPEG" && path != "" && encode.EncoderConvertPath(encoder) == "CPU" {
+		s.mu.Lock()
+		if s.fallbackReason == nil {
+			s.fallbackReason = map[int]string{}
+		}
+		if s.fallbackReason[index] == "" {
+			s.fallbackReason[index] = "GPU texture missing"
+		}
+		s.mu.Unlock()
+	}
 	if gpu.Valid() && (zeroCopyFailed || shareFailed || path == "SW" || path == "JPEG") {
 		capture.SetMonitorZeroCopy(s.cap, index, false)
 		diag.Printf("zero-copy mon=%d fell back to readback: %v", index, err)
@@ -1869,7 +1889,7 @@ func (s *Server) pumpHeartbeat(writer *packetWriter, done <-chan struct{}) {
 			return
 		case <-ticker.C:
 			locked := SessionLocked()
-			msg := protocol.Message{Type: "pong", Locked: &locked}
+			msg := protocol.Message{Type: "pong", Locked: &locked, CapturePath: s.CapturePath()}
 			if flags.Current().StageDiag || flags.Current().MonitorStats {
 				s.attachDiag(&msg)
 			} else {
@@ -2245,6 +2265,7 @@ func (s *Server) attachDiag(msg *protocol.Message) {
 	if msg == nil {
 		return
 	}
+	msg.CapturePath = s.CapturePath()
 	now := time.Now()
 	s.mu.Lock()
 	elapsed := now.Sub(s.statsAt)
@@ -2271,6 +2292,7 @@ func (s *Server) attachDiag(msg *protocol.Message) {
 			"fps": snap.FPS, "bitrateKbps": snap.BitrateKbps, "idle": snap.Idle,
 			"encoder": snap.Encoder, "convertPath": snap.ConvertPath,
 			"fallbackReason": s.fallbackReason[index], "shareMs": snap.ShareMs,
+			"adapterVendor": s.monitorVendor[index],
 		}
 		diagMap[key] = snap
 		sentFPS += snap.FPS

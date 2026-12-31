@@ -191,6 +191,10 @@ func (e *mfEncoder) encodeZeroCopy(width, height int, texture, device uintptr, q
 	if err := e.bindCaptureDevice(device); err != nil {
 		return Encoded{}, err
 	}
+	capLUID := deviceAdapterLUID(device)
+	if e.captureLUID != 0 && capLUID != 0 && capLUID != e.captureLUID {
+		return Encoded{}, fmt.Errorf("capture device LUID %#x does not match bound adapter %#x", capLUID, e.captureLUID)
+	}
 	if e.transform == 0 || e.width != width || e.height != height || e.qualityVsSpeed != qualityVsSpeed || e.configuredFPS != e.frameRate() {
 		if err := e.configure(width, height, bitrate, qualityVsSpeed); err != nil {
 			return Encoded{}, err
@@ -198,6 +202,9 @@ func (e *mfEncoder) encodeZeroCopy(width, height int, texture, device uintptr, q
 	} else if e.bitrate != bitrate {
 		e.bitrateReadback = applyRateControl(e.transform, bitrate)
 		e.bitrate = bitrate
+	}
+	if !e.allowOtherHW && e.encoderLUID != 0 && capLUID != 0 && e.encoderLUID != capLUID {
+		return Encoded{}, fmt.Errorf("encoder LUID %#x does not match capture device %#x", e.encoderLUID, capLUID)
 	}
 	if !e.hardware || !transformD3D11Aware(e.transform) || !e.d3dAttached {
 		return Encoded{}, fmt.Errorf("hardware MFT is not D3D11-aware")
@@ -262,6 +269,10 @@ func (e *mfEncoder) bindCaptureDevice(device uintptr) error {
 	if hr := comCall(manager, 7, device, uintptr(resetToken)); hr != 0 {
 		release(manager)
 		return fmt.Errorf("IMFDXGIDeviceManager.ResetDevice 0x%x", hr)
+	}
+	if e.gpu != nil && e.gpu.device != device {
+		e.gpu.release()
+		e.gpu = nil
 	}
 	e.d3dDevice = device
 	e.d3dOwned = false

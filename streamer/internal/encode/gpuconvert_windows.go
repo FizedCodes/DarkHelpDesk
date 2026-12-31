@@ -96,7 +96,7 @@ func (e *mfEncoder) ensureGPUConverter(width, height int) error {
 			return err
 		}
 	}
-	if e.gpu != nil && e.gpu.width == width && e.gpu.height == height && e.gpu.processor != 0 {
+	if e.gpu != nil && e.gpu.device == e.d3dDevice && e.gpu.width == width && e.gpu.height == height && e.gpu.processor != 0 {
 		return nil
 	}
 	if e.gpu != nil {

@@ -435,10 +435,13 @@ export function formatMonitorTileLabel(options: {
   const path = formatMonitorEncodePath(options.encoder, options.convertPath);
   if (path) bits.push(path);
   if (options.adapter) bits.push(options.adapter);
-  if (options.fallbackReason && (options.encoder === "SW" || options.encoder === "JPEG" || path === "SW" || path.startsWith("SW"))) {
+  const cpuCopy = path.includes("CPU") || options.convertPath === "CPU";
+  if (options.fallbackReason && (options.encoder === "SW" || options.encoder === "JPEG" || path === "SW" || path.startsWith("SW") || cpuCopy)) {
     bits.push(options.fallbackReason);
   } else if ((options.encoder === "SW" || path === "SW") && !options.fallbackReason) {
     bits.push("software fallback, reason missing");
+  } else if (cpuCopy && !options.fallbackReason) {
+    bits.push("CPU copy, reason missing");
   }
   return bits.join(" · ");
 }

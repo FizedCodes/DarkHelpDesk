@@ -203,7 +203,7 @@ export function DesktopPage({
     activeMonitor?: number | null;
     fpsCap?: Record<string, number>;
     idle?: Record<string, boolean>;
-    monitorStats?: Record<string, { fps?: number; bitrateKbps?: number; idle?: boolean; encoder?: string; convertPath?: string; fallbackReason?: string }>;
+    monitorStats?: Record<string, { fps?: number; bitrateKbps?: number; idle?: boolean; encoder?: string; convertPath?: string; fallbackReason?: string; adapterVendor?: number }>;
     slowBy?: string;
     viewerLayout?: boolean;
     rttMs?: number;
@@ -2575,7 +2575,10 @@ export function DesktopPage({
                           ?? liveStats?.monitorPaths?.[String(monitors.findIndex((row) => row.id === item.id))],
                         convertPath: liveStats?.monitorStats?.[String(monitors.findIndex((row) => row.id === item.id))]?.convertPath,
                         fallbackReason: liveStats?.monitorStats?.[String(monitors.findIndex((row) => row.id === item.id))]?.fallbackReason,
-                        adapter: item.adapterVendor === 0x10de ? "NVIDIA" : item.adapterVendor === 0x8086 ? "Intel" : item.adapterVendor === 0x1002 ? "AMD" : undefined,
+                        adapter: (() => {
+                          const vendor = liveStats?.monitorStats?.[String(monitors.findIndex((row) => row.id === item.id))]?.adapterVendor || item.adapterVendor;
+                          return vendor === 0x10de ? "NVIDIA" : vendor === 0x8086 ? "Intel" : vendor === 0x1002 ? "AMD" : undefined;
+                        })(),
                       })}
                       <TileEncodeUpscaleHint monitorId={item.id} />
                     </div>

@@ -74,6 +74,16 @@ func (c *dxgiCapturer) SetCaptureScope(monitorID string) {
 	c.applyCaptureScopeLocked()
 }
 
+func (c *dxgiCapturer) scopeMatchesIndexLocked(index int) bool {
+	mons := c.fallback.Monitors()
+	for i, mon := range mons {
+		if mon.ID == c.scopeMonitor {
+			return i == index
+		}
+	}
+	return false
+}
+
 func (c *dxgiCapturer) outputIDLocked(index int) string {
 	mons := c.fallback.Monitors()
 	if index < 0 || index >= len(c.outputs) {
@@ -95,7 +105,7 @@ func (c *dxgiCapturer) applyCaptureScopeLocked() {
 	active := 0
 	for i := range c.outputs {
 		id := c.outputIDLocked(i)
-		want := wantAll || id == c.scopeMonitor
+		want := wantAll || id == c.scopeMonitor || c.scopeMatchesIndexLocked(i)
 		out := &c.outputs[i]
 		out.mu.Lock()
 		if !want {
@@ -237,8 +247,15 @@ func monitorFromForeground() uintptr {
 }
 
 func (c *dxgiCapturer) Path() string {
-	if c.logged != "" {
-		return "capture=" + c.logged
+	c.mu.Lock()
+	scope := c.scopeMonitor
+	logged := c.logged
+	c.mu.Unlock()
+	if scope != "" && scope != "all" {
+		return "capture=dxgi-single"
+	}
+	if logged != "" {
+		return "capture=" + logged
 	}
 	return ""
 }
@@ -534,7 +551,7 @@ func (c *dxgiCapturer) captureDXGIMonitors(monitorID string) ([]MonitorFrame, er
 			id = mons[i].ID
 		}
 		index := monitorIndexByID(mons, id)
-		if !wantAll && id != monitorID {
+		if !wantAll && id != monitorID && !(i < len(mons) && mons[i].ID == monitorID) {
 			continue
 		}
 		if item.paused {
@@ -915,6 +932,13 @@ func duplicateOutputsOnAllAdapters() ([]dxgiOutput, []dxgiDevice, error) {
 	var devices []dxgiDevice
 	var outputs []dxgiOutput
 	seen := map[[2]int]bool{}
+	type adapterRef struct {
+		adapter uintptr
+		desc    dxgiAdapterDesc1
+		luid    uint64
+		index   int
+	}
+	var adapters []adapterRef
 	for index := 0; ; index++ {
 		var adapter uintptr
 		hr := comCall(factory, 12, uintptr(index), uintptr(unsafe.Pointer(&adapter))) // EnumAdapters1
@@ -934,21 +958,29 @@ func duplicateOutputsOnAllAdapters() ([]dxgiOutput, []dxgiDevice, error) {
 			release(adapter)
 			continue
 		}
-		luid := AdapterLUID(desc.AdapterLuidLow, desc.AdapterLuidHigh)
-		owned, adapterOutputs, err := duplicateAdapterWithRetry(adapter, desc, luid, seen)
-		if err != nil {
-			diag.Printf("dxgi adapter %d duplicate failed: %v", index, err)
-		}
-		if len(adapterOutputs) == 0 {
-			if owned.device != 0 {
-				release(owned.context)
-				release(owned.device)
+		adapters = append(adapters, adapterRef{adapter: adapter, desc: desc, luid: AdapterLUID(desc.AdapterLuidLow, desc.AdapterLuidHigh), index: index})
+	}
+	claim := func(requireOwner bool) {
+		for _, item := range adapters {
+			owned, adapterOutputs, err := duplicateAdapterWithRetry(item.adapter, item.desc, item.luid, seen, requireOwner)
+			if err != nil {
+				diag.Printf("dxgi adapter %d duplicate failed: %v", item.index, err)
 			}
-			release(adapter)
-			continue
+			if len(adapterOutputs) == 0 {
+				if owned.device != 0 {
+					release(owned.context)
+					release(owned.device)
+				}
+				continue
+			}
+			devices = append(devices, owned)
+			outputs = append(outputs, adapterOutputs...)
 		}
-		devices = append(devices, owned)
-		outputs = append(outputs, adapterOutputs...)
+	}
+	claim(true)
+	claim(false)
+	for _, item := range adapters {
+		release(item.adapter)
 	}
 	if len(outputs) == 0 {
 		releaseDevices(devices)
@@ -963,7 +995,7 @@ func duplicateOutputsDefaultAdapter() ([]dxgiOutput, []dxgiDevice, error) {
 		return nil, nil, err
 	}
 	owned := dxgiDevice{device: device, context: context}
-	outputs, err := duplicateAdapterOutputs(owned, map[[2]int]bool{})
+	outputs, err := duplicateAdapterOutputs(owned, map[[2]int]bool{}, false)
 	if err != nil || len(outputs) == 0 {
 		release(context)
 		release(device)
@@ -975,7 +1007,7 @@ func duplicateOutputsDefaultAdapter() ([]dxgiOutput, []dxgiDevice, error) {
 	return outputs, []dxgiDevice{owned}, nil
 }
 
-func duplicateAdapterWithRetry(adapter uintptr, desc dxgiAdapterDesc1, luid uint64, seen map[[2]int]bool) (dxgiDevice, []dxgiOutput, error) {
+func duplicateAdapterWithRetry(adapter uintptr, desc dxgiAdapterDesc1, luid uint64, seen map[[2]int]bool, requireOwner bool) (dxgiDevice, []dxgiOutput, error) {
 	var last error
 	var owned dxgiDevice
 	for attempt := 0; attempt < encode.DuplicateRetryLimit(); attempt++ {
@@ -997,7 +1029,7 @@ func duplicateAdapterWithRetry(adapter uintptr, desc dxgiAdapterDesc1, luid uint
 		}
 		owned = dxgiDevice{adapter: adapter, device: device, context: context, luid: luid, vendor: desc.VendorID}
 		attemptSeen := cloneSeen(seen)
-		outputs, dupErr := duplicateAdapterOutputs(owned, attemptSeen)
+		outputs, dupErr := duplicateAdapterOutputs(owned, attemptSeen, requireOwner)
 		if dupErr == nil && len(outputs) > 0 {
 			for key := range attemptSeen {
 				seen[key] = true
@@ -1006,7 +1038,7 @@ func duplicateAdapterWithRetry(adapter uintptr, desc dxgiAdapterDesc1, luid uint
 		}
 		last = dupErr
 	}
-	fallback := gdiOutputsFromAdapter(adapter, owned, seen)
+	fallback := gdiOutputsFromAdapter(adapter, owned, seen, requireOwner)
 	if len(fallback) > 0 {
 		if owned.device == 0 {
 			device, context, err := createD3DDeviceOnAdapter(adapter)
@@ -1031,7 +1063,15 @@ func cloneSeen(seen map[[2]int]bool) map[[2]int]bool {
 	return out
 }
 
-func gdiOutputsFromAdapter(adapter uintptr, dev dxgiDevice, seen map[[2]int]bool) []dxgiOutput {
+func outputOwnedByOtherAdapter(deviceName string, luid uint64) bool {
+	if deviceName == "" || luid == 0 {
+		return false
+	}
+	owner, ok := outputOwnerLUIDs()[deviceName]
+	return ok && owner != 0 && owner != luid
+}
+
+func gdiOutputsFromAdapter(adapter uintptr, dev dxgiDevice, seen map[[2]int]bool, requireOwner bool) []dxgiOutput {
 	var outputs []dxgiOutput
 	for index := 0; ; index++ {
 		var output uintptr
@@ -1051,6 +1091,9 @@ func gdiOutputsFromAdapter(adapter uintptr, dev dxgiDevice, seen map[[2]int]bool
 		}
 		key := [2]int{int(desc.Desktop.Left), int(desc.Desktop.Top)}
 		if seen[key] {
+			continue
+		}
+		if requireOwner && outputOwnedByOtherAdapter(windows.UTF16ToString(desc.DeviceName[:]), dev.luid) {
 			continue
 		}
 		width := int(desc.Desktop.Right - desc.Desktop.Left)
@@ -1082,7 +1125,7 @@ func (c *dxgiCapturer) RefreshDuplication() {
 	c.mu.Unlock()
 }
 
-func duplicateAdapterOutputs(dev dxgiDevice, seen map[[2]int]bool) ([]dxgiOutput, error) {
+func duplicateAdapterOutputs(dev dxgiDevice, seen map[[2]int]bool, requireOwner bool) ([]dxgiOutput, error) {
 	adapter := dev.adapter
 	ownedAdapter := false
 	if adapter == 0 {
@@ -1119,6 +1162,10 @@ func duplicateAdapterOutputs(dev dxgiDevice, seen map[[2]int]bool) ([]dxgiOutput
 		}
 		key := [2]int{int(desc.Desktop.Left), int(desc.Desktop.Top)}
 		if seen[key] {
+			release(output)
+			continue
+		}
+		if requireOwner && outputOwnedByOtherAdapter(windows.UTF16ToString(desc.DeviceName[:]), dev.luid) {
 			release(output)
 			continue
 		}
