@@ -5,9 +5,11 @@ import "math"
 const (
 	voiceTargetRMS   = 0.12
 	voiceMinAGC      = 1.0
-	voiceMaxAGC      = 4.0
+	voiceMaxAGC      = 12.0
 	voiceNoiseFloor  = 0.012
 	voiceGateRMS     = 0.008
+	voiceGateClose   = 0.0045
+	voiceGateHoldN   = 10 // 200 ms of 20 ms chunks
 	voiceCompressThr = 0.45
 	voiceCompressRat = 3.0
 	duckAmount       = 0.38
@@ -20,10 +22,13 @@ const (
 type VoiceProcessor struct {
 	agcGain   float64
 	gate      float64
+	gateOpen  bool
+	gateHold  int
 	duck      float64
 	speaking  bool
 	desktopPk int
 	micPk     int
+	micHoldPk int
 	noiseRMS  float64
 }
 
@@ -35,7 +40,43 @@ func (p *VoiceProcessor) Peaks() (desktop, mic int) {
 	if p == nil {
 		return 0, 0
 	}
-	return p.desktopPk, p.micPk
+	mic = p.micHoldPk
+	if mic < p.micPk {
+		mic = p.micPk
+	}
+	return p.desktopPk, mic
+}
+
+// MicEffectsBypass reports whether mic processing should skip HPF, isolation, and the gate.
+func MicEffectsBypass(agc, isolation bool) bool {
+	return !agc && !isolation
+}
+
+func (p *VoiceProcessor) Reset() {
+	if p == nil {
+		return
+	}
+	p.agcGain = 1
+	p.gate = 1
+	p.gateOpen = false
+	p.gateHold = 0
+	p.duck = 1
+	p.speaking = false
+	p.noiseRMS = 0
+	p.micPk = 0
+	p.micHoldPk = 0
+}
+
+func (p *VoiceProcessor) noteMicPeak(peak int) {
+	p.micPk = peak
+	if peak >= p.micHoldPk {
+		p.micHoldPk = peak
+		return
+	}
+	p.micHoldPk = int(float64(p.micHoldPk) * 0.92)
+	if p.micHoldPk < peak {
+		p.micHoldPk = peak
+	}
 }
 
 // BalanceSingleSidedStereo copies a one-sided stereo mic onto both ears.
@@ -105,7 +146,7 @@ func (p *VoiceProcessor) ProcessMic(mic []int16, volume int, boost bool, enabled
 		for i, sample := range balanced {
 			out[i] = softClipKnee(float64(sample) * gain)
 		}
-		p.micPk = peakAbs(out)
+		p.noteMicPeak(peakAbs(out))
 		p.speaking = rmsStereo(out) >= speechRMS
 		return out
 	}
@@ -126,9 +167,9 @@ func (p *VoiceProcessor) ProcessMic(mic []int16, volume int, boost bool, enabled
 		if want > voiceMaxAGC {
 			want = voiceMaxAGC
 		}
-		coeff := 0.12
+		coeff := 0.08
 		if want < p.agcGain {
-			coeff = 0.28
+			coeff = 0.22
 		}
 		p.agcGain += (want - p.agcGain) * coeff
 	}
@@ -147,27 +188,54 @@ func (p *VoiceProcessor) ProcessMic(mic []int16, volume int, boost bool, enabled
 		}
 		out[i] = softClipKnee(x * 32767)
 	}
-	p.micPk = peakAbs(out)
+	p.noteMicPeak(peakAbs(out))
 	p.speaking = rmsStereo(out) >= speechRMS
 	return out
 }
 
 // ApplyGate attenuates residual noise after isolation.
+// Open and close thresholds differ, and the gate stays open for 200 ms after speech.
 func (p *VoiceProcessor) ApplyGate(mic []int16) []int16 {
 	if p == nil {
 		p = NewVoiceProcessor()
 	}
 	level := rmsStereo(mic)
-	if level < voiceGateRMS {
-		p.gate += (0.08 - p.gate) * 0.35
+	if level >= voiceGateRMS {
+		p.gateOpen = true
+		p.gateHold = voiceGateHoldN
+	} else if p.gateOpen && level >= voiceGateClose {
+		p.gateHold = voiceGateHoldN
+	} else if p.gateHold > 0 {
+		p.gateHold--
 	} else {
-		p.gate += (1 - p.gate) * 0.45
+		p.gateOpen = false
 	}
+	target := 0.08
+	if p.gateOpen || p.gateHold > 0 {
+		target = 1
+	}
+	coeff := 0.35
+	if target > p.gate {
+		coeff = 0.55
+	}
+	p.gate += (target - p.gate) * coeff
 	out := make([]int16, len(mic))
 	for i, sample := range mic {
 		out[i] = int16(float64(sample) * p.gate)
 	}
 	return out
+}
+
+// PeakDb converts a PCM peak into dBFS for the held mixer meter.
+func PeakDb(peak int) float64 {
+	if peak <= 0 {
+		return -60
+	}
+	db := 20 * math.Log10(float64(peak)/32767)
+	if db < -60 {
+		return -60
+	}
+	return db
 }
 
 // DuckDesktop lowers desktop audio smoothly while mic speech is present.

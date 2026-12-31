@@ -154,6 +154,7 @@ func ApplyVoiceIsolation(iso *VoiceIsolator, rnn *RNNoiseIsolator, samples []int
 }
 
 // ProcessMicDSP keeps the required order: high-pass -> AGC -> isolation -> gate.
+// When AGC and isolation are both off, the mic is a true bypass: volume only.
 func ProcessMicDSP(iso *VoiceIsolator, rnn *RNNoiseIsolator, proc *VoiceProcessor, mic []int16, volume int, boost, agc, isolation bool, mode string) ([]int16, *RNNoiseIsolator) {
 	if iso == nil {
 		iso = NewVoiceIsolator()
@@ -161,8 +162,14 @@ func ProcessMicDSP(iso *VoiceIsolator, rnn *RNNoiseIsolator, proc *VoiceProcesso
 	if proc == nil {
 		proc = NewVoiceProcessor()
 	}
-	hp := iso.Highpass(mic)
-	processed := proc.ProcessMic(hp, volume, boost, agc)
+	if MicEffectsBypass(agc, isolation) {
+		return proc.ProcessMic(mic, volume, boost, false), rnn
+	}
+	src := mic
+	if isolation {
+		src = iso.Highpass(mic)
+	}
+	processed := proc.ProcessMic(src, volume, boost, agc)
 	if isolation {
 		var used string
 		processed, used, rnn = ApplyVoiceIsolation(iso, rnn, processed, mode)

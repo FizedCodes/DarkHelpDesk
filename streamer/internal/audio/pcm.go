@@ -394,6 +394,7 @@ type SampleFIFO struct {
 	conceal   bool
 	Underruns int
 	Concealed int
+	Overflows int
 }
 
 // EnableConceal holds the last sample and fades instead of zero-filling underruns.
@@ -415,6 +416,7 @@ func (f *SampleFIFO) Push(samples []int16) {
 	f.buf = append(f.buf, samples...)
 	if len(f.buf) > SampleFIFOMaxSamples {
 		f.buf = append([]int16(nil), f.buf[len(f.buf)-SampleFIFOMaxSamples:]...)
+		f.Overflows++
 	}
 }
 

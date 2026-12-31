@@ -40,6 +40,16 @@ func (s *stubCapturer) ReadPCM(captureMic bool, _ string, micVolume int, master 
 	return ApplyDesktopGain(desktop, master, muted), nil
 }
 
+func (s *stubCapturer) SetCaptureMic(bool) {}
+
+func (s *stubCapturer) ReadPCMChunks(captureMic bool, micDevice string, micVolume int, master int, muted bool) ([][]int16, error) {
+	pcm, err := s.ReadPCM(captureMic, micDevice, micVolume, master, muted)
+	if err != nil {
+		return nil, err
+	}
+	return [][]int16{pcm}, nil
+}
+
 func (s *stubCapturer) Close() {}
 
 func (s *stubCapturer) AudioCounters() (int, int, int) { return 0, 0, 0 }

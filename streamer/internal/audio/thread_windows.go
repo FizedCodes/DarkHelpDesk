@@ -6,30 +6,60 @@ import (
 	"runtime"
 	"runtime/debug"
 	"sync"
+	"time"
 
 	"darkhelpdesk/streamer/internal/diag"
 	"darkhelpdesk/streamer/internal/mixer"
 	"github.com/go-ole/go-ole"
+	"golang.org/x/sys/windows"
 )
 
+type tickSettings struct {
+	boost     bool
+	agc       bool
+	duck      bool
+	isolation bool
+	mode      string
+}
+
 type threadCapturer struct {
-	inner   *wasapiCapturer
-	capture chan func()
-	other   chan func()
-	once    sync.Once
+	inner     *wasapiCapturer
+	capture   chan func()
+	other     chan func()
+	once      sync.Once
+	wake      windows.Handle
+	settings  tickSettings
+	settingMu sync.Mutex
+	peakMu    sync.Mutex
+	desktopPk int
+	micPk     int
+	detected  string
+	stats     *CaptureStats
 }
 
 func openPlatform() (Capturer, error) {
 	ready := make(chan error, 1)
+	wake, err := newCaptureEvent()
+	if err != nil {
+		wake = 0
+	}
 	tc := &threadCapturer{
-		capture: make(chan func()),
-		other:   make(chan func()),
+		capture: make(chan func(), 8),
+		other:   make(chan func(), 8),
+		wake:    wake,
+		settings: tickSettings{
+			agc:       true,
+			duck:      true,
+			isolation: true,
+			mode:      DefaultIsolationMode(),
+		},
 	}
 	go tc.loop(ready)
 	if err := <-ready; err != nil {
 		diag.Errorf("WASAPI audio thread failed: %v", err)
 		return silentCapturer{}, nil
 	}
+	go tc.meterLoop()
 	return tc, nil
 }
 
@@ -38,36 +68,93 @@ func (t *threadCapturer) loop(ready chan error) {
 	defer runtime.UnlockOSThread()
 	_ = ole.CoInitializeEx(0, ole.COINIT_MULTITHREADED)
 	defer ole.CoUninitialize()
+	mmcss, mmcssErr := enableProAudioMMCSS()
+	if mmcssErr != nil {
+		diag.Printf("MMCSS Pro Audio unavailable: %v", mmcssErr)
+	}
+	defer revertMMCSS(mmcss)
 	inner, err := openWASAPI()
 	if err != nil {
 		ready <- err
 		return
 	}
 	t.inner = inner
+	t.stats = inner.CaptureStats()
 	ready <- nil
 	for {
-		select {
-		case fn, ok := <-t.capture:
-			if !ok {
-				return
-			}
-			fn()
-			continue
-		default:
+		t.runCaptureJobs()
+		if t.inner == nil {
+			return
 		}
+		handles := t.inner.captureEventHandles(t.wake)
+		if len(handles) == 0 {
+			time.Sleep(5 * time.Millisecond)
+		} else {
+			waitCaptureEvents(handles, 8)
+		}
+		t.inner.PumpCapture()
+		t.cachePeaks()
+	}
+}
+
+func (t *threadCapturer) meterLoop() {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	_ = ole.CoInitializeEx(0, ole.COINIT_MULTITHREADED)
+	defer ole.CoUninitialize()
+	ticker := time.NewTicker(1 * time.Second)
+	defer ticker.Stop()
+	for {
 		select {
-		case fn, ok := <-t.capture:
-			if !ok {
-				return
-			}
-			fn()
 		case fn, ok := <-t.other:
 			if !ok {
 				return
 			}
 			fn()
+		case <-ticker.C:
+			if t.inner != nil {
+				peaks := t.inner.AutoMicPeaks()
+				if len(peaks) > 0 {
+					t.dispatch(t.capture, func() {
+						if t.inner != nil {
+							t.inner.ApplyAutoMicPeaks(peaks)
+						}
+					})
+				}
+				t.peakMu.Lock()
+				t.detected = t.inner.DetectedMic()
+				t.peakMu.Unlock()
+			}
 		}
 	}
+}
+
+func (t *threadCapturer) runCaptureJobs() {
+	for {
+		select {
+		case fn, ok := <-t.capture:
+			if !ok {
+				if t.inner != nil {
+					t.inner.Close()
+					t.inner = nil
+				}
+				return
+			}
+			fn()
+		default:
+			return
+		}
+	}
+}
+
+func (t *threadCapturer) cachePeaks() {
+	if t.inner == nil {
+		return
+	}
+	desktop, mic := t.inner.Peaks()
+	t.peakMu.Lock()
+	t.desktopPk, t.micPk = desktop, mic
+	t.peakMu.Unlock()
 }
 
 func (t *threadCapturer) dispatch(queue chan func(), fn func()) {
@@ -86,7 +173,20 @@ func (t *threadCapturer) dispatch(queue chan func(), fn func()) {
 		}()
 		fn()
 	}
+	if queue == t.capture && t.wake != 0 {
+		_ = windows.SetEvent(t.wake)
+	}
 	<-done
+}
+
+func (t *threadCapturer) applyPendingSettings() {
+	if t.inner == nil {
+		return
+	}
+	t.settingMu.Lock()
+	settings := t.settings
+	t.settingMu.Unlock()
+	t.inner.ApplyTickSettings(settings.boost, settings.agc, settings.duck, settings.isolation, settings.mode)
 }
 
 func (t *threadCapturer) Refresh() ([]mixer.Session, []mixer.Mic, error) {
@@ -97,7 +197,7 @@ func (t *threadCapturer) Refresh() ([]mixer.Session, []mixer.Mic, error) {
 		if t.inner == nil {
 			return
 		}
-		sessions, mics, err = t.inner.Refresh()
+		sessions, mics, err = t.inner.RefreshMeter()
 	})
 	return sessions, mics, err
 }
@@ -106,7 +206,7 @@ func (t *threadCapturer) Outputs() []mixer.Mic {
 	var out []mixer.Mic
 	t.dispatch(t.other, func() {
 		if t.inner != nil {
-			out = t.inner.Outputs()
+			out = t.inner.OutputsMeter()
 		}
 	})
 	return out
@@ -142,9 +242,17 @@ func (t *threadCapturer) CloseMic() {
 	})
 }
 
+func (t *threadCapturer) SetCaptureMic(on bool) {
+	t.dispatch(t.capture, func() {
+		if t.inner != nil {
+			t.inner.SetCaptureMic(on)
+		}
+	})
+}
+
 func (t *threadCapturer) SetApp(pid int, volume int, muted bool) error {
 	var err error
-	t.dispatch(t.other, func() {
+	t.dispatch(t.capture, func() {
 		if t.inner == nil {
 			return
 		}
@@ -154,67 +262,85 @@ func (t *threadCapturer) SetApp(pid int, volume int, muted bool) error {
 }
 
 func (t *threadCapturer) SetMicBoost(boost bool) {
-	t.dispatch(t.other, func() {
-		if t.inner != nil {
-			t.inner.SetMicBoost(boost)
-		}
-	})
+	t.settingMu.Lock()
+	t.settings.boost = boost
+	t.settingMu.Unlock()
 }
 
 func (t *threadCapturer) SetVoiceFX(agc bool, duck bool) {
-	t.dispatch(t.other, func() {
-		if t.inner != nil {
-			t.inner.SetVoiceFX(agc, duck)
-		}
-	})
+	t.settingMu.Lock()
+	t.settings.agc = agc
+	t.settings.duck = duck
+	t.settingMu.Unlock()
 }
 
 func (t *threadCapturer) SetVoiceIsolation(enabled bool) {
-	t.dispatch(t.other, func() {
-		if t.inner != nil {
-			t.inner.SetVoiceIsolation(enabled)
-		}
-	})
+	t.settingMu.Lock()
+	t.settings.isolation = enabled
+	t.settingMu.Unlock()
 }
 
 func (t *threadCapturer) SetVoiceIsolationMode(mode string) {
-	t.dispatch(t.other, func() {
-		if t.inner != nil {
-			t.inner.SetVoiceIsolationMode(mode)
-		}
-	})
+	t.settingMu.Lock()
+	t.settings.mode = mode
+	t.settingMu.Unlock()
 }
 
 func (t *threadCapturer) Peaks() (int, int) {
-	var desktop, mic int
-	t.dispatch(t.other, func() {
-		if t.inner != nil {
-			desktop, mic = t.inner.Peaks()
-		}
-	})
-	return desktop, mic
+	t.peakMu.Lock()
+	defer t.peakMu.Unlock()
+	return t.desktopPk, t.micPk
 }
 
 func (t *threadCapturer) DetectedMic() string {
-	var name string
-	t.dispatch(t.other, func() {
-		if t.inner != nil {
-			name = t.inner.DetectedMic()
-		}
-	})
-	return name
+	t.peakMu.Lock()
+	defer t.peakMu.Unlock()
+	if t.detected != "" {
+		return t.detected
+	}
+	return ""
 }
 
 func (t *threadCapturer) ReadPCM(captureMic bool, micDevice string, micVolume int, master int, muted bool) ([]int16, error) {
-	var pcm []int16
+	chunks, err := t.ReadPCMChunks(captureMic, micDevice, micVolume, master, muted)
+	if err != nil || len(chunks) == 0 {
+		return nil, err
+	}
+	return chunks[0], nil
+}
+
+func (t *threadCapturer) ReadPCMChunks(captureMic bool, micDevice string, micVolume int, master int, muted bool) ([][]int16, error) {
+	var chunks [][]int16
 	var err error
 	t.dispatch(t.capture, func() {
 		if t.inner == nil {
 			return
 		}
-		pcm, err = t.inner.ReadPCM(captureMic, micDevice, micVolume, master, muted)
+		t.applyPendingSettings()
+		chunks, err = t.inner.ReadPCMChunks(captureMic, micDevice, micVolume, master, muted)
 	})
-	return pcm, err
+	t.cachePeaks()
+	return chunks, err
+}
+
+func (t *threadCapturer) CaptureStats() *CaptureStats {
+	if t.stats != nil {
+		return t.stats
+	}
+	if t.inner != nil {
+		return t.inner.CaptureStats()
+	}
+	return nil
+}
+
+func (t *threadCapturer) AudioCounters() (int, int, int) {
+	var underruns, concealed, bufferMs int
+	t.dispatch(t.capture, func() {
+		if t.inner != nil {
+			underruns, concealed, bufferMs = t.inner.AudioCounters()
+		}
+	})
+	return underruns, concealed, bufferMs
 }
 
 func (t *threadCapturer) Close() {
@@ -222,9 +348,14 @@ func (t *threadCapturer) Close() {
 		t.dispatch(t.capture, func() {
 			if t.inner != nil {
 				t.inner.Close()
+				t.inner = nil
 			}
 		})
 		close(t.capture)
 		close(t.other)
+		if t.wake != 0 {
+			windows.CloseHandle(t.wake)
+			t.wake = 0
+		}
 	})
 }

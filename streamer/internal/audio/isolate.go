@@ -105,6 +105,19 @@ func (f *biquad) process(x float64) float64 {
 	return y
 }
 
+// Reset clears high-pass and spectral history after a mic switch.
+func (v *VoiceIsolator) Reset() {
+	if v == nil {
+		return
+	}
+	v.hpL.z1, v.hpL.z2 = 0, 0
+	v.hpR.z1, v.hpR.z2 = 0, 0
+	v.inN, v.outN, v.outR = 0, 0, 0
+	v.primed = false
+	v.hopCount = 0
+	v.histPos = 0
+}
+
 // Highpass applies the 150 Hz rumble filter only.
 func (v *VoiceIsolator) Highpass(samples []int16) []int16 {
 	if v == nil {

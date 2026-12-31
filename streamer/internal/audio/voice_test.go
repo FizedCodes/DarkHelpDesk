@@ -92,8 +92,8 @@ func TestDSPOrderHighpassThenAGCThenIsolation(t *testing.T) {
 	if isolateHPHz != 150 || isolateFloor != 0.02 || isolateOverSub < 2.0 || isolateOverSub > 2.5 {
 		t.Fatalf("unexpected isolation params hp=%.1f floor=%.3f over=%.2f", isolateHPHz, isolateFloor, isolateOverSub)
 	}
-	if voiceMaxAGC != 4 {
-		t.Fatalf("AGC max gain should be 4x, got %.1f", voiceMaxAGC)
+	if voiceMaxAGC < 8 {
+		t.Fatalf("AGC max gain should exceed the old 4x cap, got %.1f", voiceMaxAGC)
 	}
 }
 

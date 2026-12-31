@@ -24,6 +24,21 @@ type AudioCounter interface {
 	AudioCounters() (underruns int, concealed int, bufferMs int)
 }
 
+// ChunkReader emits every complete 20 ms chunk accumulated since the last tick.
+type ChunkReader interface {
+	ReadPCMChunks(captureMic bool, micDevice string, micVolume int, master int, muted bool) ([][]int16, error)
+}
+
+// CaptureStatsReporter exposes the 10 s mic/desktop health counters.
+type CaptureStatsReporter interface {
+	CaptureStats() *CaptureStats
+}
+
+// MicController applies capture on/off without waiting for the next mixer snapshot.
+type MicController interface {
+	SetCaptureMic(on bool)
+}
+
 func Open() (Capturer, error) { return openPlatform() }
 
 // PCMU (G.711 mu-law) keeps the Windows binary CGO-free and is accepted by browsers.

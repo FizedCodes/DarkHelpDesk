@@ -42,7 +42,9 @@ export interface StreamerMessage {
   body?: string;
   desktopPeak?: number;
   micPeak?: number;
+  micPeakDb?: number;
   micGainDb?: number;
+  audioSentPps?: number;
   pid?: number;
   volume?: number;
   x?: number;

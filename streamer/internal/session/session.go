@@ -350,6 +350,14 @@ func (s *Server) logCounters() {
 		drops, gaps, underruns, queued := writer.AudioStats()
 		diag.Printf("audio queueMs=%d queued=%d drops=%d gaps=%d underruns=%d", AudioQueueMs(), queued, drops, gaps, underruns)
 	}
+	if stats := captureStatsOf(s.audio); stats != nil {
+		stats.QueueDrops.Store(0)
+		if writer != nil {
+			drops, _, _, _ := writer.AudioStats()
+			stats.QueueDrops.Store(drops)
+		}
+		diag.Printf("%s", stats.Line())
+	}
 }
 
 func (s *Server) handleViewer(conn net.Conn, firstKind byte, firstPayload []byte, haveFirst bool) {
@@ -1636,6 +1644,11 @@ func (s *Server) pumpAudio(writer *packetWriter, done <-chan struct{}) {
 	ticker := time.NewTicker(20 * time.Millisecond)
 	defer ticker.Stop()
 	gate := audio.AudioSendGate{}
+	encoder := audio.NewADPCMEncoder()
+	lastRate := audio.CanonicalRate
+	var sentWindow int
+	windowAt := time.Now()
+	lastAudioLog := time.Now()
 	for {
 		select {
 		case <-done:
@@ -1646,16 +1659,7 @@ func (s *Server) pumpAudio(writer *packetWriter, done <-chan struct{}) {
 			s.audio.SetVoiceFX(snap.MicAGC, snap.AutoDuck)
 			s.audio.SetVoiceIsolation(snap.VoiceIsolation)
 			s.audio.SetVoiceIsolationMode(snap.IsolationMode)
-			pcm, err := s.audio.ReadPCM(snap.CaptureMic, snap.MicDevice, snap.MicVolume, snap.Master, snap.Muted)
-			if err != nil {
-				pcm = nil
-			}
-			if flags.Current().AudioLimiter {
-				if s.limiter == nil {
-					s.limiter = audio.NewLimiter()
-				}
-				pcm = s.limiter.Apply(pcm)
-			}
+			chunks := readAudioChunks(s.audio, snap.CaptureMic, snap.MicDevice, snap.MicVolume, snap.Master, snap.Muted)
 			desktopPeak, micPeak := s.audio.Peaks()
 			s.mixer.SetPeaks(desktopPeak, micPeak)
 			rate := audio.CanonicalRate
@@ -1663,25 +1667,84 @@ func (s *Server) pumpAudio(writer *packetWriter, done <-chan struct{}) {
 			low := s.opt.LowData
 			s.mu.Unlock()
 			if low {
-				pcm = audio.DownsampleStereo(pcm)
 				rate = 24000
 			}
-			need := rate / 50 * audio.CanonicalChannels
-			if len(pcm) < need {
-				padded := make([]int16, need)
-				copy(padded, pcm)
-				pcm = padded
+			if rate != lastRate {
+				encoder.Reset()
+				lastRate = rate
 			}
-			send, keepalive := gate.ShouldSend(pcm, snap.Muted, snap.CaptureMic)
-			if !send {
-				continue
+			stats := captureStatsOf(s.audio)
+			for _, pcm := range chunks {
+				if flags.Current().AudioLimiter {
+					if s.limiter == nil {
+						s.limiter = audio.NewLimiter()
+					}
+					pcm = s.limiter.Apply(pcm)
+				}
+				if low {
+					pcm = audio.DownsampleStereo(pcm)
+				}
+				need := rate / 50 * audio.CanonicalChannels
+				if len(pcm) < need {
+					padded := make([]int16, need)
+					copy(padded, pcm)
+					pcm = padded
+				}
+				send, keepalive := gate.ShouldSend(pcm, snap.Muted, snap.CaptureMic)
+				if !send {
+					if stats != nil {
+						stats.SuppressedPackets.Add(1)
+					}
+					continue
+				}
+				if keepalive {
+					pcm = audio.SilentPCM(pcm)
+				}
+				writer.sendAudioADPCM(encoder.Encode(rate, audio.CanonicalChannels, pcm))
+				sentWindow++
+				if stats != nil {
+					stats.SentPackets.Add(1)
+				}
 			}
-			if keepalive {
-				pcm = audio.SilentPCM(pcm)
+			if time.Since(windowAt) >= time.Second {
+				s.mixer.SetAudioSentPps(sentWindow)
+				sentWindow = 0
+				windowAt = time.Now()
 			}
-			writer.sendAudioADPCM(audio.FrameADPCM(rate, audio.CanonicalChannels, pcm))
+			if time.Since(lastAudioLog) >= 10*time.Second {
+				lastAudioLog = time.Now()
+				if stats != nil {
+					if writer != nil {
+						drops, _, _, _ := writer.AudioStats()
+						stats.QueueDrops.Store(drops)
+					}
+					diag.Printf("%s sentPps=%d", stats.Line(), s.mixer.Snapshot().AudioSentPps)
+				}
+			}
 		}
 	}
+}
+
+func readAudioChunks(capturer audio.Capturer, captureMic bool, micDevice string, micVolume int, master int, muted bool) [][]int16 {
+	if reader, ok := capturer.(audio.ChunkReader); ok {
+		chunks, err := reader.ReadPCMChunks(captureMic, micDevice, micVolume, master, muted)
+		if err != nil || len(chunks) == 0 {
+			return [][]int16{nil}
+		}
+		return chunks
+	}
+	pcm, err := capturer.ReadPCM(captureMic, micDevice, micVolume, master, muted)
+	if err != nil {
+		pcm = nil
+	}
+	return [][]int16{pcm}
+}
+
+func captureStatsOf(capturer audio.Capturer) *audio.CaptureStats {
+	if reporter, ok := capturer.(audio.CaptureStatsReporter); ok {
+		return reporter.CaptureStats()
+	}
+	return nil
 }
 
 func (s *Server) pumpMixer(writer *packetWriter, done <-chan struct{}) {
@@ -1798,7 +1861,9 @@ func (s *Server) writeMixer(writer *packetWriter) {
 		Muted:              &muted,
 		DesktopPeak:        snap.DesktopPeak,
 		MicPeak:            snap.MicPeak,
+		MicPeakDb:          audio.PeakDb(snap.MicPeak),
 		MicGainDb:          audio.MicGainDb(snap.MicVolume, snap.MicBoost),
+		AudioSentPps:       snap.AudioSentPps,
 		Error:              snap.Error,
 	})
 }

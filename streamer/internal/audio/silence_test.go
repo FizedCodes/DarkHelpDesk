@@ -24,9 +24,9 @@ func TestAudioSendGateSuppressesMutedAndSilentFrames(t *testing.T) {
 	if !send || !keepalive {
 		t.Fatalf("first silent frame should send a keepalive tail, send=%v keepalive=%v", send, keepalive)
 	}
-	send, _ = gate.ShouldSend(quiet, false, true)
-	if send {
-		t.Fatal("continued silence must not send 50 packets/sec")
+	send, keepalive = gate.ShouldSend(quiet, false, true)
+	if !send || keepalive {
+		t.Fatalf("mic capture must keep sending quiet frames, send=%v keepalive=%v", send, keepalive)
 	}
 }
 

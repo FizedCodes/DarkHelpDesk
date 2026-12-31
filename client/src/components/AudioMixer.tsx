@@ -41,7 +41,9 @@ export interface MixerState {
   outputs: MixerMic[];
   desktopPeak?: number;
   micPeak?: number;
+  micPeakDb?: number;
   micGainDb?: number;
+  audioSentPps?: number;
   masterTouched?: boolean;
   error?: string;
 }
@@ -66,6 +68,15 @@ export const DEFAULT_MIXER: MixerState = {
 function peakPercent(peak?: number): number {
   if (!peak || peak <= 0) return 0;
   return Math.max(0, Math.min(100, Math.round((peak / 32767) * 100)));
+}
+
+function peakDb(peak?: number, reported?: number): string {
+  if (typeof reported === "number" && Number.isFinite(reported)) {
+    return `${reported.toFixed(1)} dB`;
+  }
+  if (!peak || peak <= 0) return "-60.0 dB";
+  const db = Math.max(-60, 20 * Math.log10(peak / 32767));
+  return `${db.toFixed(1)} dB`;
 }
 
 function formatGainDb(volume: number, boost: boolean, reported?: number): string {
@@ -113,6 +124,9 @@ export function AudioMixer({
             <h2 className="font-semibold">Audio Mixer</h2>
             <p className="text-xs text-[var(--muted)]">Desktop audio, output device, per-app volume, and optional mic capture.</p>
             <p className="mt-1 text-xs text-[var(--muted)]">{diagnostics}</p>
+            <p className="mt-1 text-xs text-[var(--muted)]">
+              Sent {state.audioSentPps ?? 0} pkt/s · Received {readDesktopAudioDiagnostics().packetsPerSec} pkt/s
+            </p>
           </div>
           <div className="flex gap-2">
             <button className="btn text-xs" onClick={onRefresh}>
@@ -190,7 +204,7 @@ export function AudioMixer({
         <div className="mb-2 h-1.5 overflow-hidden rounded bg-[#1b212c]" aria-label="Mic level">
           <div className="h-full bg-[var(--accent-2)]" style={{ width: `${peakPercent(state.micPeak)}%` }} />
         </div>
-        <p className="mb-3 text-[10px] uppercase tracking-[0.14em] text-[var(--muted)]">Mic level {peakPercent(state.micPeak)}%</p>
+        <p className="mb-3 text-[10px] uppercase tracking-[0.14em] text-[var(--muted)]">Mic level {peakDb(state.micPeak, state.micPeakDb)} · {peakPercent(state.micPeak)}%</p>
         <label className="mb-3 flex items-center gap-2 text-sm">
           <input
             type="checkbox"

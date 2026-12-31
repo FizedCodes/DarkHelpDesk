@@ -115,14 +115,18 @@ describe("audit regression fixes", () => {
   it("defaults mic capture on and keeps the DSP order high-pass, AGC, isolation, gate", async () => {
     expect(DEFAULT_MIXER.captureMic).toBe(true);
     const wasapi = await readFile(path.join(root, "streamer/internal/audio/wasapi_windows.go"), "utf8");
-    const hp = wasapi.indexOf("c.isolator.Highpass(mic)");
-    const agc = wasapi.indexOf("c.voice.ProcessMic");
-    const iso = wasapi.indexOf("ApplyVoiceIsolation");
-    const gate = wasapi.indexOf("c.voice.ApplyGate");
+    const dsp = await readFile(path.join(root, "streamer/internal/audio/rnnoise.go"), "utf8");
+    expect(wasapi).toContain("ProcessMicDSP");
+    const body = dsp.slice(dsp.indexOf("func ProcessMicDSP"));
+    const hp = body.indexOf("iso.Highpass(mic)");
+    const agc = body.indexOf("proc.ProcessMic(src");
+    const iso = body.indexOf("ApplyVoiceIsolation");
+    const gate = body.indexOf("proc.ApplyGate");
     expect(hp).toBeGreaterThan(-1);
     expect(agc).toBeGreaterThan(hp);
     expect(iso).toBeGreaterThan(agc);
     expect(gate).toBeGreaterThan(iso);
+    expect(dsp).toContain("MicEffectsBypass");
     const isolate = await readFile(path.join(root, "streamer/internal/audio/isolate.go"), "utf8");
     expect(isolate).toContain("isolateHPHz       = 150.0");
     expect(isolate).toContain("isolateFloor      = 0.02");

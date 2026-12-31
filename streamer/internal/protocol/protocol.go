@@ -52,7 +52,9 @@ type Message struct {
 	CaptureWarn        string            `json:"captureWarning,omitempty"`
 	DesktopPeak        int               `json:"desktopPeak,omitempty"`
 	MicPeak            int               `json:"micPeak,omitempty"`
+	MicPeakDb          float64           `json:"micPeakDb,omitempty"`
 	MicGainDb          float64           `json:"micGainDb,omitempty"`
+	AudioSentPps       int               `json:"audioSentPps,omitempty"`
 	PID                int               `json:"pid,omitempty"`
 	Volume             int               `json:"volume,omitempty"`
 	X                  int               `json:"x,omitempty"`

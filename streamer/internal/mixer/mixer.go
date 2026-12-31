@@ -39,6 +39,7 @@ type State struct {
 	Error          string
 	DesktopPeak    int
 	MicPeak        int
+	AudioSentPps   int
 }
 
 // Snapshot is a lock-free copy of mixer state for broadcasts and fingerprints.
@@ -62,6 +63,7 @@ type Snapshot struct {
 	Error          string
 	DesktopPeak    int
 	MicPeak        int
+	AudioSentPps   int
 }
 
 func New() *State {
@@ -91,6 +93,7 @@ func (s *State) Snapshot() Snapshot {
 		Error:          s.Error,
 		DesktopPeak:    s.DesktopPeak,
 		MicPeak:        s.MicPeak,
+		AudioSentPps:   s.AudioSentPps,
 	}
 }
 
@@ -114,6 +117,15 @@ func (s *State) SetPeaks(desktop, mic int) {
 	defer s.mu.Unlock()
 	s.DesktopPeak = desktop
 	s.MicPeak = mic
+}
+
+func (s *State) SetAudioSentPps(pps int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if pps < 0 {
+		pps = 0
+	}
+	s.AudioSentPps = pps
 }
 
 func (s *State) SetVoiceFX(agc, duck bool) {

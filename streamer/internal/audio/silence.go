@@ -24,7 +24,12 @@ type AudioSendGate struct {
 // Muted desktop audio with mic capture off is treated as silence even if the
 // capture buffer still holds residual samples.
 func (g *AudioSendGate) ShouldSend(pcm []int16, desktopMuted, captureMic bool) (send bool, keepalive bool) {
-	silent := (desktopMuted && !captureMic) || PCMSilent(pcm, SilenceFloor)
+	// Mic capture stays on the wire. Suppressing quiet mic frames is the in-and-out cut.
+	if captureMic {
+		g.silent = false
+		return true, false
+	}
+	silent := desktopMuted || PCMSilent(pcm, SilenceFloor)
 	if !silent {
 		g.silent = false
 		return true, false

@@ -962,7 +962,9 @@ export function DesktopPage({
       muted?: boolean;
       desktopPeak?: number;
       micPeak?: number;
+      micPeakDb?: number;
       micGainDb?: number;
+      audioSentPps?: number;
       error?: string;
     };
     setMixer((prev) => {
@@ -995,7 +997,9 @@ export function DesktopPage({
         muted: mixerControlHeld(holds, "muted", now) ? prev.muted : (payloadMixer.muted ?? prev.muted),
         desktopPeak: payloadMixer.desktopPeak ?? prev.desktopPeak,
         micPeak: payloadMixer.micPeak ?? prev.micPeak,
+        micPeakDb: payloadMixer.micPeakDb ?? prev.micPeakDb,
         micGainDb: payloadMixer.micGainDb ?? prev.micGainDb,
+        audioSentPps: payloadMixer.audioSentPps ?? prev.audioSentPps,
         error: payloadMixer.error,
       };
     });
