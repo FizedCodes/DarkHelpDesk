@@ -97,7 +97,7 @@ describe("v1.24.7 background playback", () => {
     expect(version).toContain('Number = "1.24.10"');
     expect(session).toContain("startViewerHeartbeat");
     expect(session).toContain("channel.send(text)");
-    expect(page).toContain("Pop-out (PiP)");
+    expect(page).toContain("Speaker mute");
     expect(page).not.toContain("friend PC");
   });
 });

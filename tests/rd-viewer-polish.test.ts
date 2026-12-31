@@ -134,7 +134,7 @@ describe("viewer and audio polish", () => {
     expect(css).toContain(".desktop-stage-fit-width");
     expect(css).toContain(".desktop-page-scroll");
     expect(page).toContain("Fullscreen");
-    expect(page).toContain("Pop out");
+    expect(page).toContain("Zoom mode");
   });
 
   it("uses compact mobile portrait chrome and landscape side bars", async () => {

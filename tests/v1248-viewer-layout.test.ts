@@ -278,17 +278,17 @@ describe("v1.24.8 viewer layout, scroll room, and zoom hold", () => {
 
   it("keeps the player under the viewport minus the bottom margin and the controls in two bars", async () => {
     const page = await readFile(path.join(root, "client/src/pages/DesktopPage.tsx"), "utf8");
-    expect(page).toContain("const playerAvailableHeight = Math.max(160, viewportHeight - (theaterPlayer ? stageTop : viewBarHeight) - clampBottomMargin(bottomMargin));");
+    expect(page).toContain("const playerAvailableHeight = Math.max(160, viewportHeight - stageTop - clampBottomMargin(bottomMargin));");
     expect(page).toContain("availableHeight: playerAvailableHeight");
     const capped = playerFitSize({ containerWidth: 1600, availableHeight: 900 - 190, aspect: 16 / 9 });
     expect(capped.height).toBeLessThanOrEqual(710);
     expect(capped.height).toBeGreaterThan(600);
     const topBar = page.slice(page.indexOf("className=\"rd-top-bar"), page.indexOf("{mobile && controlsOpen"));
-    for (const label of ["Preview", "Grab Screenshot", "Audio Mixer", "Pop out", "Fullscreen", "Quality", "FPS", "Zoom out", "Zoom in", "Reset zoom", "Zoom mode", "Refresh displays", "Fit to window", "Bottom margin"]) {
+    for (const label of ["Refresh", "Zoom out", "Zoom in", "Zoom mode", "Fullscreen", "FPS", "Audio Mixer", "Fit", "Single", "Dual"]) {
       expect(topBar).toContain(label);
     }
     const remoteBar = page.slice(page.indexOf('className="rd-remote-bar'), page.indexOf('className="desktop-scroll-room'));
-    for (const label of ["WebRTC", "Connect", "Disconnect", "Clipboard", "View-Only", "Click to track", "Ctrl+Alt+Del"]) {
+    for (const label of ["Grab Screenshot", "Quality", "Clipboard", "Ctrl+Alt+Del", "Click to track", "Mic", "Speaker mute", "View-Only"]) {
       expect(remoteBar).toContain(label);
     }
     expect(remoteBar).not.toContain("Audio Mixer");

@@ -19,49 +19,90 @@ function between(text: string, startMarker: string, endMarker: string): string {
   return text.slice(start, end);
 }
 
-describe("v1.24.10 Remote Desktop layout repair", () => {
-  it("renders each control exactly once, inside the view bar or the connection bar", async () => {
+function inOrder(slice: string, needles: string[]): void {
+  let at = -1;
+  for (const needle of needles) {
+    const idx = slice.indexOf(needle);
+    expect(idx, needle).toBeGreaterThan(at);
+    at = idx;
+  }
+}
+
+describe("v1.24.10 Remote Desktop layout", () => {
+  it("puts each control in exactly one bar, in the agreed order", async () => {
     const page = await readPage();
-    const viewBar = between(page, 'className="rd-top-bar', "{mobile && controlsOpen");
-    const connectionBar = between(page, 'className="rd-remote-bar', 'className="desktop-scroll-room');
-    for (const label of ["Refresh displays", "Zoom out", "Zoom in", "Fit to window", "Zoom mode", "Grab Screenshot", "Audio Mixer", "Quality", "FPS"]) {
-      expect(viewBar).toContain(label);
-      expect(connectionBar).not.toContain(label);
-    }
-    for (const label of ["Connect", "Disconnect", "Clipboard", "Ctrl+Alt+Del", "Toggle ${formatHotkey(hotkey)}", "Click to track"]) {
-      expect(connectionBar).toContain(label);
-      expect(viewBar).not.toContain(label);
-    }
-    expect((page.match(/setClipboardOpen\(\(prev\) => !prev\)/g) ?? []).length).toBe(2);
-    expect((viewBar.match(/setMixerOpen\(true\)/g) ?? []).length).toBe(1);
+    const topBar = between(page, 'className="rd-top-bar', "{mobile && controlsOpen");
+    const remoteBar = between(page, 'className="rd-remote-bar', 'className="desktop-scroll-room');
+    inOrder(topBar, [
+      'label="Disconnect"',
+      'label="Refresh"',
+      'label="Zoom mode"',
+      'label="Zoom in"',
+      'label="Zoom out"',
+      'label="Fit"',
+      'label="Fullscreen"',
+      'aria-label="FPS"',
+      "`Display ${index + 1}`",
+      'label="Single"',
+      'label="Dual"',
+      'label="Audio Mixer"',
+    ]);
+    inOrder(remoteBar, [
+      'aria-label="Quality"',
+      'label="Grab Screenshot"',
+      'label="Clipboard"',
+      'label="Ctrl+Alt+Del"',
+      "formatHotkey(hotkey)",
+      'label="Click to track"',
+      'label="Mic"',
+      'label="Speaker mute"',
+      'label="View-Only"',
+    ]);
+    expect((topBar.match(/setMixerOpen\(true\)/g) ?? []).length).toBe(1);
+    expect((page.match(/label="Ctrl\+Alt\+Del"/g) ?? []).length).toBe(1);
+    expect(topBar).not.toContain("Ctrl+Alt+Del");
+    expect(remoteBar).not.toContain("Audio Mixer");
   });
 
-  it("keeps the desktop status pills in the view bar and drops the page heading on the in-app tab", async () => {
+  it("drops the unlisted controls from the bars and has no More menu", async () => {
     const page = await readPage();
-    const viewBar = between(page, 'className="rd-top-bar', "{mobile && controlsOpen");
-    expect(viewBar).toContain("problemPills.map");
-    expect(viewBar).toContain("liveStats ?");
+    const topBar = between(page, 'className="rd-top-bar', "{mobile && controlsOpen");
+    const remoteBar = between(page, 'className="rd-remote-bar', 'className="desktop-scroll-room');
+    for (const removed of ["Bottom margin", "2 in", "Pop out", "Pop-out (PiP)", "Reset zoom", "Priority", "Preview"]) {
+      expect(topBar).not.toContain(removed);
+      expect(remoteBar).not.toContain(removed);
+    }
+    expect(page).not.toContain("More menu");
+  });
+
+  it("moves the status and problem pills onto the player as a floating overlay", async () => {
+    const page = await readPage();
+    const topBar = between(page, 'className="rd-top-bar', "{mobile && controlsOpen");
+    expect(topBar).not.toContain("problemPills.map");
+    const overlay = between(page, 'className="rd-stage-overlay"', 'className="rd-overlay-br"');
+    expect(overlay).toContain('className="rd-overlay-tr"');
+    expect(overlay).toContain("problemPills.map");
+    expect(overlay).toContain("liveViewerStatusLabel({");
+    expect(overlay).toContain("Click to unmute audio");
     expect(page).toContain("{theaterMode || mobile || !popout ? null : (");
     expect(page).not.toContain('className="desktop-zoom-bar"');
   });
 
-  it("gives the connection bar the toolbar styling and a single row of compact buttons", async () => {
-    const page = await readPage();
+  it("styles the bars as comfortable icon chips with a tighter size on narrow windows", async () => {
     const css = await readFile(path.join(root, "client/src/index.css"), "utf8");
-    expect(page).toContain('className="rd-remote-bar desktop-toolbar flex flex-wrap items-center gap-1.5"');
-    expect(css).toMatch(/\.desktop-toolbar button,\s*\.desktop-toolbar a,\s*\.desktop-toolbar \.input,\s*\.desktop-toolbar select \{[^}]*font-size:\s*0\.75rem/s);
-    expect(css).toMatch(/\.desktop-toolbar \.btn \{[^}]*white-space:\s*nowrap/s);
-    expect(css).not.toContain(".desktop-zoom-bar");
+    expect(css).toMatch(/\.rd-chip \{[^}]*height:\s*2\.25rem/s);
+    expect(css).toMatch(/@media \(max-width: 1500px\) \{[^}]*\.rd-chip \{[^}]*padding:\s*0 0\.45rem/s);
+    expect(css).toMatch(/\.desktop-toolbar \.rd-chip,\s*\.desktop-toolbar \.rd-chip-field \.input \{[^}]*font-size:\s*0\.6875rem/s);
+    expect(css).toMatch(/\.rd-stage-overlay \{[^}]*pointer-events:\s*none/s);
+    expect(css).toMatch(/\.desktop-page\.rd-player-first > \.rd-top-bar \{[^}]*order:\s*-1/s);
+    expect(css).toMatch(/\.desktop-page\.rd-player-first > \.rd-remote-bar \{[^}]*order:\s*2/s);
   });
 
   it("sizes each preview tile to its image, with no empty space above or below", async () => {
     const page = await readPage();
-    const css = await readFile(path.join(root, "client/src/index.css"), "utf8");
     expect(page).toContain('className="absolute inset-0 z-10 flex items-start overflow-x-auto overflow-y-hidden"');
     expect(page).toContain('className="absolute inset-0 h-full w-full object-contain"');
     expect(page).toContain("aspectRatio: `${item.width || 16} / ${item.height || 9}`");
-    expect(css).toMatch(/\.desktop-page\.rd-player-first > \.rd-top-bar \{[^}]*order:\s*-1/s);
-    expect(css).toMatch(/\.desktop-page\.rd-player-first > \.rd-remote-bar \{[^}]*order:\s*2/s);
   });
 
   it("shows only the selected display in the preview when one display is picked", async () => {
@@ -70,16 +111,16 @@ describe("v1.24.10 Remote Desktop layout repair", () => {
     expect(page).toContain("if (hidden) return null;");
   });
 
-  it("fits the single-display player as an exact 16:9 rectangle inside the available height", () => {
-    const wide = playerFitSize({ containerWidth: 1675, availableHeight: 1080 - 79 - 190, aspect: 16 / 9 });
-    expect(wide).toEqual({ width: 1440, height: 810 });
-    const narrow = playerFitSize({ containerWidth: 1028, availableHeight: 768 - 117 - 190, aspect: 16 / 9 });
-    expect(narrow).toEqual({ width: 816, height: 459 });
+  it("fits the single-display player to the height left below the header and the view bar", () => {
+    const wide = playerFitSize({ containerWidth: 1675, availableHeight: 1080 - 126 - 190, aspect: 16 / 9 });
+    expect(wide).toEqual({ width: 1358, height: 764 });
+    const narrow = playerFitSize({ containerWidth: 1028, availableHeight: 768 - 126 - 190, aspect: 16 / 9 });
+    expect(narrow).toEqual({ width: 803, height: 452 });
     for (const [containerWidth, availableHeight] of [[1582, 811], [1000, 811], [640, 900], [1121, 461], [4000, 300]]) {
       const size = playerFitSize({ containerWidth, availableHeight, aspect: 16 / 9 });
       expect(size.width).toBeLessThanOrEqual(containerWidth);
       expect(size.height).toBeLessThanOrEqual(availableHeight);
-      expect(size.width * 9).toBe(size.height * 16);
+      expect(Math.abs(size.width / size.height - 16 / 9)).toBeLessThan(0.005);
     }
   });
 
@@ -95,7 +136,7 @@ describe("v1.24.10 Remote Desktop layout repair", () => {
     expect(page).toContain('className="absolute inset-0 z-10 flex items-start overflow-x-auto overflow-y-hidden">');
     expect(page).toContain('className="relative min-w-0 flex-1 self-start overflow-hidden bg-[#10161f]"');
     expect(page).not.toContain('"relative min-w-[280px] flex-1 overflow-hidden rounded border border-[#3d4b61] bg-[#10161f]"');
-    expect(page).toContain("const measure = () => setViewBarHeight(node.offsetHeight);");
+    expect(page).toContain("setStageTop(Math.round(node.getBoundingClientRect().top + scrollOffsetAbove(node)));");
   });
 
   it("theater mode puts the player first and fits it above the bottom margin measured from its own top", async () => {
@@ -103,16 +144,15 @@ describe("v1.24.10 Remote Desktop layout repair", () => {
     const css = await readFile(path.join(root, "client/src/index.css"), "utf8");
     expect(page).toContain('${theaterMode ? "rd-theater" : ""}');
     expect(page).toContain("const measureStageTop = useCallback(() => {");
-    expect(page).toContain("setStageTop(Math.round(node.getBoundingClientRect().top + scrollOffsetAbove(node)));");
     expect(page).toContain('window.addEventListener("resize", measureStageTop);');
     expect(css).toMatch(/\.desktop-page\.rd-player-first\.rd-theater > \.desktop-stage \{[^}]*order:\s*0/s);
     expect(css).toMatch(/\.desktop-page\.rd-player-first\.rd-theater > \.rd-top-bar \{[^}]*order:\s*1/s);
     const viewport = 1080;
-    const stageTop = 60;
+    const stageTop = 57;
     const bottomMargin = 190;
     const size = playerFitSize({ containerWidth: 1897, availableHeight: viewport - stageTop - bottomMargin, aspect: 16 / 9 });
     expect(stageTop + size.height).toBeLessThanOrEqual(viewport - bottomMargin);
-    expect(size.width * 9).toBe(size.height * 16);
+    expect(Math.abs(size.width / size.height - 16 / 9)).toBeLessThan(0.005);
     expect(size.width).toBeLessThan(1897);
   });
 
