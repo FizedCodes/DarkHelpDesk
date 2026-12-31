@@ -13,6 +13,8 @@ export interface FeatureFlags {
   idleVerify: boolean;
   viewerPriority: boolean;
   cpuBackoff: boolean;
+  parallelMonitors: boolean;
+  zeroCopy: boolean;
 }
 
 export const DEFAULT_FEATURE_FLAGS: FeatureFlags = {
@@ -30,6 +32,8 @@ export const DEFAULT_FEATURE_FLAGS: FeatureFlags = {
   idleVerify: true,
   viewerPriority: true,
   cpuBackoff: true,
+  parallelMonitors: true,
+  zeroCopy: true,
 };
 
 const QUERY_KEYS: Array<[keyof FeatureFlags, string]> = [
@@ -47,6 +51,8 @@ const QUERY_KEYS: Array<[keyof FeatureFlags, string]> = [
   ["idleVerify", "idle-verify"],
   ["viewerPriority", "viewer-priority"],
   ["cpuBackoff", "cpu-backoff"],
+  ["parallelMonitors", "parallel-monitors"],
+  ["zeroCopy", "zero-copy"],
 ];
 
 function parseQueryFlag(raw: string | null, fallback: boolean): boolean {

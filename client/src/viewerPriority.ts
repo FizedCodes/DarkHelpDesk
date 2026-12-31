@@ -118,3 +118,19 @@ export function priorityModeLabel(mode: PriorityMode): string {
 export function defaultPriorityMode(enabled: boolean): PriorityMode {
   return enabled ? "follow" : "auto";
 }
+
+export function readPriorityFromSearch(
+  search = typeof window === "undefined" ? "" : window.location.search,
+): { mode: PriorityMode | null; monitor: number | null } {
+  const params = new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);
+  const rawMode = (params.get("priority") ?? "").trim().toLowerCase();
+  let mode: PriorityMode | null = null;
+  if (rawMode === "auto" || rawMode === "follow" || rawMode === "pin") mode = rawMode;
+  const rawMonitor = params.get("priorityMonitor") ?? params.get("priority-monitor");
+  let monitor: number | null = null;
+  if (rawMonitor != null && rawMonitor !== "") {
+    const parsed = Number(rawMonitor);
+    if (Number.isInteger(parsed) && parsed >= 0) monitor = parsed;
+  }
+  return { mode, monitor };
+}

@@ -1,0 +1,296 @@
+//go:build windows
+
+package encode
+
+import (
+	"fmt"
+	"time"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+
+	"darkhelpdesk/streamer/internal/diag"
+)
+
+func (e *mfEncoder) EncodeCaptured(width, height int, bgra []byte, texture, device uintptr, quality int, needScale bool) (Encoded, error) {
+	aware := e.transform != 0 && transformD3D11Aware(e.transform)
+	want := SelectZeroCopy(ZeroCopyInput{
+		FlagOn:         e.zeroCopyEnabled,
+		Hardware:       e.hardware,
+		D3D11Aware:     aware || e.transform == 0,
+		HaveGPUTexture: texture != 0 && device != 0,
+		NeedScale:      needScale,
+	})
+	if want {
+		out, err := e.encodeZeroCopy(width, height, texture, device, quality)
+		if err == nil {
+			return out, nil
+		}
+		diag.Printf("convert=GPU zero-copy failed, falling back to readback: %v", err)
+		e.zeroCopyActive = false
+	}
+	if len(bgra) == 0 {
+		return Encoded{}, fmt.Errorf("zero-copy fallback needs a CPU frame")
+	}
+	return e.Encode(width, height, bgra, quality)
+}
+
+func (e *mfEncoder) encodeZeroCopy(width, height int, texture, device uintptr, quality int) (Encoded, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	width &^= 1
+	height &^= 1
+	if width < 2 || height < 2 {
+		return Encoded{}, fmt.Errorf("frame too small for H.264")
+	}
+	slider := quality
+	if slider > 9 {
+		slider = 6
+	}
+	scale := e.bitrateScale
+	if scale <= 0 {
+		scale = 1
+	}
+	bitrate := BitrateForQualityScaled(slider, e.lowData, width, scale)
+	qualityVsSpeed := QualityVsSpeed(slider)
+	if err := e.bindCaptureDevice(device); err != nil {
+		return Encoded{}, err
+	}
+	if e.transform == 0 || e.width != width || e.height != height || e.qualityVsSpeed != qualityVsSpeed || e.configuredFPS != e.frameRate() {
+		if err := e.configure(width, height, bitrate, qualityVsSpeed); err != nil {
+			return Encoded{}, err
+		}
+	} else if e.bitrate != bitrate {
+		e.bitrateReadback = applyRateControl(e.transform, bitrate)
+		e.bitrate = bitrate
+	}
+	if !e.hardware || !transformD3D11Aware(e.transform) || !e.d3dAttached {
+		return Encoded{}, fmt.Errorf("hardware MFT is not D3D11-aware")
+	}
+	convertStart := time.Now()
+	nv12, err := e.convertTextureToNV12GPU(width, height, texture)
+	e.lastConvertNs = time.Since(convertStart).Nanoseconds()
+	if err != nil {
+		return Encoded{}, err
+	}
+	keyEvery := e.frameRate() * 2
+	if keyEvery < 30 {
+		keyEvery = 30
+	}
+	key := e.forceKey || e.frames%keyEvery == 0
+	e.forceKey = false
+	if key {
+		_ = codecSetBool(e.transform, guidAVEncVideoForceKeyFrame, true)
+	}
+	annex, err := e.encodeNV12Texture(nv12, width, height, key)
+	if err != nil && e.hardware && e.async && isNeedInputTimeout(err) {
+		e.forceKey = key
+		return Encoded{Codec: "h264", Buffering: true, Width: width, Height: height}, nil
+	}
+	if err == errNeedMoreInput || (err == nil && len(annex) == 0) {
+		if key {
+			e.forceKey = true
+		}
+		return Encoded{Codec: "h264", Buffering: true, Width: width, Height: height}, nil
+	}
+	if err != nil || len(annex) == 0 {
+		return Encoded{}, fmt.Errorf("h264 encode failed: %v", err)
+	}
+	if sps, pps := AnnexBParameterSets(annex); len(sps) > 0 && len(pps) > 0 {
+		e.sps, e.pps = sps, pps
+		if !e.loggedSPS {
+			if codec := CodecFromSPS(sps); codec != "" {
+				diag.Printf("H.264 SPS codec %s", codec)
+				e.loggedSPS = true
+			}
+		}
+	}
+	if key || AnnexBIsKeyframe(annex) {
+		annex = PrependAnnexBParameterSets(annex, e.sps, e.pps)
+		if !AnnexBHasIDRWithParameterSets(annex) {
+			e.forceKey = true
+		}
+	}
+	e.frames++
+	e.zeroCopyActive = true
+	e.convertPath = ConvertGPU
+	if !e.gpu.loggedZero {
+		diag.Printf("convert=GPU zero-copy mon texture %dx%d", width, height)
+		e.gpu.loggedZero = true
+	}
+	fps := e.frameRate()
+	ts := uint64(e.frames) * uint64(1000/fps)
+	return Encoded{
+		Codec:  "h264",
+		Bytes:  FrameH264(AnnexBHasIDRWithParameterSets(annex) || (key && AnnexBIsKeyframe(annex)), ts, annex),
+		Width:  width,
+		Height: height,
+	}, nil
+}
+
+func (e *mfEncoder) bindCaptureDevice(device uintptr) error {
+	if device == 0 {
+		return fmt.Errorf("missing capture device")
+	}
+	if e.d3dDevice == device && e.dxgiManager != 0 {
+		return nil
+	}
+	e.releaseD3D()
+	var resetToken uint32
+	var manager uintptr
+	proc := windows.NewLazySystemDLL("mfplat.dll").NewProc("MFCreateDXGIDeviceManager")
+	if err := proc.Find(); err != nil {
+		return err
+	}
+	hr, _, _ := proc.Call(uintptr(unsafe.Pointer(&resetToken)), uintptr(unsafe.Pointer(&manager)))
+	if hr != 0 || manager == 0 {
+		return fmt.Errorf("MFCreateDXGIDeviceManager 0x%x", hr)
+	}
+	if hr := comCall(manager, 7, device, uintptr(resetToken)); hr != 0 {
+		release(manager)
+		return fmt.Errorf("IMFDXGIDeviceManager.ResetDevice 0x%x", hr)
+	}
+	e.d3dDevice = device
+	e.d3dOwned = false
+	e.dxgiManager = manager
+	e.d3dResetToken = resetToken
+	var context uintptr
+	comCall(device, 40, uintptr(unsafe.Pointer(&context))) // GetImmediateContext
+	e.d3dContext = context
+	if e.transform != 0 {
+		if err := e.attachD3DManager(e.transform); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (e *mfEncoder) convertTextureToNV12GPU(width, height int, src uintptr) (uintptr, error) {
+	if err := e.ensureGPUConverter(width, height); err != nil {
+		return 0, err
+	}
+	conv := e.gpu
+	if src == 0 {
+		return 0, fmt.Errorf("missing GPU BGRA texture")
+	}
+	comCall(conv.context, 47, conv.bgra, src) // CopyResource onto encoder/capture device
+	stream := videoProcessorStream{Enable: 1, InputSurface: conv.inView}
+	if hr := comCall(conv.videoCtx, 53, conv.processor, conv.outView, 0, 1, uintptr(unsafe.Pointer(&stream))); hr != 0 {
+		return 0, fmt.Errorf("VideoProcessorBlt 0x%x", hr)
+	}
+	return conv.nv12, nil
+}
+
+func (e *mfEncoder) encodeNV12Texture(nv12 uintptr, width, height int, key bool) ([]byte, error) {
+	_ = key
+	duration := FrameDurationHNS(e.frameRate())
+	sample, err := sampleFromDXGI(nv12, e.sampleTime, duration)
+	e.sampleTime += duration
+	if err != nil {
+		return nil, err
+	}
+	defer release(sample)
+	if e.async {
+		if err := e.waitAsyncEvent(meTransformNeedInput, 250*time.Millisecond); err != nil {
+			return nil, err
+		}
+	}
+	if hr := comCall(e.transform, 24, 0, sample, 0); hr != 0 {
+		diag.Errorf("%s", diag.HRESULT("ProcessInput", hr))
+		return nil, fmt.Errorf("ProcessInput 0x%x", hr)
+	}
+	if e.async {
+		if err := e.waitAsyncEvent(meTransformHaveOutput, 250*time.Millisecond); err != nil {
+			if err == errNeedMoreInput {
+				return nil, errNeedMoreInput
+			}
+			return nil, err
+		}
+	}
+	var info mftOutputStreamInfo
+	comCall(e.transform, 7, 0, uintptr(unsafe.Pointer(&info)))
+	e.annexBuf = e.annexBuf[:0]
+	maxDrain := 4
+	if e.async {
+		maxDrain = 2
+	}
+	need := nv12Size(width, height)
+	for i := 0; i < maxDrain; i++ {
+		var outSample uintptr
+		provides := info.Flags&mftOutputStreamProvidesSamples != 0
+		if !provides {
+			size := info.Size
+			if size == 0 {
+				size = uint32(need)
+			}
+			var err error
+			outSample, err = emptySample(size)
+			if err != nil {
+				return e.annexBuf, err
+			}
+		}
+		buf := mftOutputDataBuffer{Sample: outSample}
+		var status uint32
+		hr := comCall(e.transform, 25, 0, 1, uintptr(unsafe.Pointer(&buf)), uintptr(unsafe.Pointer(&status)))
+		if buf.Events != 0 {
+			release(buf.Events)
+			buf.Events = 0
+		}
+		if buf.Sample != 0 {
+			payload := e.sampleBytesInto(buf.Sample)
+			e.annexBuf = append(e.annexBuf, payload...)
+			release(buf.Sample)
+		} else if outSample != 0 {
+			release(outSample)
+		}
+		if hr == mfETransformNeedMoreInput {
+			break
+		}
+		if hr == mfETransformStreamChange {
+			continue
+		}
+		if hr != 0 {
+			if len(e.annexBuf) > 0 {
+				break
+			}
+			diag.Errorf("%s", diag.HRESULT("ProcessOutput", hr))
+			return nil, fmt.Errorf("ProcessOutput 0x%x", hr)
+		}
+		if len(e.annexBuf) > 0 && hr == 0 {
+			continue
+		}
+	}
+	if len(e.annexBuf) == 0 {
+		return nil, errNeedMoreInput
+	}
+	return e.annexBuf, nil
+}
+
+func sampleFromDXGI(texture uintptr, sampleTime, duration int64) (uintptr, error) {
+	if texture == 0 {
+		return 0, fmt.Errorf("missing DXGI texture")
+	}
+	proc := windows.NewLazySystemDLL("mfplat.dll").NewProc("MFCreateDXGISurfaceBuffer")
+	if err := proc.Find(); err != nil {
+		return 0, err
+	}
+	iid := iidTexture2D
+	var buf uintptr
+	hr, _, _ := proc.Call(uintptr(unsafe.Pointer(&iid)), texture, 0, 0, uintptr(unsafe.Pointer(&buf)))
+	if hr != 0 || buf == 0 {
+		return 0, fmt.Errorf("MFCreateDXGISurfaceBuffer 0x%x", hr)
+	}
+	sample, err := mfCreateSample()
+	if err != nil {
+		release(buf)
+		return 0, err
+	}
+	comCall(sample, 42, buf)
+	release(buf)
+	comCall(sample, 36, uintptr(sampleTime))
+	if duration <= 0 {
+		duration = FrameDurationHNS(60)
+	}
+	comCall(sample, 38, uintptr(duration))
+	return sample, nil
+}

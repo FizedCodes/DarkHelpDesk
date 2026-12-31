@@ -78,6 +78,9 @@ type mfEncoder struct {
 	convertPath       ConvertPath
 	lastConvertNs     int64
 	gpuConvertEnabled bool
+	zeroCopyEnabled   bool
+	zeroCopyActive    bool
+	d3dOwned          bool
 }
 
 func (e *mfEncoder) SetLowData(lowData bool) {
@@ -139,10 +142,22 @@ func (e *mfEncoder) LastConvertNs() int64 {
 }
 
 func (e *mfEncoder) ConvertPath() string {
+	if e.zeroCopyActive {
+		return ConvertGPUZeroCopy
+	}
 	if e.convertPath == ConvertGPU {
 		return "GPU"
 	}
 	return "CPU"
+}
+
+func (e *mfEncoder) SetZeroCopy(enabled bool) {
+	e.mu.Lock()
+	e.zeroCopyEnabled = enabled
+	if !enabled {
+		e.zeroCopyActive = false
+	}
+	e.mu.Unlock()
 }
 
 func (e *mfEncoder) SetGPUConvert(enabled bool) {
@@ -1248,6 +1263,7 @@ func guid(d1 uint32, d2, d3 uint16, b ...byte) windows.GUID {
 }
 
 var (
+	iidTexture2D                     = guid(0x6f15aaf2, 0xd208, 0x4e89, 0x9a, 0xb4, 0x48, 0x95, 0x35, 0xd3, 0x4f, 0x9c)
 	iidIMFTransform                  = guid(0xbf94c121, 0x5b05, 0x4e6f, 0x80, 0x00, 0xba, 0x59, 0x89, 0x61, 0x41, 0x4d)
 	iidIMFMediaEventGenerator        = guid(0x2cd0bd52, 0xbcd5, 0x4b89, 0xb6, 0x2c, 0xea, 0xdc, 0x0c, 0x03, 0x1e, 0x7d)
 	iidICodecAPI                     = guid(0x901db4c7, 0x31ce, 0x41a2, 0x85, 0xdc, 0x8f, 0xa0, 0xbf, 0x41, 0xb8, 0xda)

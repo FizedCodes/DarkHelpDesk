@@ -52,6 +52,26 @@ func (s stubCapturer) CaptureMonitors(monitorID string) ([]MonitorFrame, error) 
 	return []MonitorFrame{{ID: id, Index: 0, Frame: frame}}, nil
 }
 
+func (stubCapturer) PrepareIndependentCapture() error { return nil }
+
+func (s stubCapturer) CaptureMonitorIndex(index int) (MonitorFrame, error) {
+	frames, err := s.CaptureMonitors("all")
+	if err != nil {
+		return MonitorFrame{}, err
+	}
+	for _, frame := range frames {
+		if frame.Index == index {
+			return frame, nil
+		}
+	}
+	if len(frames) == 1 && index == 0 {
+		return frames[0], nil
+	}
+	return MonitorFrame{}, fmt.Errorf("stub monitor %d unavailable", index)
+}
+
+func (stubCapturer) SetZeroCopy(bool) {}
+
 func (stubCapturer) Close() {}
 
 func Unavailable() error { return fmt.Errorf("windows capture is unavailable on this OS") }

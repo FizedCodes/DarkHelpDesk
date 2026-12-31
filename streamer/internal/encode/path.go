@@ -31,6 +31,13 @@ func SetGPUConvert(enc Encoder, enabled bool) {
 	}
 }
 
+// SetZeroCopy enables or disables the GPU-resident capture→NV12→MFT path.
+func SetZeroCopy(enc Encoder, enabled bool) {
+	if setter, ok := enc.(interface{ SetZeroCopy(bool) }); ok {
+		setter.SetZeroCopy(enabled)
+	}
+}
+
 // EncoderConvertPath reports GPU or CPU conversion for the current encoder.
 func EncoderConvertPath(enc Encoder) string {
 	if reporter, ok := enc.(interface{ ConvertPath() string }); ok {

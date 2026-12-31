@@ -11,36 +11,40 @@ import (
 // 0/false/off, or pass the streamer CLI --flag=false, to restore v1.22.1 behavior
 // for that item without a rebuild.
 const (
-	AudioJitterEnv    = "DHD_AUDIO_JITTER"
-	AudioLimiterEnv   = "DHD_AUDIO_LIMITER"
-	MixerSessionsEnv  = "DHD_MIXER_SESSIONS"
-	HiddenTabEnv      = "DHD_HIDDEN_TAB"
-	ActiveMonitorEnv  = "DHD_ACTIVE_MONITOR"
-	MonitorStatsEnv   = "DHD_MONITOR_STATS"
-	GPUConvertEnv     = "DHD_GPU_CONVERT"
-	StageDiagEnv      = "DHD_STAGE_DIAG"
-	ViewerLayoutEnv   = "DHD_VIEWER_LAYOUT"
-	KeepSessionEnv    = "DHD_KEEP_SESSION"
-	IdleVerifyEnv     = "DHD_IDLE_VERIFY"
-	ViewerPriorityEnv = "DHD_VIEWER_PRIORITY"
-	CPUBackoffEnv     = "DHD_CPU_BACKOFF"
+	AudioJitterEnv      = "DHD_AUDIO_JITTER"
+	AudioLimiterEnv     = "DHD_AUDIO_LIMITER"
+	MixerSessionsEnv    = "DHD_MIXER_SESSIONS"
+	HiddenTabEnv        = "DHD_HIDDEN_TAB"
+	ActiveMonitorEnv    = "DHD_ACTIVE_MONITOR"
+	MonitorStatsEnv     = "DHD_MONITOR_STATS"
+	GPUConvertEnv       = "DHD_GPU_CONVERT"
+	StageDiagEnv        = "DHD_STAGE_DIAG"
+	ViewerLayoutEnv     = "DHD_VIEWER_LAYOUT"
+	KeepSessionEnv      = "DHD_KEEP_SESSION"
+	IdleVerifyEnv       = "DHD_IDLE_VERIFY"
+	ViewerPriorityEnv   = "DHD_VIEWER_PRIORITY"
+	CPUBackoffEnv       = "DHD_CPU_BACKOFF"
+	ParallelMonitorsEnv = "DHD_PARALLEL_MONITORS"
+	ZeroCopyEnv         = "DHD_ZERO_COPY"
 )
 
 // Set is the resolved on/off state for every v1.23.0 feature.
 type Set struct {
-	AudioJitter    bool `json:"audioJitter"`
-	AudioLimiter   bool `json:"audioLimiter"`
-	MixerSessions  bool `json:"mixerSessions"`
-	HiddenTab      bool `json:"hiddenTab"`
-	ActiveMonitor  bool `json:"activeMonitor"`
-	MonitorStats   bool `json:"monitorStats"`
-	GPUConvert     bool `json:"gpuConvert"`
-	StageDiag      bool `json:"stageDiag"`
-	ViewerLayout   bool `json:"viewerLayout"`
-	KeepSession    bool `json:"keepSession"`
-	IdleVerify     bool `json:"idleVerify"`
-	ViewerPriority bool `json:"viewerPriority"`
-	CPUBackoff     bool `json:"cpuBackoff"`
+	AudioJitter      bool `json:"audioJitter"`
+	AudioLimiter     bool `json:"audioLimiter"`
+	MixerSessions    bool `json:"mixerSessions"`
+	HiddenTab        bool `json:"hiddenTab"`
+	ActiveMonitor    bool `json:"activeMonitor"`
+	MonitorStats     bool `json:"monitorStats"`
+	GPUConvert       bool `json:"gpuConvert"`
+	StageDiag        bool `json:"stageDiag"`
+	ViewerLayout     bool `json:"viewerLayout"`
+	KeepSession      bool `json:"keepSession"`
+	IdleVerify       bool `json:"idleVerify"`
+	ViewerPriority   bool `json:"viewerPriority"`
+	CPUBackoff       bool `json:"cpuBackoff"`
+	ParallelMonitors bool `json:"parallelMonitors"`
+	ZeroCopy         bool `json:"zeroCopy"`
 }
 
 var (
@@ -51,19 +55,21 @@ var (
 // Defaults is every feature enabled.
 func Defaults() Set {
 	return Set{
-		AudioJitter:    true,
-		AudioLimiter:   true,
-		MixerSessions:  true,
-		HiddenTab:      true,
-		ActiveMonitor:  true,
-		MonitorStats:   true,
-		GPUConvert:     true,
-		StageDiag:      true,
-		ViewerLayout:   true,
-		KeepSession:    true,
-		IdleVerify:     true,
-		ViewerPriority: true,
-		CPUBackoff:     true,
+		AudioJitter:      true,
+		AudioLimiter:     true,
+		MixerSessions:    true,
+		HiddenTab:        true,
+		ActiveMonitor:    true,
+		MonitorStats:     true,
+		GPUConvert:       true,
+		StageDiag:        true,
+		ViewerLayout:     true,
+		KeepSession:      true,
+		IdleVerify:       true,
+		ViewerPriority:   true,
+		CPUBackoff:       true,
+		ParallelMonitors: true,
+		ZeroCopy:         true,
 	}
 }
 
@@ -93,24 +99,26 @@ func envOr(name string, fallback bool) bool {
 func FromEnv() Set {
 	d := Defaults()
 	return Set{
-		AudioJitter:    envOr(AudioJitterEnv, d.AudioJitter),
-		AudioLimiter:   envOr(AudioLimiterEnv, d.AudioLimiter),
-		MixerSessions:  envOr(MixerSessionsEnv, d.MixerSessions),
-		HiddenTab:      envOr(HiddenTabEnv, d.HiddenTab),
-		ActiveMonitor:  envOr(ActiveMonitorEnv, d.ActiveMonitor),
-		MonitorStats:   envOr(MonitorStatsEnv, d.MonitorStats),
-		GPUConvert:     envOr(GPUConvertEnv, d.GPUConvert),
-		StageDiag:      envOr(StageDiagEnv, d.StageDiag),
-		ViewerLayout:   envOr(ViewerLayoutEnv, d.ViewerLayout),
-		KeepSession:    envOr(KeepSessionEnv, d.KeepSession),
-		IdleVerify:     envOr(IdleVerifyEnv, d.IdleVerify),
-		ViewerPriority: envOr(ViewerPriorityEnv, d.ViewerPriority),
-		CPUBackoff:     envOr(CPUBackoffEnv, d.CPUBackoff),
+		AudioJitter:      envOr(AudioJitterEnv, d.AudioJitter),
+		AudioLimiter:     envOr(AudioLimiterEnv, d.AudioLimiter),
+		MixerSessions:    envOr(MixerSessionsEnv, d.MixerSessions),
+		HiddenTab:        envOr(HiddenTabEnv, d.HiddenTab),
+		ActiveMonitor:    envOr(ActiveMonitorEnv, d.ActiveMonitor),
+		MonitorStats:     envOr(MonitorStatsEnv, d.MonitorStats),
+		GPUConvert:       envOr(GPUConvertEnv, d.GPUConvert),
+		StageDiag:        envOr(StageDiagEnv, d.StageDiag),
+		ViewerLayout:     envOr(ViewerLayoutEnv, d.ViewerLayout),
+		KeepSession:      envOr(KeepSessionEnv, d.KeepSession),
+		IdleVerify:       envOr(IdleVerifyEnv, d.IdleVerify),
+		ViewerPriority:   envOr(ViewerPriorityEnv, d.ViewerPriority),
+		CPUBackoff:       envOr(CPUBackoffEnv, d.CPUBackoff),
+		ParallelMonitors: envOr(ParallelMonitorsEnv, d.ParallelMonitors),
+		ZeroCopy:         envOr(ZeroCopyEnv, d.ZeroCopy),
 	}
 }
 
 // ApplyCLI overlays explicit CLI values. Nil pointers leave the env/default value.
-func ApplyCLI(base Set, audioJitter, audioLimiter, mixerSessions, hiddenTab, activeMonitor, monitorStats, gpuConvert, stageDiag, viewerLayout, keepSession, idleVerify, viewerPriority, cpuBackoff *bool) Set {
+func ApplyCLI(base Set, audioJitter, audioLimiter, mixerSessions, hiddenTab, activeMonitor, monitorStats, gpuConvert, stageDiag, viewerLayout, keepSession, idleVerify, viewerPriority, cpuBackoff, parallelMonitors, zeroCopy *bool) Set {
 	if audioJitter != nil {
 		base.AudioJitter = *audioJitter
 	}
@@ -149,6 +157,12 @@ func ApplyCLI(base Set, audioJitter, audioLimiter, mixerSessions, hiddenTab, act
 	}
 	if cpuBackoff != nil {
 		base.CPUBackoff = *cpuBackoff
+	}
+	if parallelMonitors != nil {
+		base.ParallelMonitors = *parallelMonitors
+	}
+	if zeroCopy != nil {
+		base.ZeroCopy = *zeroCopy
 	}
 	return base
 }

@@ -35,6 +35,8 @@ func main() {
 	idleVerify := flag.Bool("idle-verify", true, "verify DXGI idle with a sampled frame hash; false restores v1.23.0 idle skip")
 	viewerPriority := flag.Bool("viewer-priority", true, "honor viewer priorityMonitor over host cursor; false restores host-mouse priority")
 	cpuBackoff := flag.Bool("cpu-backoff", true, "drop the non-priority monitor to 10 FPS when host CPU stays saturated; false restores the 30 FPS inactive cap")
+	parallelMonitors := flag.Bool("parallel-monitors", true, "capture/convert/encode/send each monitor on its own pipeline; false restores the v1.23 serial loop")
+	zeroCopy := flag.Bool("zero-copy", true, "keep captured frames on the GPU through NV12 convert and hardware encode; false restores the v1.23 readback path")
 	flag.Parse()
 
 	base := flags.FromEnv()
@@ -46,7 +48,7 @@ func main() {
 		}
 		return nil
 	}
-	flags.SetCurrent(flags.ApplyCLI(base, pick("audio-jitter", audioJitter), pick("audio-limiter", audioLimiter), pick("mixer-sessions", mixerSessions), pick("hidden-tab", hiddenTab), pick("active-monitor", activeMonitor), pick("monitor-stats", monitorStats), pick("gpu-convert", gpuConvert), pick("stage-diag", stageDiag), pick("viewer-layout", viewerLayout), pick("keep-session", keepSession), pick("idle-verify", idleVerify), pick("viewer-priority", viewerPriority), pick("cpu-backoff", cpuBackoff)))
+	flags.SetCurrent(flags.ApplyCLI(base, pick("audio-jitter", audioJitter), pick("audio-limiter", audioLimiter), pick("mixer-sessions", mixerSessions), pick("hidden-tab", hiddenTab), pick("active-monitor", activeMonitor), pick("monitor-stats", monitorStats), pick("gpu-convert", gpuConvert), pick("stage-diag", stageDiag), pick("viewer-layout", viewerLayout), pick("keep-session", keepSession), pick("idle-verify", idleVerify), pick("viewer-priority", viewerPriority), pick("cpu-backoff", cpuBackoff), pick("parallel-monitors", parallelMonitors), pick("zero-copy", zeroCopy)))
 
 	diag.Init()
 	defer diag.Close()

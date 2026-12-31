@@ -44,6 +44,7 @@ type gpuConverter struct {
 	width      int
 	height     int
 	logged     bool
+	loggedZero bool
 }
 
 type videoProcessorContentDesc struct {

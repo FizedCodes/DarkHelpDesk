@@ -55,6 +55,7 @@ func (e *mfEncoder) ensureD3DManager() error {
 	e.d3dContext = context
 	e.dxgiManager = manager
 	e.d3dResetToken = resetToken
+	e.d3dOwned = true
 	return nil
 }
 
@@ -85,16 +86,20 @@ func (e *mfEncoder) releaseD3D() {
 		release(e.dxgiManager)
 		e.dxgiManager = 0
 	}
-	if e.d3dContext != 0 {
-		release(e.d3dContext)
-		e.d3dContext = 0
+	if e.d3dOwned {
+		if e.d3dContext != 0 {
+			release(e.d3dContext)
+		}
+		if e.d3dDevice != 0 {
+			release(e.d3dDevice)
+		}
 	}
-	if e.d3dDevice != 0 {
-		release(e.d3dDevice)
-		e.d3dDevice = 0
-	}
+	e.d3dContext = 0
+	e.d3dDevice = 0
+	e.d3dOwned = false
 	e.d3dAttached = false
 	e.d3dResetToken = 0
+	e.zeroCopyActive = false
 }
 
 func createD3D11DeviceOnAdapter(luid uint64) (uintptr, uintptr, error) {

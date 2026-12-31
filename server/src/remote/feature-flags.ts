@@ -13,6 +13,8 @@ export const FEATURE_FLAG_ENV = {
   idleVerify: "DHD_IDLE_VERIFY",
   viewerPriority: "DHD_VIEWER_PRIORITY",
   cpuBackoff: "DHD_CPU_BACKOFF",
+  parallelMonitors: "DHD_PARALLEL_MONITORS",
+  zeroCopy: "DHD_ZERO_COPY",
 } as const;
 
 export type FeatureFlagName = keyof typeof FEATURE_FLAG_ENV;
@@ -32,6 +34,8 @@ export interface FeatureFlags {
   idleVerify: boolean;
   viewerPriority: boolean;
   cpuBackoff: boolean;
+  parallelMonitors: boolean;
+  zeroCopy: boolean;
 }
 
 export const DEFAULT_FEATURE_FLAGS: FeatureFlags = {
@@ -49,6 +53,8 @@ export const DEFAULT_FEATURE_FLAGS: FeatureFlags = {
   idleVerify: true,
   viewerPriority: true,
   cpuBackoff: true,
+  parallelMonitors: true,
+  zeroCopy: true,
 };
 
 export function parseFlagValue(raw: string | undefined, fallback: boolean): boolean {
@@ -82,6 +88,8 @@ export function readFeatureFlags(env: NodeJS.ProcessEnv = process.env): FeatureF
     idleVerify: parseFlagValue(env[FEATURE_FLAG_ENV.idleVerify], true),
     viewerPriority: parseFlagValue(env[FEATURE_FLAG_ENV.viewerPriority], true),
     cpuBackoff: parseFlagValue(env[FEATURE_FLAG_ENV.cpuBackoff], true),
+    parallelMonitors: parseFlagValue(env[FEATURE_FLAG_ENV.parallelMonitors], true),
+    zeroCopy: parseFlagValue(env[FEATURE_FLAG_ENV.zeroCopy], true),
   };
 }
 
@@ -99,6 +107,8 @@ const STREAMER_FLAG_ARGS: Array<[keyof FeatureFlags, string]> = [
   ["idleVerify", "idle-verify"],
   ["viewerPriority", "viewer-priority"],
   ["cpuBackoff", "cpu-backoff"],
+  ["parallelMonitors", "parallel-monitors"],
+  ["zeroCopy", "zero-copy"],
 ];
 
 /** Extra streamer CLI args. Defaults are ON, so only OFF flags are passed. */

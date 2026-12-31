@@ -31,6 +31,10 @@ type encodeCall struct {
 	bind                   bool
 	luid                   uint64
 	vendor                 uint32
+	captured               bool
+	texture                uintptr
+	device                 uintptr
+	needScale              bool
 	reply                  chan encodeResult
 }
 
@@ -93,6 +97,15 @@ func (e *threadEncoder) loop(open func() (Encoder, error), ready chan error) {
 			call.reply <- encodeResult{}
 			continue
 		}
+		if call.captured {
+			if captured, ok := inner.(interface {
+				EncodeCaptured(int, int, []byte, uintptr, uintptr, int, bool) (Encoded, error)
+			}); ok {
+				out, err := captured.EncodeCaptured(call.width, call.height, call.bgra, call.texture, call.device, call.quality, call.needScale)
+				call.reply <- encodeResult{out: out, err: err}
+				continue
+			}
+		}
 		out, err := inner.Encode(call.width, call.height, call.bgra, call.quality)
 		call.reply <- encodeResult{out: out, err: err}
 	}
@@ -150,6 +163,23 @@ func (e *threadEncoder) SetGPUConvert(enabled bool) {
 	if setter, ok := e.inner.(interface{ SetGPUConvert(bool) }); ok {
 		setter.SetGPUConvert(enabled)
 	}
+}
+
+func (e *threadEncoder) SetZeroCopy(enabled bool) {
+	if setter, ok := e.inner.(interface{ SetZeroCopy(bool) }); ok {
+		setter.SetZeroCopy(enabled)
+	}
+}
+
+func (e *threadEncoder) EncodeCaptured(width, height int, bgra []byte, texture, device uintptr, quality int, needScale bool) (Encoded, error) {
+	reply := make(chan encodeResult, 1)
+	select {
+	case <-e.closed:
+		return Encoded{}, fmt.Errorf("encoder closed")
+	case e.reqs <- encodeCall{width: width, height: height, bgra: bgra, quality: quality, captured: true, texture: texture, device: device, needScale: needScale, reply: reply}:
+	}
+	res := <-reply
+	return res.out, res.err
 }
 
 func (e *threadEncoder) ConvertPath() string {

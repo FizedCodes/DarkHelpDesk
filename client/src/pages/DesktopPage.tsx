@@ -26,6 +26,7 @@ import {
   followViewKind,
   priorityModeLabel,
   rectVisibleArea,
+  readPriorityFromSearch,
   resolvePriorityMonitor,
   type DwellState,
   type PriorityMode,
@@ -181,9 +182,10 @@ export function DesktopPage({
   const [monitors, setMonitors] = useState<MonitorBounds[]>([]);
   const [monitor, setMonitor] = useState("all");
   const [layout, setLayout] = useState<"native" | "side">("side");
-  const [priorityMode, setPriorityMode] = useState<PriorityMode>(() => defaultPriorityMode(featureFlags().viewerPriority));
-  const [followIndex, setFollowIndex] = useState<number | null>(null);
-  const [pinIndex, setPinIndex] = useState<number | null>(null);
+  const queryPriority = readPriorityFromSearch(location.search);
+  const [priorityMode, setPriorityMode] = useState<PriorityMode>(() => queryPriority.mode ?? defaultPriorityMode(featureFlags().viewerPriority));
+  const [followIndex, setFollowIndex] = useState<number | null>(() => (queryPriority.mode !== "pin" ? queryPriority.monitor : null));
+  const [pinIndex, setPinIndex] = useState<number | null>(() => queryPriority.monitor);
   const [viewZoomed, setViewZoomed] = useState(false);
   const [splitRatio, setSplitRatio] = useState(SPLIT_DEFAULT);
   const [fitMode, setFitMode] = useState<FitMode>("window");
@@ -1297,7 +1299,7 @@ export function DesktopPage({
 
   useEffect(() => {
     if (status !== "Live") return;
-    webrtcRef.current?.send({ type: "priority", priorityMonitor: resolvedPriority.send });
+    webrtcRef.current?.send({ type: "priority", priorityMonitor: resolvedPriority.send, priorityMode });
   }, [status, resolvedPriority.send]);
 
   const catchingUp = Boolean(

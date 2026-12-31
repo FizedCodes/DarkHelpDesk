@@ -160,6 +160,43 @@ func (e *fallbackEncoder) SetGPUConvert(enabled bool) {
 	SetGPUConvert(e.softwareH264, enabled)
 }
 
+func (e *fallbackEncoder) SetZeroCopy(enabled bool) {
+	SetZeroCopy(e.hardware, enabled)
+	SetZeroCopy(e.otherHW, enabled)
+	SetZeroCopy(e.softwareH264, enabled)
+}
+
+func (e *fallbackEncoder) EncodeCaptured(width, height int, bgra []byte, texture, device uintptr, quality int, needScale bool) (Encoded, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.maybeRetryH264Locked()
+	encoder := e.activeH264()
+	if encoder != nil && !e.usingJPEG {
+		if captured, ok := encoder.(interface {
+			EncodeCaptured(int, int, []byte, uintptr, uintptr, int, bool) (Encoded, error)
+		}); ok {
+			out, err := captured.EncodeCaptured(width, height, bgra, texture, device, quality, needScale)
+			if err == nil && (out.Buffering || len(out.Bytes) > 0) {
+				e.fails = 0
+				e.reason = ""
+				return out, nil
+			}
+			if err == errNeedMoreInput {
+				e.fails = 0
+				return Encoded{Codec: "h264", Buffering: true, Width: width, Height: height}, nil
+			}
+		}
+		if len(bgra) == 0 {
+			return Encoded{}, errInvalidFrame
+		}
+		return e.encodeH264Locked(encoder, width, height, bgra, quality, true)
+	}
+	if len(bgra) == 0 {
+		return Encoded{}, errInvalidFrame
+	}
+	return e.encodeJPEGLocked(width, height, bgra, quality)
+}
+
 func (e *fallbackEncoder) ConvertPath() string {
 	e.mu.Lock()
 	enc := e.activeH264()

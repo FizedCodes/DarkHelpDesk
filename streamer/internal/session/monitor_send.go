@@ -28,6 +28,15 @@ type monitorSendState struct {
 	lastChangeAt      time.Time
 	lastSampleHash    uint64
 	sampleHashSet     bool
+	gpu               captureGPU
+}
+
+type captureGPU struct {
+	texture uintptr
+	device  uintptr
+	context uintptr
+	width   int
+	height  int
 }
 
 func IdleRefreshInterval(now, lastChange time.Time, fpsCap int, idleVerify bool) time.Duration {

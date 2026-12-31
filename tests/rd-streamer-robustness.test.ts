@@ -61,13 +61,13 @@ describe("streamer robustness bundle", () => {
       codec: "H.264",
       encodePath: "NVENC CPU",
       monitorPaths: { "0": "NVENC CPU", "1": "QSV CPU" },
-      streamerVersion: "1.23.2",
+      streamerVersion: "1.24.0",
       streamerHash: "abc123def456",
     });
     const line = formatLiveStats(snapshot.fps, snapshot.mbps, "H.264", { ...snapshot, viewerLayout: false });
     expect(line).toContain("58 FPS");
     expect(line).toContain("m0 58 FPS");
-    expect(line).toContain("1.23.2/abc123def456");
+    expect(line).toContain("1.24.0/abc123def456");
     expect(line).not.toContain("friend PC");
     const layout = formatLiveStats(snapshot.fps, snapshot.mbps, "H.264", { ...snapshot, viewerLayout: true, slowBy: "none" });
     expect(layout).toContain("58 FPS");
@@ -92,7 +92,7 @@ describe("streamer robustness bundle", () => {
     expect(sessionSrc).toContain("writer.IsCongested()");
     expect(sessionSrc).toContain("targetKbps=");
     expect(sessionSrc).toContain("sentKbps=");
-    expect(version).toContain('Number = "1.23.2"');
+    expect(version).toContain('Number = "1.24.0"');
     expect(congestion).toContain("queued audio alone is not congestion");
     expect(nv12).toContain("return 60");
     expect(thread).toContain("call.setFPS");

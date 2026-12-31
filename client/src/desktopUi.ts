@@ -86,7 +86,7 @@ export function formatMonitorTileLabel(options: {
   bits.push(options.active ? "active" : options.idle ? "idle" : "live");
   if (options.bitrateKbps != null) bits.push(`${Math.max(0, Math.round(options.bitrateKbps))} kbps`);
   if (options.encoder) bits.push(options.encoder);
-  if (options.convertPath) bits.push(options.convertPath);
+  if (options.convertPath) bits.push(options.convertPath === "GPU zero-copy" ? "GPU zero-copy" : options.convertPath);
   return bits.join(" · ");
 }
 

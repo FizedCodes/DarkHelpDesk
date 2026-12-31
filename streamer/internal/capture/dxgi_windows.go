@@ -44,6 +44,8 @@ type dxgiCapturer struct {
 	lastInit     time.Time
 	lastMonitors int
 	partial      bool
+	zeroCopy     bool
+	independent  bool
 }
 
 type dxgiDevice struct {
@@ -57,6 +59,12 @@ type dxgiDevice struct {
 func (c *dxgiCapturer) SetFPS(fps int) {
 	c.mu.Lock()
 	c.fps = fps
+	c.mu.Unlock()
+}
+
+func (c *dxgiCapturer) SetZeroCopy(enabled bool) {
+	c.mu.Lock()
+	c.zeroCopy = enabled
 	c.mu.Unlock()
 }
 
@@ -79,6 +87,11 @@ type dxgiOutput struct {
 	monitorHandle uintptr
 	dirtyBuf      []byte
 	moveBuf       []byte
+	mu            sync.Mutex
+	gpuBGRA       uintptr
+	ownDevice     uintptr
+	ownContext    uintptr
+	ownAdapter    uintptr
 }
 
 func (c *dxgiCapturer) CursorMonitorIndex() (int, bool) {
@@ -228,6 +241,7 @@ func (c *dxgiCapturer) CaptureMonitors(monitorID string) ([]MonitorFrame, error)
 func (c *dxgiCapturer) Close() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.releaseIndependentDevicesLocked()
 	c.releaseDXGI()
 	c.fallback.Close()
 }
@@ -450,10 +464,14 @@ func (c *dxgiCapturer) captureDXGIMonitors(monitorID string) ([]MonitorFrame, er
 		if !item.filled || len(item.cache) < item.width*item.height*4 {
 			return nil, fmt.Errorf("dxgi output cache empty")
 		}
+		frame := Frame{Width: item.width, Height: item.height, BGRA: c.takeSnap(item.cache), X: item.x, Y: item.y, Dirty: item.fresh, AdapterLUID: item.adapterLUID, AdapterVendor: item.adapterVendor}
+		if item.gpuBGRA != 0 {
+			frame.GPU = GPUSurface{Texture: item.gpuBGRA, Device: item.device, Context: item.context, Width: item.width, Height: item.height}
+		}
 		out = append(out, MonitorFrame{
 			ID:    id,
 			Index: index,
-			Frame: Frame{Width: item.width, Height: item.height, BGRA: c.takeSnap(item.cache), X: item.x, Y: item.y, Dirty: item.fresh, AdapterLUID: item.adapterLUID, AdapterVendor: item.adapterVendor},
+			Frame: frame,
 		})
 	}
 	if len(out) == 0 {
@@ -572,6 +590,20 @@ func (c *dxgiCapturer) refreshOutput(out *dxgiOutput, timeout uintptr) error {
 	}
 	out.filled = true
 	out.fresh = changed
+	if c.zeroCopy && flags.Current().ZeroCopy {
+		if out.gpuBGRA == 0 || out.width != width || out.height != height {
+			if out.gpuBGRA != 0 {
+				release(out.gpuBGRA)
+				out.gpuBGRA = 0
+			}
+			if gpu, gpuErr := createDefaultBGRA(out.device, width, height); gpuErr == nil {
+				out.gpuBGRA = gpu
+			}
+		}
+		if out.gpuBGRA != 0 {
+			comCall(out.context, 47, out.gpuBGRA, tex)
+		}
+	}
 	return nil
 }
 
@@ -645,6 +677,7 @@ func (c *dxgiCapturer) recreateDuplication(out *dxgiOutput) error {
 }
 
 func (c *dxgiCapturer) releaseDXGI() {
+	c.releaseIndependentDevicesLocked()
 	releaseOutputs(c.outputs)
 	c.outputs = nil
 	for i := range c.devices {
@@ -941,6 +974,10 @@ func duplicateOutput(device uintptr, out *dxgiOutput) error {
 
 func releaseOutputs(outputs []dxgiOutput) {
 	for i := range outputs {
+		if outputs[i].gpuBGRA != 0 {
+			release(outputs[i].gpuBGRA)
+			outputs[i].gpuBGRA = 0
+		}
 		if outputs[i].staging != 0 {
 			release(outputs[i].staging)
 		}

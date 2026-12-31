@@ -69,6 +69,7 @@ type bitmapInfo struct {
 }
 
 type gdiCapturer struct {
+	mu         sync.Mutex
 	monitors   []protocol.Monitor
 	monitorsAt time.Time
 	hdc        uintptr
@@ -146,6 +147,8 @@ func (c *gdiCapturer) Monitors() []protocol.Monitor {
 }
 
 func (c *gdiCapturer) Capture(monitorID string) (Frame, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.refreshMonitors(false)
 	x, y, w, h := virtualBounds(c.monitors)
 	if monitorID != "" && monitorID != "all" {
@@ -209,6 +212,22 @@ func (c *gdiCapturer) Capture(monitorID string) (Frame, error) {
 	copy(dst, bgra)
 	_ = monitorID
 	return Frame{Width: w, Height: h, BGRA: dst, X: x, Y: y, Dirty: true}, nil
+}
+
+func (c *gdiCapturer) SetZeroCopy(bool) {}
+
+func (c *gdiCapturer) PrepareIndependentCapture() error { return nil }
+
+func (c *gdiCapturer) CaptureMonitorIndex(index int) (MonitorFrame, error) {
+	mons := c.Monitors()
+	if index < 0 || index >= len(mons) {
+		return MonitorFrame{}, fmt.Errorf("unknown monitor %d", index)
+	}
+	frame, err := c.Capture(mons[index].ID)
+	if err != nil {
+		return MonitorFrame{}, err
+	}
+	return MonitorFrame{ID: mons[index].ID, Index: index, Frame: frame}, nil
 }
 
 func (c *gdiCapturer) CaptureMonitors(monitorID string) ([]MonitorFrame, error) {
