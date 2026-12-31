@@ -343,9 +343,9 @@ func BitrateForQualityScaled(slider int, lowData bool, width int, scale float64)
 	if scale < 1 {
 		bitrate = int(float64(bitrate) * scale)
 	}
-	floor := 700_000
+	floor := 350_000 + slider*40_000
 	if lowData {
-		floor = 400_000
+		floor = 250_000 + slider*20_000
 	}
 	if bitrate < floor {
 		bitrate = floor

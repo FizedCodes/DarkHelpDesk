@@ -1185,6 +1185,10 @@ export function DesktopPage({
   }, [monitors, monitor, layout]);
 
   useEffect(() => {
+    webrtcRef.current?.setNetworkRtt(selected?.status?.latencyMs ?? 0);
+  }, [selected?.status?.latencyMs, liveStats?.rttMs]);
+
+  useEffect(() => {
     if (rfbRef.current) rfbRef.current.qualityLevel = quality;
   }, [quality]);
 
@@ -1521,7 +1525,7 @@ export function DesktopPage({
       observer?.disconnect();
       window.removeEventListener("resize", measureSoon);
     };
-  }, [mixerOpen, wideViewport, onDesktopRoute]);
+  }, [mixerOpen, wideViewport, onDesktopRoute, monitor, layout, theaterLayout, theaterPlayer]);
 
   useEffect(() => {
     const load = () => setStageHeightPref(readStageHeightForViewport(window.innerWidth, window.innerHeight));
@@ -1566,7 +1570,9 @@ export function DesktopPage({
       decodeErrors: liveStats?.decodeErrors,
       gap: liveStats?.gap,
       lagMs: liveStats?.lagMs,
-      rttMs: liveStats?.rttMs ?? selected?.status?.latencyMs ?? 0,
+      rttMs: selected?.status?.latencyMs ?? 0,
+      networkRttMs: selected?.status?.latencyMs ?? 0,
+      streamRttMs: liveStats?.rttMs ?? 0,
     });
     const held = holdProblemPills(problemPills, next, problemClearRef.current, Date.now());
     problemClearRef.current = held.clearedAt;
@@ -1669,8 +1675,8 @@ export function DesktopPage({
     : dualRow
       ? { width: dualRow.rowWidth, height: dualRow.rowHeight }
       : fitAspectInBox(stageOuterWidthNormal, stageOuterHeightNormal, stageAspect);
-  const stageOuterHeight = theaterLayout ? contentFrame.height : stageOuterHeightNormal;
-  const stageOuterWidth = theaterLayout ? theaterContentWidth : stageOuterWidthNormal;
+  const stageOuterHeight = theaterLayout ? contentFrame.height : stageHeightPref > 0 ? stageOuterHeightNormal : contentFrame.height;
+  const stageOuterWidth = theaterLayout ? theaterContentWidth : stageHeightPref > 0 ? stageOuterWidthNormal : contentFrame.width;
   const playerCustomized = (singleStageView ? playerWidthPref : dualWidthPref) > 0;
 
   const startPlayerResize = (event: PointerEvent<HTMLButtonElement>) => {
@@ -2292,7 +2298,7 @@ export function DesktopPage({
       <div ref={theaterLayout && !mobile ? theaterStageHostRef : undefined} className={theaterLayout && !mobile ? "rd-theater-stage-host" : "flex w-full justify-center"}>
       <div
         ref={stageRef}
-        className={`${mobile ? "panel" : ""} desktop-stage relative flex min-h-0 flex-col overflow-hidden ${!mobile && !theaterLayout ? "flex-1" : ""} ${theaterLayout && !mobile ? "rd-theater-stage" : ""} ${!mobile && !advStatistics ? "rd-overlay-adv-off" : ""} ${mobile ? "" : fitMode === "window" ? "desktop-stage-fit-window desktop-stage-fit-width" : "desktop-stage-fit-width"} ${!mobile && (monitor !== "all" || orderedMonitors.length <= 1) ? "desktop-stage-single" : ""} ${live ? "desktop-live" : "desktop-preview"}`}
+        className={`${mobile ? "panel" : ""} desktop-stage relative flex min-h-0 flex-col overflow-hidden ${theaterLayout && !mobile ? "rd-theater-stage" : ""} ${!mobile && !advStatistics ? "rd-overlay-adv-off" : ""} ${mobile ? "" : fitMode === "window" ? "desktop-stage-fit-window desktop-stage-fit-width" : "desktop-stage-fit-width"} ${!mobile && (monitor !== "all" || orderedMonitors.length <= 1) ? "desktop-stage-single" : ""} ${live ? "desktop-live" : "desktop-preview"}`}
         style={stagePanelStyle}
         onClick={() => {
           if (landscapeTheater) setLandscapePillDimmed((prev) => !prev);

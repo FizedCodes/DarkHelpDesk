@@ -60,8 +60,16 @@ func MonitorFPSCapWithBackoff(allView bool, index, active, requested, inactiveCa
 // MonitorFPSCapForLoad caps the non-priority monitor under CPU backoff or a foreground game.
 // Software H.264 on that monitor is capped to 5 FPS.
 func MonitorFPSCapForLoad(allView bool, index, active, requested, inactiveCap int, load bool, software bool) int {
+	if requested <= 0 {
+		requested = 60
+	}
+	// Single-monitor view always uses the full requested cap. The 10 FPS
+	// background/game cap applies only to a non-priority tile in All view.
+	if !allView {
+		return requested
+	}
 	cap := MonitorFPSCap(allView, index, active, requested, inactiveCap)
-	if !load || !allView || index == active {
+	if !load || index == active {
 		return cap
 	}
 	limit := CPUBackoffFPS

@@ -91,6 +91,7 @@ type Message struct {
 	AudioReport        bool              `json:"audioReport,omitempty"`
 	Hidden             *bool             `json:"hidden,omitempty"`
 	RTTMs              float64           `json:"rttMs,omitempty"`
+	NetworkRTTMs       float64           `json:"networkRttMs,omitempty"`
 	ViewerDecodeMs     float64           `json:"viewerDecodeMs,omitempty"`
 	ViewerDropped      int               `json:"viewerDropped,omitempty"`
 	ViewerFPS          float64           `json:"viewerFps,omitempty"`

@@ -343,9 +343,10 @@ func (s *Server) encodeAndSendMonitor(writer *packetWriter, mon capture.MonitorF
 		s.monitorLUID[mon.Index] = mon.Frame.AdapterLUID
 		s.mu.Unlock()
 	}
-	hybrid := s.hybridAdapters()
 	if setter, ok := encoder.(interface{ SetAllowOtherHW(bool) }); ok {
-		setter.SetAllowOtherHW(hybrid)
+		// Prefer the adapter that owns this display. Cross-adapter encode is the fallback
+		// only when this capture adapter has no hardware encoder of its own.
+		setter.SetAllowOtherHW(!encode.CaptureAdapterHasHardware(mon.Frame.AdapterLUID, mon.Frame.AdapterVendor) && s.hybridAdapters())
 	}
 	if setter, ok := encoder.(interface{ SetLowData(bool) }); ok {
 		setter.SetLowData(low)

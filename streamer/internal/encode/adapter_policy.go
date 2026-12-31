@@ -70,6 +70,20 @@ func indexOf(value, token string) int {
 	return -1
 }
 
+// CaptureAdapterHasHardware is true when the adapter that owns the captured
+// output is a real GPU that can host a hardware H.264 encoder.
+func CaptureAdapterHasHardware(luid uint64, vendor uint32) bool {
+	if luid == 0 && vendor == 0 {
+		return false
+	}
+	switch vendor {
+	case 0x10DE, 0x8086, 0x1002:
+		return true
+	default:
+		return luid != 0 && vendor != 0
+	}
+}
+
 // OtherAdapterEncodeAvailable is true when a physical hardware encoder exists
 // besides the adapter that owns the captured output.
 func OtherAdapterEncodeAvailable(adapters []PhysicalAdapter) bool {

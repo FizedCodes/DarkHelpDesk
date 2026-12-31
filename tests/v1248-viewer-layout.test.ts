@@ -105,6 +105,8 @@ describe("v1.24.8 viewer layout, scroll room, and zoom hold", () => {
     expect(viewerProblemPills({ slowBy: "none", lagMs: 100, rttMs: 150, decodeErrors: 0, gap: 0 })).toEqual([]);
     expect(viewerProblemPills({ slowBy: "our streamer" })[0]?.label).toBe("Slowed by our streamer");
     expect(viewerProblemPills({ slowBy: "their network" })[0]?.label).toBe("Slowed by their network");
+    expect(viewerProblemPills({ slowBy: "their network", networkRttMs: 33, streamRttMs: 420 })[0]?.label).toBe("Slowed by streamer/pipeline delay");
+    expect(viewerProblemPills({ networkRttMs: 33, streamRttMs: 420, rttMs: 420 })).toEqual([]);
     const green = formatLiveStats(30, 2.5, "H.264", {
       viewerLayout: true,
       encodePath: "SW",
@@ -278,10 +280,10 @@ describe("v1.24.8 viewer layout, scroll room, and zoom hold", () => {
     expect(session).toContain("Date.now() - audioReportAt >= 10000");
   });
 
-  it("bumps the viewer to 1.24.13", async () => {
-    expect(APP_VERSION).toBe("1.24.13");
+  it("bumps the viewer to 1.24.14", async () => {
+    expect(APP_VERSION).toBe("1.24.14");
     const version = await readFile(path.join(root, "streamer/internal/version/version.go"), "utf8");
-    expect(version).toContain('Number = "1.24.13"');
+    expect(version).toContain('Number = "1.24.14"');
   });
 
   it("keeps the player under the viewport minus the bottom margin and the controls in two bars", async () => {

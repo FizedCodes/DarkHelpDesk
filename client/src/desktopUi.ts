@@ -75,6 +75,8 @@ export function viewerProblemPills(input: {
   gap?: number;
   lagMs?: number;
   rttMs?: number;
+  networkRttMs?: number;
+  streamRttMs?: number;
 }): ProblemPill[] {
   const pills: ProblemPill[] = [];
   if (softwareEncodeInUse(input.encodePath, input.monitorPaths)) {
@@ -84,18 +86,25 @@ export function viewerProblemPills(input: {
       title: "A display is using software H.264. This usually means the hardware encoder failed or the GPU path was unavailable.",
     });
   }
-  const slow = (input.slowBy ?? "").trim();
+  const networkRtt = input.networkRttMs ?? 0;
+  const streamRtt = input.streamRttMs ?? input.rttMs ?? 0;
+  let slow = (input.slowBy ?? "").trim();
+  if (slow === "their network" && networkRtt > 0 && networkRtt < 120 && streamRtt >= 180) {
+    slow = "pipeline";
+  }
   if (slow && slow !== "none" && slow !== "idle") {
     pills.push({
       id: "slow",
-      label: `Slowed by ${slow}`,
+      label: slow === "pipeline" ? "Slowed by streamer/pipeline delay" : `Slowed by ${slow}`,
       title: slow === "their network"
-        ? "Round-trip time or send delay is high. The remote link is usually the limit."
-        : slow === "their CPU"
-          ? "The remote CPU is busy and encoding fell back to software."
-          : slow === "our streamer"
-            ? "Capture, convert, or encode on the streamer is taking too long."
-            : "The stream is slower than the selected frame rate. The tooltip names the side that is behind.",
+        ? "Network round-trip time (SSH or ICE ping) is high. The remote link is the limit."
+        : slow === "pipeline"
+          ? "Stream delay is high while the network ping is fine. Capture, encode, or send pacing is behind."
+          : slow === "their CPU"
+            ? "The remote CPU is busy and encoding fell back to software."
+            : slow === "our streamer"
+              ? "Capture, convert, or encode on the streamer is taking too long."
+              : "The stream is slower than the selected frame rate. The tooltip names the side that is behind.",
     });
   }
   if ((input.decodeErrors ?? 0) > 0) {
@@ -119,11 +128,12 @@ export function viewerProblemPills(input: {
       title: "Decoded video is more than about 100 ms behind. Network delay or a slow decoder is the usual cause.",
     });
   }
-  if ((input.rttMs ?? 0) > PING_PILL_MS) {
+  const pingMs = networkRtt > 0 ? networkRtt : (input.rttMs ?? 0);
+  if (pingMs > PING_PILL_MS) {
     pills.push({
       id: "ping",
-      label: `High ping ${Math.round(input.rttMs ?? 0)} ms`,
-      title: "Viewer ping is above about 150 ms. The path to the remote PC is slow.",
+      label: `High ping ${Math.round(pingMs)} ms`,
+      title: "Network ping is above about 150 ms. The path to the remote PC is slow.",
     });
   }
   return pills;

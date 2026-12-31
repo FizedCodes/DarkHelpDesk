@@ -161,9 +161,9 @@ describe("v1.24.11 Remote Desktop layout", () => {
     expect(size.width).toBeLessThan(1897);
   });
 
-  it("bumps the app and streamer to 1.24.13", async () => {
-    expect(APP_VERSION).toBe("1.24.13");
+  it("bumps the app and streamer to 1.24.14", async () => {
+    expect(APP_VERSION).toBe("1.24.14");
     const version = await readFile(path.join(root, "streamer/internal/version/version.go"), "utf8");
-    expect(version).toContain('Number = "1.24.13"');
+    expect(version).toContain('Number = "1.24.14"');
   });
 });

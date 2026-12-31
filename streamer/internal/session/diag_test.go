@@ -32,6 +32,12 @@ func TestSlowedByThresholds(t *testing.T) {
 	if got := SlowedByVerdict(SlowedByInput{RTTMs: 220, ViewerFPS: 20, TargetFPS: 60}); got != "their network" {
 		t.Fatalf("rtt verdict=%s", got)
 	}
+	if got := SlowedByVerdict(SlowedByInput{NetworkRTTMs: 33, StreamRTTMs: 420, ViewerFPS: 20, TargetFPS: 60}); got != "pipeline" {
+		t.Fatalf("pipeline verdict=%s", got)
+	}
+	if got := SlowedByVerdict(SlowedByInput{NetworkRTTMs: 220, StreamRTTMs: 420, ViewerFPS: 20, TargetFPS: 60}); got != "their network" {
+		t.Fatalf("network verdict=%s", got)
+	}
 	if got := SlowedByVerdict(SlowedByInput{HostCPU: 94, SoftwareEncode: true, ViewerFPS: 20, TargetFPS: 60}); got != "their CPU" {
 		t.Fatalf("cpu verdict=%s", got)
 	}

@@ -62,8 +62,11 @@ func TestBitrateRampMultiMonitorAndLowData(t *testing.T) {
 	if BitrateForQualityScaled(9, false, 1920, 0.5) >= BitrateForQuality(9, false, 1920) {
 		t.Fatal("congestion scale must lower the encoder target bitrate")
 	}
-	if BitrateForQualityScaled(6, false, 1920, 0.1) < 700_000 {
+	if BitrateForQualityScaled(6, false, 1920, 0.1) < 350_000+6*40_000 {
 		t.Fatal("bitrate floor must keep video moving while audio stays protected")
+	}
+	if BitrateForQualityScaled(1, false, 1920, 0.35) >= BitrateForQualityScaled(6, false, 1920, 0.35) {
+		t.Fatal("quality 1 and 6 must stay distinct under congestion scale")
 	}
 }
 

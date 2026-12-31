@@ -108,6 +108,7 @@ export interface WebrtcViewerHandle {
   setClickToTrack: (enabled: boolean) => void;
   setLocalMuted: (muted: boolean) => void;
   setDecodePaused: (paused: boolean) => void;
+  setNetworkRtt: (rttMs: number) => void;
   suppressZoomModifierKeys: (keys: string[], holdMs?: number) => void;
   requestPictureInPicture: () => Promise<boolean>;
 }
@@ -286,6 +287,7 @@ export async function attachWebrtcViewer(options: {
   let lastBeat = Date.now();
   let pingSentAt = 0;
   let viewerRttMs = 0;
+  let networkRttMs = 0;
   let audioReportAt = 0;
   let iceGraceTimer: number | null = null;
   const noteBeat = () => {
@@ -904,6 +906,11 @@ export async function attachWebrtcViewer(options: {
     if (!active || !state.decoderReady) return;
     const data = h264ChunkData(state.decoderMode, frame.annexB);
     if (data.byteLength === 0 && !annexBHasIdrSpsPps(frame.annexB)) return;
+    const keyframe = Boolean(frame.keyframe || annexBHasIdrSpsPps(frame.annexB));
+    if (!keyframe && (active.decodeQueueSize ?? 0) > 1) {
+      viewerDropped += 1;
+      return;
+    }
     try {
       active.decode(
         new EncodedVideoChunk({
@@ -1221,9 +1228,18 @@ export async function attachWebrtcViewer(options: {
     noteActivity();
     pingSentAt = Date.now();
     sendControl({ type: "ping" });
+    void pc.getStats().then((stats) => {
+      stats.forEach((row) => {
+        const pair = row as { type?: string; state?: string; currentRoundTripTime?: number };
+        if (pair.type === "candidate-pair" && pair.state === "succeeded" && typeof pair.currentRoundTripTime === "number" && pair.currentRoundTripTime > 0) {
+          networkRttMs = Math.round(pair.currentRoundTripTime * 1000);
+        }
+      });
+    }).catch(() => undefined);
     sendControl({
       type: "viewer-stats",
       rttMs: viewerRttMs,
+      networkRttMs: networkRttMs,
       viewerDecodeMs,
       viewerDropped,
       viewerFps: lastFps,
@@ -1501,6 +1517,9 @@ export async function attachWebrtcViewer(options: {
       localMuted = muted;
       ensureAudio();
       applyLocalGain();
+    },
+    setNetworkRtt: (rttMs: number) => {
+      if (rttMs > 0) networkRttMs = rttMs;
     },
     setDecodePaused: (paused: boolean) => {
       if (decodePaused === paused) return;

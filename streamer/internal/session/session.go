@@ -102,6 +102,7 @@ type Server struct {
 	captureWaitNs      map[int]int64
 	viewerPriorityMode string
 	viewerRTTMs        float64
+	networkRTTMs       float64
 	viewerDecodeMs     float64
 	viewerDropped      int
 	viewerFPS          float64
@@ -497,9 +498,10 @@ func (s *Server) handleMessage(writer *packetWriter, msg protocol.Message) {
 			}
 			s.opt.FPS = fps
 		}
+		qualityChanged := false
 		if msg.Quality > 0 {
 			if msg.Quality != s.opt.Quality {
-				changed = true
+				qualityChanged = true
 			}
 			s.opt.Quality = msg.Quality
 		}
@@ -515,7 +517,13 @@ func (s *Server) handleMessage(writer *packetWriter, msg protocol.Message) {
 			}
 			s.opt.SharpText = *msg.SharpText
 		}
+		qualityNow := s.opt.Quality
 		s.mu.Unlock()
+		if qualityChanged {
+			// Quality is applied on the next Encode via BitrateForQuality. Resetting
+			// encoders here dropped hardware MFTs and made the slider look inert.
+			diag.Printf("quality slider=%d apply on next frame without encoder reset", qualityNow)
+		}
 		if changed {
 			encode.ResetFallback(s.enc)
 			s.resetMonitorEncoders()
@@ -529,7 +537,8 @@ func (s *Server) handleMessage(writer *packetWriter, msg protocol.Message) {
 	case "priority":
 		s.applyViewerPriority(writer, msg.PriorityMonitor, msg.PriorityMode)
 	case "ping":
-		writer.sendJSON(protocol.Message{Type: "pong"})
+		// Bypass the JSON queue so stream RTT is not inflated by a waiting video write slot.
+		writer.writeJSONNow(protocol.Message{Type: "pong"})
 	case "viewer-state":
 		if flags.Current().HiddenTab {
 			hidden := msg.Hidden != nil && *msg.Hidden
@@ -544,6 +553,9 @@ func (s *Server) handleMessage(writer *packetWriter, msg protocol.Message) {
 	case "viewer-stats":
 		s.mu.Lock()
 		s.viewerRTTMs = msg.RTTMs
+		if msg.NetworkRTTMs > 0 {
+			s.networkRTTMs = msg.NetworkRTTMs
+		}
 		s.viewerDecodeMs = msg.ViewerDecodeMs
 		s.viewerDropped = msg.ViewerDropped
 		s.viewerFPS = msg.ViewerFPS
@@ -911,7 +923,7 @@ func (s *Server) pumpMediaSerial(writer *packetWriter, done <-chan struct{}) {
 					s.mu.Unlock()
 				}
 				if setter, ok := encoder.(interface{ SetAllowOtherHW(bool) }); ok {
-					setter.SetAllowOtherHW(hybrid)
+					setter.SetAllowOtherHW(!encode.CaptureAdapterHasHardware(mon.Frame.AdapterLUID, mon.Frame.AdapterVendor) && hybrid)
 				}
 				if setter, ok := encoder.(interface{ SetLowData(bool) }); ok {
 					setter.SetLowData(item.lowData)
@@ -1073,36 +1085,32 @@ func (s *Server) requestMonitorKeyframeReason(index int, reason string) {
 	if s.keyWaitSince == nil {
 		s.keyWaitSince = map[int]time.Time{}
 	}
+	allowed := keyframeRequestAllowed(s.lastKeyAt[index], now)
+	if !allowed {
+		// Coalesce duplicate PLI/FIR. Do not set forceKeys unless the encoder is
+		// actually asked for an IDR; otherwise every following delta is dropped.
+		s.mu.Unlock()
+		return
+	}
 	s.forceKeys[index] = true
 	if s.keyWaitSince[index].IsZero() {
 		s.keyWaitSince[index] = now
 	}
-	forceIDR := (reason == "wait-keyframe" || reason == "motion-stop" || reason == "decoder-error") && (s.lastForceIDR[index].IsZero() || now.Sub(s.lastForceIDR[index]) >= 2*time.Second)
-	if reason == "wait-keyframe" && !s.lastForceIDR[index].IsZero() && now.Sub(s.lastForceIDR[index]) < 2*time.Second {
-		forceIDR = false
+	s.lastKeyAt[index] = now
+	if s.lastForceIDR == nil {
+		s.lastForceIDR = map[int]time.Time{}
 	}
-	allowed := keyframeRequestAllowed(s.lastKeyAt[index], now)
-	if allowed {
-		s.lastKeyAt[index] = now
-	}
-	if forceIDR {
-		if s.lastForceIDR == nil {
-			s.lastForceIDR = map[int]time.Time{}
-		}
-		s.lastForceIDR[index] = now
-	}
+	s.lastForceIDR[index] = now
 	enc := s.enc
 	extra := s.encoders[index]
 	s.mu.Unlock()
-	if !forceIDR {
-		return
-	}
 	if index <= 0 && enc != nil {
 		enc.RequestKeyframe()
 	}
 	if extra != nil {
 		extra.RequestKeyframe()
 	}
+	_ = reason
 }
 
 func (s *Server) requestAllKeyframes() {
@@ -2150,18 +2158,18 @@ func (s *Server) noteMonitorSentStats(index, bytes int, encodeNs, convertNs, sha
 		s.stages[index] = stage
 	}
 	stage.add(now, StageSample{
-		Encoded:    true,
-		Sent:       true,
-		Bytes:      bytes,
+		Encoded:       true,
+		Sent:          true,
+		Bytes:         bytes,
 		CaptureNs:     captureNs,
 		CaptureWaitNs: s.monitorCaptureWaitNs(index),
-		ConvertNs:  convertNs,
-		ShareNs:    shareNs,
-		EncodeNs:   encodeNs,
-		SendWaitNs: sendNs,
-		Convert:    encode.EncoderConvertPath(encoder),
-		Encoder:    encode.TilePath(encoder),
-		Captured:   true,
+		ConvertNs:     convertNs,
+		ShareNs:       shareNs,
+		EncodeNs:      encodeNs,
+		SendWaitNs:    sendNs,
+		Convert:       encode.EncoderConvertPath(encoder),
+		Encoder:       encode.TilePath(encoder),
+		Captured:      true,
 	})
 }
 
@@ -2240,6 +2248,7 @@ func (s *Server) attachDiag(msg *protocol.Message) {
 		snaps = append(snaps, snap)
 	}
 	rttMs := s.viewerRTTMs
+	networkRTT := s.networkRTTMs
 	decodeMs := s.viewerDecodeMs
 	dropped := s.viewerDropped
 	s.mu.Unlock()
@@ -2256,7 +2265,9 @@ func (s *Server) attachDiag(msg *protocol.Message) {
 		streamerMs /= float64(activeStages)
 	}
 	verdict := VerdictForMonitors(snaps, SlowedByInput{
-		RTTMs:          rttMs,
+		RTTMs:          networkRTT,
+		NetworkRTTMs:   networkRTT,
+		StreamRTTMs:    rttMs,
 		HostCPU:        cpu,
 		HostGPU:        gpu,
 		ViewerFPS:      viewerFPS,

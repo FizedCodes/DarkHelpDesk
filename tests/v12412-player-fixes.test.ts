@@ -22,7 +22,7 @@ function block(text: string, startMarker: string, endMarker: string): string {
   return text.slice(start, end);
 }
 
-describe("v1.24.13 player resize cap", () => {
+describe("v1.24.14 player resize cap", () => {
   const fit = { width: 1358, height: 764 };
 
   it("caps a drag at the full container width and keeps 16:9", () => {
@@ -45,7 +45,7 @@ describe("v1.24.13 player resize cap", () => {
   });
 });
 
-describe("v1.24.13 saved player width", () => {
+describe("v1.24.14 saved player width", () => {
   it("ignores saved widths below the minimum so a collapsed player never comes back", () => {
     expect(usablePlayerWidthPref(200)).toBe(0);
     expect(usablePlayerWidthPref(PLAYER_MIN_WIDTH_PX - 1)).toBe(0);
@@ -56,12 +56,12 @@ describe("v1.24.13 saved player width", () => {
   });
 });
 
-describe("v1.24.13 desktop layout source", () => {
+describe("v1.24.14 desktop layout source", () => {
   it("does not hide tiny or detached measurements, and re-measures when the route returns", async () => {
     const page = await readText("client/src/pages/DesktopPage.tsx");
     const measureTop = block(page, "const measureStageTop = useCallback(() => {", "useLayoutEffect(() => {");
     expect(measureTop).toContain("node.getClientRects().length === 0");
-    const stageBox = block(page, "const measure = () => {", "}, [mixerOpen, wideViewport, onDesktopRoute]);");
+    const stageBox = block(page, "const measure = () => {", "}, [mixerOpen, wideViewport, onDesktopRoute, monitor, layout, theaterLayout, theaterPlayer]);");
     expect(stageBox).toContain("node.getClientRects().length === 0");
     expect(page).toContain("setPlayerWidthPref(usablePlayerWidthPref(prefs.playerWidth));");
     expect(page).toContain("setDualWidthPref(usablePlayerWidthPref(prefs.dualWidth));");

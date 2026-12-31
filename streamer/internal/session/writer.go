@@ -247,8 +247,10 @@ func (w *packetWriter) sendMonitorVideo(monitor int, kind byte, payload []byte) 
 	}
 	if queued != nil {
 		w.noteVideoDequeued(*queued)
-		w.noteVideoDrop(monitor)
-		if videoPacketIsKeyframe(queued.kind, queued.payload) && !keyframe {
+		oldKey := videoPacketIsKeyframe(queued.kind, queued.payload)
+		if oldKey && !keyframe {
+			// Keep an unsent keyframe; a newer delta cannot replace it.
+			w.noteVideoDrop(monitor)
 			select {
 			case w.video[monitor] <- *queued:
 				w.noteVideoQueued(*queued)
@@ -257,8 +259,15 @@ func (w *packetWriter) sendMonitorVideo(monitor int, kind byte, payload []byte) 
 			}
 			return
 		}
+		// Depth stays 1: drop the older frame and keep the newest.
+		// A skipped H.264 delta breaks the reference chain, so ask for a keyframe
+		// unless the replacement is itself a keyframe.
 		if !keyframe {
+			w.noteVideoDrop(monitor)
 			return
+		}
+		if w.congest != nil {
+			w.congest.noteDrop()
 		}
 	}
 	select {

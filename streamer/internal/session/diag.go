@@ -11,18 +11,18 @@ const diagWindow = 3 * time.Second
 type StageSample struct {
 	CaptureNs     int64
 	CaptureWaitNs int64
-	ConvertNs  int64
-	ShareNs    int64
-	EncodeNs   int64
-	SendWaitNs int64
-	Convert    string
-	Encoder    string
-	Captured   bool
-	Encoded    bool
-	Sent       bool
-	Dropped    bool
-	Bytes      int
-	QueueDepth int
+	ConvertNs     int64
+	ShareNs       int64
+	EncodeNs      int64
+	SendWaitNs    int64
+	Convert       string
+	Encoder       string
+	Captured      bool
+	Encoded       bool
+	Sent          bool
+	Dropped       bool
+	Bytes         int
+	QueueDepth    int
 }
 
 type rollingStage struct {
@@ -54,20 +54,20 @@ func (r *rollingStage) trim(now time.Time) {
 type StageWindow struct {
 	CaptureMs     float64 `json:"captureMs"`
 	CaptureWaitMs float64 `json:"captureWaitMs,omitempty"`
-	ConvertMs   float64 `json:"convertMs"`
-	ShareMs     float64 `json:"shareMs"`
-	ConvertPath string  `json:"convertPath"`
-	EncodeMs    float64 `json:"encodeMs"`
-	Encoder     string  `json:"encoder"`
-	SendWaitMs  float64 `json:"sendWaitMs"`
-	QueueDepth  int     `json:"queueDepth"`
-	Captured    int     `json:"captured"`
-	Encoded     int     `json:"encoded"`
-	Sent        int     `json:"sent"`
-	Dropped     int     `json:"dropped"`
-	FPS         float64 `json:"fps"`
-	BitrateKbps float64 `json:"bitrateKbps"`
-	Idle        bool    `json:"idle"`
+	ConvertMs     float64 `json:"convertMs"`
+	ShareMs       float64 `json:"shareMs"`
+	ConvertPath   string  `json:"convertPath"`
+	EncodeMs      float64 `json:"encodeMs"`
+	Encoder       string  `json:"encoder"`
+	SendWaitMs    float64 `json:"sendWaitMs"`
+	QueueDepth    int     `json:"queueDepth"`
+	Captured      int     `json:"captured"`
+	Encoded       int     `json:"encoded"`
+	Sent          int     `json:"sent"`
+	Dropped       int     `json:"dropped"`
+	FPS           float64 `json:"fps"`
+	BitrateKbps   float64 `json:"bitrateKbps"`
+	Idle          bool    `json:"idle"`
 }
 
 func (r *rollingStage) snapshot(now time.Time) StageWindow {
@@ -141,6 +141,8 @@ func (r *rollingStage) snapshot(now time.Time) StageWindow {
 //   - none: otherwise
 type SlowedByInput struct {
 	RTTMs          float64
+	NetworkRTTMs   float64
+	StreamRTTMs    float64
 	SendWaitMs     float64
 	StreamerMs     float64
 	HostCPU        float64
@@ -235,8 +237,25 @@ func SlowedByVerdict(in SlowedByInput) string {
 		target = 60
 	}
 	lowFPS := in.ViewerFPS > 0 && in.ViewerFPS < target*0.7
-	if in.RTTMs >= 180 || (in.SendWaitMs >= 80 && lowFPS) {
+	networkRTT := in.NetworkRTTMs
+	if networkRTT <= 0 {
+		networkRTT = in.RTTMs
+	}
+	streamRTT := in.StreamRTTMs
+	if streamRTT <= 0 {
+		streamRTT = in.RTTMs
+	}
+	if networkRTT >= 180 {
 		return "their network"
+	}
+	if streamRTT >= 180 && networkRTT > 0 && networkRTT < 120 {
+		return "pipeline"
+	}
+	if in.SendWaitMs >= 80 && lowFPS && networkRTT >= 120 {
+		return "their network"
+	}
+	if (streamRTT >= 180 || in.SendWaitMs >= 80) && lowFPS {
+		return "pipeline"
 	}
 	if in.HostCPU >= 90 && in.SoftwareEncode {
 		return "their CPU"

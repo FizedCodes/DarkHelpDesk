@@ -73,6 +73,15 @@ func TestGameLoadCapsNonPriorityAndSoftwareMonitor(t *testing.T) {
 	}
 }
 
+func TestSingleViewIgnoresBackgroundFPSCap(t *testing.T) {
+	if got := MonitorFPSCapForLoad(false, 1, 0, 60, InactiveFPSCap, true, true); got != 60 {
+		t.Fatalf("single view cap=%d want 60", got)
+	}
+	if got := MonitorFPSCapForLoad(true, 1, 1, 60, InactiveFPSCap, true, false); got != 60 {
+		t.Fatalf("pinned/priority tile cap=%d want 60", got)
+	}
+}
+
 func TestCPUBackoffNeverTouchesPriorityCap(t *testing.T) {
 	if got := MonitorFPSCapWithBackoff(true, 0, 0, 60, InactiveFPSCap, true); got != 60 {
 		t.Fatalf("priority cap=%d want 60", got)
