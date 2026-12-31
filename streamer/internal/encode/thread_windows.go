@@ -26,8 +26,11 @@ type encodeCall struct {
 	useGPU                 bool
 	keyframe               bool
 	bind                   bool
+	bindDevice             bool
 	luid                   uint64
 	vendor                 uint32
+	device                 uintptr
+	context                uintptr
 	close                  bool
 	reply                  chan encodeResult
 }
@@ -78,6 +81,11 @@ func (e *threadEncoder) loop(open func() (Encoder, error), ready chan error) {
 		}
 		if call.bind {
 			BindEncoderAdapter(inner, call.luid, call.vendor)
+			call.reply <- encodeResult{}
+			continue
+		}
+		if call.bindDevice {
+			BindCaptureDevice(inner, call.device, call.context)
 			call.reply <- encodeResult{}
 			continue
 		}
@@ -142,7 +150,14 @@ func (e *threadEncoder) Codec() string {
 }
 
 func (e *threadEncoder) Path() string {
+	if e.inner == nil {
+		return PendingPath
+	}
 	return EncoderPath(e.inner)
+}
+
+func (e *threadEncoder) BindCaptureDevice(device, context uintptr) {
+	_ = e.submit(encodeCall{bindDevice: true, device: device, context: context})
 }
 
 func (e *threadEncoder) BindAdapter(luid uint64, vendorID uint32) {

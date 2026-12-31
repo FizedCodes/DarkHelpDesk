@@ -572,9 +572,7 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 					if item.Frame.Dirty {
 						dirty = true
 					}
-					if item.Frame.AdapterLUID != 0 {
-						s.bindMonitorAdapter(item.Index, item.Frame.AdapterLUID, item.Frame.AdapterVendor)
-					}
+					// Adapter bind happens on the encode worker so capture never waits on an encoder COM thread.
 				}
 				s.logCounters()
 				if recovered, ok := s.cap.(interface{ Recovered() bool }); ok && recovered.Recovered() {
@@ -655,9 +653,36 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 		defer diag.Recover("encode")
 		defer wg.Done()
 		scaleBufs := map[int][]byte{}
+		type monitorEncodeJob struct {
+			item      capturedBatch
+			mon       capture.MonitorFrame
+			i         int
+			shares    []float64
+			tag       bool
+			quality   int
+			forceJPEG bool
+			now       time.Time
+		}
+		jobs := map[int]chan monitorEncodeJob{}
+		var workers sync.WaitGroup
+		ensureWorker := func(index int) chan monitorEncodeJob {
+			if ch, ok := jobs[index]; ok {
+				return ch
+			}
+			ch := make(chan monitorEncodeJob, 1)
+			jobs[index] = ch
+			workers.Add(1)
+			go func() {
+				defer diag.Recover("encode-monitor")
+				defer workers.Done()
+				for job := range ch {
+					s.encodeAndSendMonitor(writer, job.item, job.mon, job.i, job.shares, job.tag, false, job.quality, job.forceJPEG, job.now, scaleBufs)
+				}
+			}()
+			return ch
+		}
 		for item := range latestCap {
 			writer.SetFrameBudget(frameBudgetBytes(item.quality, item.fps))
-			congested := false
 			quality := item.quality
 			if item.lowData && quality > 3 {
 				quality = 3
@@ -684,17 +709,27 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 				s.fairness.SetShares(EqualShares(indexes))
 			}
 			tag := item.monitor == "" || item.monitor == "all" || len(item.frames) > 1
-			var encodeWG sync.WaitGroup
 			for i, mon := range item.frames {
-				encodeWG.Add(1)
-				go func(i int, mon capture.MonitorFrame) {
-					defer encodeWG.Done()
-					s.encodeAndSendMonitor(writer, item, mon, i, shares, tag, congested, quality, forceJPEG, now, scaleBufs)
-				}(i, mon)
+				ch := ensureWorker(mon.Index)
+				job := monitorEncodeJob{item: item, mon: mon, i: i, shares: shares, tag: tag, quality: quality, forceJPEG: forceJPEG, now: now}
+				select {
+				case dropped := <-ch:
+					if dropped.mon.Frame.Dirty || s.monitorPendingDirty(dropped.mon.Index) {
+						atomic.AddUint64(&s.counterFor(dropped.mon.Index).skipReplace, 1)
+						s.markMonitorPendingDirty(dropped.mon.Index)
+					}
+				default:
+				}
+				select {
+				case ch <- job:
+				default:
+				}
 			}
-			encodeWG.Wait()
-			_ = scaleBufs
 		}
+		for _, ch := range jobs {
+			close(ch)
+		}
+		workers.Wait()
 	}()
 
 	wg.Wait()
@@ -833,7 +868,14 @@ func (s *Server) bindMonitorAdapter(index int, luid uint64, vendor uint32) {
 	if already {
 		return
 	}
-	encode.BindEncoderAdapter(s.encoderFor(index, false), luid, vendor)
+	enc := s.encoderFor(index, false)
+	encode.BindEncoderAdapter(enc, luid, vendor)
+	if src, ok := s.cap.(interface {
+		AdapterDevice(uint64) (uintptr, uintptr)
+	}); ok {
+		device, context := src.AdapterDevice(luid)
+		encode.BindCaptureDevice(enc, device, context)
+	}
 	s.mu.Lock()
 	if s.boundAdapter == nil {
 		s.boundAdapter = map[int]uint64{}
@@ -1199,7 +1241,7 @@ func (s *Server) EncodePath() string {
 	if path := encode.EncoderPath(s.enc); path != "" {
 		return path
 	}
-	return ""
+	return encode.PendingPath
 }
 
 func (s *Server) monitorPathMap() map[string]string {
@@ -1207,13 +1249,21 @@ func (s *Server) monitorPathMap() map[string]string {
 	defer s.mu.Unlock()
 	out := map[string]string{}
 	if s.enc != nil {
-		out["0"] = encode.EncoderPath(s.enc)
+		path := encode.EncoderPath(s.enc)
+		if path == "" {
+			path = encode.PendingPath
+		}
+		out["0"] = path
 	}
 	for index, enc := range s.encoders {
 		if enc == nil {
 			continue
 		}
-		out[itoa(index)] = encode.EncoderPath(enc)
+		path := encode.EncoderPath(enc)
+		if path == "" {
+			path = encode.PendingPath
+		}
+		out[itoa(index)] = path
 	}
 	return out
 }

@@ -12,6 +12,7 @@ import (
 	"golang.org/x/sys/windows"
 
 	"darkhelpdesk/streamer/internal/diag"
+	"darkhelpdesk/streamer/internal/gpusync"
 	"darkhelpdesk/streamer/internal/winptr"
 )
 
@@ -80,6 +81,10 @@ type mfEncoder struct {
 	encoderLUID       uint64
 	captureLUID       uint64
 	srcTex            uintptr
+	srcDevice         uintptr
+	captureDevice     uintptr
+	captureContext    uintptr
+	ownsDevice        bool
 	ladder            EncoderLadder
 }
 
@@ -125,6 +130,9 @@ func (e *mfEncoder) logEncoderPath() {
 }
 
 func (e *mfEncoder) Path() string {
+	if e.transform == 0 {
+		return PendingPath
+	}
 	return EncoderPathLabel(e.hwName, e.hardware, e.gpuConvert)
 }
 
@@ -155,6 +163,8 @@ func (e *mfEncoder) BindAdapter(luid uint64, vendorID uint32) {
 	e.selection = EncoderSelection{}
 	e.selectLogged = false
 	e.convertChosen = false
+	e.captureDevice = 0
+	e.captureContext = 0
 	e.releaseD3D()
 	if e.transform != 0 {
 		if e.events != 0 {
@@ -296,7 +306,17 @@ func (e *mfEncoder) Encode(width, height int, bgra []byte, quality int) (Encoded
 	var nv12Tex uintptr
 	if e.gpuConvert {
 		src := e.srcTex
-		if tex, convErr := e.convertBGRAToNV12GPU(width, height, bgra, src); convErr == nil {
+		if e.srcDevice != 0 && e.d3dDevice != 0 && e.srcDevice != e.d3dDevice {
+			src = 0
+		}
+		luid := e.captureLUID
+		if luid == 0 {
+			luid = e.adapterLUID
+		}
+		gpusync.Lock(luid)
+		tex, convErr := e.convertBGRAToNV12GPU(width, height, bgra, src)
+		gpusync.Unlock(luid)
+		if convErr == nil {
 			nv12Tex = tex
 		} else {
 			diag.Printf("convert=CPU-convert GPU convert failed once: %v", convErr)
@@ -324,10 +344,19 @@ func (e *mfEncoder) Encode(width, height int, bgra []byte, quality int) (Encoded
 	}
 	annex, err := e.encodeNV12Input(nv12, nv12Tex, key)
 	if err != nil && nv12Tex != 0 && err != errNeedMoreInput {
-		diag.Printf("convert=CPU-convert DXGI sample rejected: %v", err)
-		e.gpuConvert = false
-		e.convertChosen = true
-		e.ladder.NoteGPUReject()
+		if GPUConvertShouldDowngrade(err) {
+			diag.Printf("convert=CPU-convert DXGI sample rejected: %v", err)
+			e.gpuConvert = false
+			e.convertChosen = true
+			e.ladder.NoteGPUReject()
+		} else {
+			diag.Printf("convert=GPU-convert transient MFT timeout, keeping GPU convert: %v", err)
+			e.ladder.NoteGPUConvertFailure(err)
+			if !e.ladder.AllowGPUConvert() {
+				e.gpuConvert = false
+				e.convertChosen = true
+			}
+		}
 		e.nv12Buf = BGRAToNV12Into(e.nv12Buf, width, height, bgra)
 		nv12 = e.nv12Buf
 		nv12Tex = 0
@@ -364,6 +393,7 @@ func (e *mfEncoder) Encode(width, height int, bgra []byte, quality int) (Encoded
 	} else if err == nil {
 		e.needInputTimeouts = 0
 		e.recovery.OnSuccess()
+		e.ladder.NoteGPUConvertSuccess()
 	}
 	if e.recovery.ShouldRetryHardware(time.Now()) && !e.hardware {
 		diag.Printf("encoder=hw-h264 retrying hardware after software fallback")
@@ -548,6 +578,10 @@ func (e *mfEncoder) recreateHardware(width, height, bitrate, qualityVsSpeed int)
 	e.width, e.height, e.bitrate = 0, 0, 0
 	e.needInputCount = 0
 	e.haveOutputCount = 0
+	e.convertChosen = false
+	if e.ladder.AllowGPUConvert() {
+		e.gpuConvert = true
+	}
 	if err := e.openTransform(); err != nil {
 		return err
 	}
@@ -1308,8 +1342,10 @@ func (e *mfEncoder) EncodeGPU(frame GPUFrame, bgra []byte, quality int) (Encoded
 	}
 	e.mu.Lock()
 	e.srcTex = 0
+	e.srcDevice = 0
 	if GPUConvertAllowed(frame.AdapterLUID, e.encoderLUID) && frame.Texture != 0 && frame.Device != 0 {
 		e.srcTex = frame.Texture
+		e.srcDevice = frame.Device
 	} else if frame.Texture != 0 {
 		diag.Printf("convert=CPU-convert refusing GPU texture captureLUID=%#x encoderLUID=%#x", frame.AdapterLUID, e.encoderLUID)
 		e.gpuConvert = false
@@ -1324,6 +1360,19 @@ func (e *mfEncoder) EncodeGPU(frame GPUFrame, bgra []byte, quality int) (Encoded
 	out, err := e.Encode(width, height, bgra, quality)
 	e.mu.Lock()
 	e.srcTex = 0
+	e.srcDevice = 0
 	e.mu.Unlock()
 	return out, err
+}
+
+func (e *mfEncoder) BindCaptureDevice(device, context uintptr) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if device == 0 || (e.captureDevice == device && e.captureContext == context) {
+		return
+	}
+	e.captureDevice = device
+	e.captureContext = context
+	e.releaseD3D()
+	e.convertChosen = false
 }

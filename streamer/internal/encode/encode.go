@@ -253,9 +253,10 @@ func (e *fallbackEncoder) EncodeGPU(frame GPUFrame, bgra []byte, quality int) (E
 			if err == nil {
 				e.fails = 0
 				e.recovery.OnSuccess()
+				e.ladder.NoteGPUConvertSuccess()
 				return out, nil
 			}
-			e.ladder.NoteGPUReject()
+			e.ladder.NoteGPUConvertFailure(err)
 		}
 		return e.encodeH264Locked(encoder, frame.Width, frame.Height, bgra, quality, true)
 	}
@@ -265,6 +266,10 @@ func (e *fallbackEncoder) EncodeGPU(frame GPUFrame, bgra []byte, quality int) (E
 
 func (e *fallbackEncoder) BindAdapter(luid uint64, vendorID uint32) {
 	BindEncoderAdapter(e.hardware, luid, vendorID)
+}
+
+func (e *fallbackEncoder) BindCaptureDevice(device, context uintptr) {
+	BindCaptureDevice(e.hardware, device, context)
 }
 
 func (e *fallbackEncoder) encodeH264Locked(encoder Encoder, srcW, srcH int, src []byte, quality int, allowStepDown bool) (Encoded, error) {
@@ -399,6 +404,9 @@ func (e *fallbackEncoder) Path() string {
 				return path
 			}
 		}
+	}
+	if e.hardware != nil && !e.usingSoftware {
+		return PendingPath
 	}
 	hardware := !e.usingSoftware && e.hardware != nil
 	return EncoderPathLabel(e.hwName, hardware, e.gpuConvert && hardware)

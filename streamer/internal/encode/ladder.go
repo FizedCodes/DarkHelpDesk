@@ -42,6 +42,7 @@ func (r LadderRung) String() string {
 type EncoderLadder struct {
 	Rung          LadderRung
 	GPURejected   bool
+	GPUTimeouts   int
 	MatchedFailed bool
 	OtherFailed   bool
 	JPEGSince     time.Time

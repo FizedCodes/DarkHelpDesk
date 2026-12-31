@@ -189,11 +189,14 @@ func (e *mfEncoder) convertBGRAToNV12GPU(width, height int, bgra []byte, srcTex 
 		return 0, err
 	}
 	conv := e.gpu
-	if srcTex != 0 {
-		comCall(conv.context, 47, conv.bgra, srcTex) // CopyResource
+	if srcTex != 0 && e.srcDevice != 0 && e.srcDevice == conv.device {
+		comCall(conv.context, 47, conv.bgra, srcTex) // CopyResource on the shared device
 	} else {
 		if len(bgra) < width*height*4 {
 			return 0, fmt.Errorf("bgra too small for GPU convert")
+		}
+		if srcTex != 0 {
+			diag.Printf("convert=GPU-convert uploading BGRA; capture device differs from encoder device")
 		}
 		comCall(conv.context, 48, conv.bgra, 0, 0, uintptr(unsafe.Pointer(&bgra[0])), uintptr(width*4), 0) // UpdateSubresource
 	}

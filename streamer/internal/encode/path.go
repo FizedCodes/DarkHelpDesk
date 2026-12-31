@@ -7,6 +7,9 @@ type PathReporter interface {
 	Path() string
 }
 
+// PendingPath is reported until the hardware encoder has opened.
+const PendingPath = "pending"
+
 // ConvertPathLabel names the color-conversion path used by the encoder.
 func ConvertPathLabel(gpu bool) string {
 	if gpu {
@@ -47,10 +50,10 @@ func EncoderPath(enc Encoder) string {
 		}
 	}
 	if enc == nil {
-		return ""
+		return PendingPath
 	}
 	if enc.Codec() == "jpeg" {
 		return "JPEG"
 	}
-	return EncoderPathLabel("", false, false)
+	return PendingPath
 }

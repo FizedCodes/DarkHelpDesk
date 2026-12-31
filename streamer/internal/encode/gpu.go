@@ -38,3 +38,18 @@ func BindEncoderAdapter(enc Encoder, luid uint64, vendorID uint32) {
 		binder.BindAdapter(luid, vendorID)
 	}
 }
+
+// CaptureDeviceBinder lets an encoder reuse the capture D3D11 device.
+type CaptureDeviceBinder interface {
+	BindCaptureDevice(device, context uintptr)
+}
+
+// BindCaptureDevice shares the capture adapter device with the encoder.
+func BindCaptureDevice(enc Encoder, device, context uintptr) {
+	if device == 0 {
+		return
+	}
+	if binder, ok := enc.(CaptureDeviceBinder); ok {
+		binder.BindCaptureDevice(device, context)
+	}
+}

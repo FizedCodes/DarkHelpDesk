@@ -90,6 +90,14 @@ describe("streamer robustness bundle", () => {
     expect(dxgi).toContain("TextureNeedsRecreate");
     expect(dxgi).toContain("capture recreate GPU texture");
     expect(session).toContain("capture recovery forced keyframe");
+    expect(session).toContain("encode-monitor");
+    const hw = await readFile(path.join(root, "streamer/internal/encode/hw_windows.go"), "utf8");
+    const retry = await readFile(path.join(root, "streamer/internal/encode/gpu_retry.go"), "utf8");
+    expect(hw).toContain("keeping GPU convert");
+    expect(hw).toContain("BindCaptureDevice");
+    expect(dxgi).toContain("SetMultithreadProtected");
+    expect(dxgi).toContain("gpuTex        [3]uintptr");
+    expect(retry).toContain("GPUConvertShouldDowngrade");
   });
 
   it("shows streamer hash, encode path, and reconnects when the Lab exe differs", async () => {
@@ -102,6 +110,8 @@ describe("streamer robustness bundle", () => {
     expect(webrtc).toContain("Replacing the running streamer with the Lab binary");
     expect(session).toContain("StreamerHash");
     expect(session).toContain("encodeAndSendMonitor");
+    expect(session).toContain("pending");
+    expect(session).toContain("AdapterDevice");
     expect(STREAMER_UPDATE_NOTICE).toBe("Reconnect to update streamer");
     expect(streamerNeedsUpdate("aaaaaaaaaaaa", "bbbbbbbbbbbb")).toBe(true);
     expect(streamerNeedsUpdate("abc123def456ffff", "abc123def456")).toBe(false);

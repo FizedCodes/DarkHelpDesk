@@ -1,6 +1,9 @@
 package session
 
-import "time"
+import (
+	"sync"
+	"time"
+)
 
 const (
 	monitorBudgetFloor = 0.35
@@ -18,6 +21,7 @@ type MonitorBudget struct {
 // FairnessController gives each monitor a bandwidth budget so one JPEG flood
 // cannot starve another display.
 type FairnessController struct {
+	mu      sync.Mutex
 	budgets map[int]*MonitorBudget
 	window  time.Duration
 	limit   uint64
@@ -55,6 +59,8 @@ func (f *FairnessController) SetShares(shares map[int]float64) {
 	if f == nil {
 		return
 	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	for index, share := range shares {
 		if share < monitorBudgetFloor && share > 0 {
 			share = monitorBudgetFloor
@@ -76,6 +82,8 @@ func (f *FairnessController) Allow(index int, bytes int, now time.Time) bool {
 	if f == nil {
 		return true
 	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	item := f.budget(index)
 	f.resetWindow(item, now)
 	share := item.Share
@@ -103,6 +111,8 @@ func (f *FairnessController) NoteSent(index int, bytes int, now time.Time) {
 	if f == nil {
 		return
 	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	item := f.budget(index)
 	f.resetWindow(item, now)
 	item.Bytes += uint64(bytes)
@@ -113,6 +123,8 @@ func (f *FairnessController) Hogging(index int) bool {
 	if f == nil {
 		return false
 	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	return f.budget(index).Hogging
 }
 

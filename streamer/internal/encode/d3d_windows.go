@@ -24,13 +24,23 @@ func (e *mfEncoder) ensureD3DManager() error {
 	if e.dxgiManager != 0 && e.d3dDevice != 0 {
 		return nil
 	}
-	deviceLUID := EncoderDeviceLUID(e.captureLUID, e.encoderLUID)
-	if deviceLUID == 0 {
-		deviceLUID = e.adapterLUID
-	}
-	device, context, err := createD3D11DeviceOnAdapter(deviceLUID)
-	if err != nil {
-		return err
+	device, context, err := uintptr(0), uintptr(0), error(nil)
+	if e.captureDevice != 0 && e.captureContext != 0 {
+		device, context = e.captureDevice, e.captureContext
+		addRef(device)
+		addRef(context)
+		e.ownsDevice = false
+		diag.Printf("D3D11 encoder sharing capture device luid=%#x", e.captureLUID)
+	} else {
+		deviceLUID := EncoderDeviceLUID(e.captureLUID, e.encoderLUID)
+		if deviceLUID == 0 {
+			deviceLUID = e.adapterLUID
+		}
+		device, context, err = createD3D11DeviceOnAdapter(deviceLUID)
+		if err != nil {
+			return err
+		}
+		e.ownsDevice = true
 	}
 	var resetToken uint32
 	var manager uintptr
@@ -92,6 +102,13 @@ func (e *mfEncoder) releaseD3D() {
 	}
 	e.d3dAttached = false
 	e.d3dResetToken = 0
+	e.ownsDevice = false
+}
+
+func addRef(unk uintptr) {
+	if unk != 0 {
+		comCall(unk, 1)
+	}
 }
 
 func createD3D11Device() (uintptr, uintptr, error) {
