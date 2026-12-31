@@ -35,6 +35,7 @@ import {
 } from "./desktopUi";
 import { isViewerReplaced, VIEWER_REPLACED_CODE } from "./webrtcReconnect";
 import { featureFlags, mergeFeatureFlags, readFeatureFlagsFromSearch, setFeatureFlags } from "./featureFlags";
+import { shouldBlockRemoteKeyboard } from "./floatConsole";
 import { shouldPauseDecode, visibilityResumeAction } from "./visibilitySession";
 import { readViewerAudioCounters } from "./webrtcAudio";
 import { AUDIO_WS_RETRY_MS, shouldRetryAudioSocket, webrtcViewerSocketUrl } from "./webrtcAudioChannel";
@@ -1081,6 +1082,11 @@ export async function attachWebrtcViewer(options: {
     applyCursor();
     sendInput({ type: "mouse", x: point.x, y: point.y });
     sendInput({ type: "button", button: mouse.button, down: true });
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && active.closest(".log-drawer, .log-float, .terminal-pane, .xterm")) {
+      active.blur();
+    }
+    if (canvas instanceof HTMLElement) canvas.focus();
   };
   const onWindowDown = (event: Event) => {
     const target = event.target;
@@ -1123,7 +1129,7 @@ export async function attachWebrtcViewer(options: {
   };
   const onKey = (event: Event) => {
     const key = event as KeyboardEvent;
-    if (!viewGate.allowsInput() || key.defaultPrevented || isTypingTarget(key.target)) return;
+    if (!viewGate.allowsInput() || key.defaultPrevented || isTypingTarget(key.target) || shouldBlockRemoteKeyboard(key.target)) return;
     const down = key.type === "keydown";
     if (macViewer && (key.key === "Meta" || key.key === "OS")) {
       if (!down && macCtrlHeld) {

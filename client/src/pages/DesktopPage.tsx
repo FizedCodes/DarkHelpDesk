@@ -15,9 +15,10 @@ import { createReconnectController, VIEWER_REPLACED_MESSAGE, type ReconnectContr
 import { remoteDesktopProgressDetail } from "../webrtcTransport";
 import { closeDesktopAudio, desktopAudioState, subscribeDesktopAudioState, unlockDesktopAudio } from "../desktopAudio";
 import { primaryMonitorId, shouldShowUnmutePrompt } from "../desktopInput";
-import { MIXER_SLIDER_DEBOUNCE_MS, STREAMER_UPDATE_NOTICE, VIEWER_CANVAS_CLASS, activeMonitorTileClass, canRefreshDisplays, formatLiveStats, formatMonitorTileLabel, holdMixerControls, liveViewerStatusLabel, mixerControlHeld, mixerDeltaMessages, mixerSliderOnlyChange, monitorPickerVisible, nativeCanvasHidden, readClickToTrack, sideBySideLayoutVisible, streamerNeedsUpdate, vncLiveStats, vncSingleMonitorNote, webrtcViewerUsesCrop, writeClickToTrack } from "../desktopUi";
+import { MIXER_SLIDER_DEBOUNCE_MS, STREAMER_UPDATE_NOTICE, VIEWER_CANVAS_CLASS, activeMonitorTileClass, canRefreshDisplays, formatLiveStats, formatMonitorTileLabel, holdMixerControls, isTypingTarget, liveViewerStatusLabel, mixerControlHeld, mixerDeltaMessages, mixerSliderOnlyChange, monitorPickerVisible, nativeCanvasHidden, readClickToTrack, sideBySideLayoutVisible, streamerNeedsUpdate, vncLiveStats, vncSingleMonitorNote, webrtcViewerUsesCrop, writeClickToTrack } from "../desktopUi";
 import { featureFlags } from "../featureFlags";
 import { shouldPauseDecodeWhileAway } from "../keepSession";
+import { isConsoleInputTarget } from "../floatConsole";
 import { decodeCatchingUp } from "../webrtcLiveness";
 import { withHostParam } from "../hostQuery";
 import {
@@ -1037,6 +1038,7 @@ export function DesktopPage({
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (isTypingTarget(event.target) || isConsoleInputTarget(event.target) || isConsoleInputTarget(document.activeElement)) return;
       if (recordingHotkey) {
         const next = hotkeyFromEvent(event);
         if (!next) return;
@@ -1886,8 +1888,20 @@ export function DesktopPage({
             className="h-full w-full"
             onZoomChange={() => webrtcRef.current?.send({ type: "keyframe" })}
           >
-            <div ref={screenRef} className={`h-full w-full ${engine === "webrtc" ? "hidden" : ""}`} />
-            <canvas ref={canvasRef} className={`desktop-viewer-canvas ${VIEWER_CANVAS_CLASS} ${engine === "webrtc" ? "" : "hidden"}`} />
+            <div
+              ref={screenRef}
+              tabIndex={0}
+              className={`h-full w-full ${engine === "webrtc" ? "hidden" : ""}`}
+              onPointerDown={() => {
+                const active = document.activeElement;
+                if (active instanceof HTMLElement && isConsoleInputTarget(active)) active.blur();
+              }}
+            />
+            <canvas
+              ref={canvasRef}
+              tabIndex={0}
+              className={`desktop-viewer-canvas ${VIEWER_CANVAS_CLASS} ${engine === "webrtc" ? "" : "hidden"}`}
+            />
           </ZoomViewport>
         </div>
         {frozen ? (

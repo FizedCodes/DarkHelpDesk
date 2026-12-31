@@ -9,6 +9,7 @@ export interface FeatureFlags {
   stageDiag: boolean;
   viewerLayout: boolean;
   keepSession: boolean;
+  floatConsole: boolean;
 }
 
 export const DEFAULT_FEATURE_FLAGS: FeatureFlags = {
@@ -22,6 +23,7 @@ export const DEFAULT_FEATURE_FLAGS: FeatureFlags = {
   stageDiag: true,
   viewerLayout: true,
   keepSession: true,
+  floatConsole: true,
 };
 
 const QUERY_KEYS: Array<[keyof FeatureFlags, string]> = [
@@ -35,6 +37,7 @@ const QUERY_KEYS: Array<[keyof FeatureFlags, string]> = [
   ["stageDiag", "stage-diag"],
   ["viewerLayout", "viewer-layout"],
   ["keepSession", "keep-session"],
+  ["floatConsole", "float-console"],
 ];
 
 function parseQueryFlag(raw: string | null, fallback: boolean): boolean {

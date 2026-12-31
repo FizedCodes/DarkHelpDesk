@@ -9,6 +9,7 @@ export const FEATURE_FLAG_ENV = {
   stageDiag: "DHD_STAGE_DIAG",
   viewerLayout: "DHD_VIEWER_LAYOUT",
   keepSession: "DHD_KEEP_SESSION",
+  floatConsole: "DHD_FLOAT_CONSOLE",
 } as const;
 
 export type FeatureFlagName = keyof typeof FEATURE_FLAG_ENV;
@@ -24,6 +25,7 @@ export interface FeatureFlags {
   stageDiag: boolean;
   viewerLayout: boolean;
   keepSession: boolean;
+  floatConsole: boolean;
 }
 
 export const DEFAULT_FEATURE_FLAGS: FeatureFlags = {
@@ -37,6 +39,7 @@ export const DEFAULT_FEATURE_FLAGS: FeatureFlags = {
   stageDiag: true,
   viewerLayout: true,
   keepSession: true,
+  floatConsole: true,
 };
 
 export function parseFlagValue(raw: string | undefined, fallback: boolean): boolean {
@@ -66,6 +69,7 @@ export function readFeatureFlags(env: NodeJS.ProcessEnv = process.env): FeatureF
     stageDiag: parseFlagValue(env[FEATURE_FLAG_ENV.stageDiag], true),
     viewerLayout: parseFlagValue(env[FEATURE_FLAG_ENV.viewerLayout], true),
     keepSession: parseFlagValue(env[FEATURE_FLAG_ENV.keepSession], true),
+    floatConsole: parseFlagValue(env[FEATURE_FLAG_ENV.floatConsole], true),
   };
 }
 
