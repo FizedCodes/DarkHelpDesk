@@ -281,7 +281,7 @@ describe("v1.24.8 viewer layout, scroll room, and zoom hold", () => {
   });
 
   it("bumps the viewer to 1.24.18", async () => {
-    expect(APP_VERSION).toBe("1.24.18");
+    expect(APP_VERSION).toBe("1.24.19");
     const version = await readFile(path.join(root, "streamer/internal/version/version.go"), "utf8");
     expect(version).toContain('Number = "1.24.18"');
   });

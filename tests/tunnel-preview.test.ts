@@ -5,15 +5,19 @@ import type { AddressInfo } from "node:net";
 import type { TunnelManager } from "../server/src/remote/tunnels.js";
 import { previewPathFromFrameLocation } from "../client/src/pages/TunnelPage.js";
 import {
+  filterRequestHeaders,
   injectBaseHref,
   proxyPreviewHttp,
   rewriteHtmlUrls,
   rewriteLocation,
+  rewritePreviewHtml,
   rewriteSetCookie,
   stripFrameAncestors,
   stripFrameHeaders,
   tlsServerName,
+  tunnelHostHeader,
 } from "../server/src/remote/proxy.js";
+import { Duplex } from "node:stream";
 
 vi.mock("../server/src/ssh/client.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../server/src/ssh/client.js")>();
@@ -42,7 +46,7 @@ afterEach(async () => {
   );
 });
 
-function listen(server: http.Server): Promise<number> {
+function listen(server: http.Server | net.Server): Promise<number> {
   servers.push(server);
   return new Promise((resolve, reject) => {
     server.listen(0, "127.0.0.1", () => {
@@ -113,6 +117,38 @@ describe("LAN tunnel TLS and same-origin preview rewrites", () => {
     expect(html).toContain('src="/api/tunnels/abc/preview/logo.png"');
     expect(html).toContain('action="/api/tunnels/abc/preview/login.php"');
     expect(html).toContain('src="//cdn.example/app.js"');
+
+    const rewritten = rewritePreviewHtml(
+      '<html><head><meta http-equiv="refresh" content="0;url=/status.asp"><style>body{background:url(/img/bg.png)}</style></head><body><script>location.href="/login.php";fetch("/api/wan")</script></body></html>',
+      "abc",
+    );
+    expect(rewritten).toContain("url(/api/tunnels/abc/preview/img/bg.png)");
+    expect(rewritten).toContain("url=/api/tunnels/abc/preview/status.asp");
+    expect(rewritten).toContain('location.href="/api/tunnels/abc/preview/login.php"');
+    expect(rewritten).toContain('fetch("/api/tunnels/abc/preview/api/wan")');
+    expect(rewritten).toContain("data-dhd-preview-shim");
+    expect(rewritten).toContain('<base href="/api/tunnels/abc/preview/">');
+  });
+
+  it("drops the dashboard session cookie and bearer token and omits default Host ports", () => {
+    const live = { id: "abc", targetIp: "10.0.0.1", targetPort: 443 } as never;
+    const headers = filterRequestHeaders(
+      {
+        host: "lab.local",
+        cookie: "dhd_session=dashboard-secret; routerSid=abc",
+        authorization: "Bearer dashboard-secret",
+        accept: "text/html",
+      },
+      live,
+      true,
+    );
+    expect(headers.cookie).toBe("routerSid=abc");
+    expect(headers.authorization).toBeUndefined();
+    expect(String(headers.cookie)).not.toContain("dashboard-secret");
+    expect(headers.host).toBe("10.0.0.1");
+    expect(tunnelHostHeader("10.0.0.1", 80)).toBe("10.0.0.1");
+    expect(tunnelHostHeader("10.0.0.1", 443)).toBe("10.0.0.1");
+    expect(tunnelHostHeader("10.0.0.1", 8080)).toBe("10.0.0.1:8080");
   });
 
   it("proxies preview HTTP through the SSH forward socket without dialing the target IP", async () => {
@@ -171,7 +207,137 @@ describe("LAN tunnel TLS and same-origin preview rewrites", () => {
     expect(connectHosts(connectSpy)).not.toContain("10.0.0.1");
     expect(connectHosts(createConnectionSpy)).not.toContain("10.0.0.1");
   });
+
+  it("still loads a router that ignores the request when the client half-closes early", async () => {
+    const router = net.createServer((socket) => {
+      let buf = Buffer.alloc(0);
+      let sawEof = false;
+      socket.on("data", (chunk) => {
+        buf = Buffer.concat([buf, chunk]);
+        if (!buf.includes("\r\n\r\n")) return;
+        setTimeout(() => {
+          if (sawEof || socket.destroyed) return;
+          const body = "<html><head></head><body>half-close-ok</body></html>";
+          socket.end(
+            `HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n${body}`,
+          );
+        }, 80);
+      });
+      socket.on("end", () => {
+        sawEof = true;
+      });
+    });
+    const routerPort = await listen(router);
+    let endedBeforeReply = false;
+    let replied = false;
+
+    vi.mocked(openForward).mockImplementation(async () => {
+      const socket = net.connect({ host: "127.0.0.1", port: routerPort });
+      sockets.push(socket);
+      await new Promise<void>((resolve, reject) => {
+        socket.once("connect", () => resolve());
+        socket.once("error", reject);
+      });
+      const duplex = new Duplex({
+        read() {},
+        write(chunk, _enc, cb) {
+          socket.write(chunk, cb);
+        },
+        final(cb) {
+          if (!replied) endedBeforeReply = true;
+          socket.end();
+          cb();
+        },
+        destroy(err, cb) {
+          socket.destroy();
+          cb(err);
+        },
+      });
+      socket.on("data", (chunk) => duplex.push(chunk));
+      socket.on("end", () => {
+        replied = true;
+        duplex.push(null);
+      });
+      socket.on("error", (err) => duplex.destroy(err));
+      return duplex as never;
+    });
+
+    const tunnels = previewTunnels("tun-half");
+    const preview = http.createServer((req, res) => {
+      (req as typeof req & { originalUrl?: string }).originalUrl = req.url ?? "/";
+      void proxyPreviewHttp(tunnels, "tun-half", req, res);
+    });
+    const previewPort = await listen(preview);
+    const response = await fetch(`http://127.0.0.1:${previewPort}/api/tunnels/tun-half/preview/`);
+    const body = await response.text();
+    expect(response.status).toBe(200);
+    expect(body).toContain("half-close-ok");
+    expect(endedBeforeReply).toBe(false);
+  });
+
+  it("does not forward dashboard credentials to the router and returns an HTML error page", async () => {
+    let seenCookie = "";
+    let seenAuth = "";
+    let seenHost = "";
+    const target = http.createServer((req, res) => {
+      seenCookie = String(req.headers.cookie ?? "");
+      seenAuth = String(req.headers.authorization ?? "");
+      seenHost = String(req.headers.host ?? "");
+      req.socket.destroy();
+    });
+    const targetPort = await listen(target);
+    vi.mocked(openForward).mockImplementation(async () => {
+      const socket = net.connect({ host: "127.0.0.1", port: targetPort });
+      sockets.push(socket);
+      await new Promise<void>((resolve, reject) => {
+        socket.once("connect", () => resolve());
+        socket.once("error", reject);
+      });
+      return socket as never;
+    });
+
+    const tunnels = previewTunnels("tun-headers");
+    const preview = http.createServer((req, res) => {
+      (req as typeof req & { originalUrl?: string }).originalUrl = req.url ?? "/";
+      void proxyPreviewHttp(tunnels, "tun-headers", req, res);
+    });
+    const previewPort = await listen(preview);
+    const response = await fetch(`http://127.0.0.1:${previewPort}/api/tunnels/tun-headers/preview/`, {
+      headers: {
+        cookie: "dhd_session=dashboard-secret; routerSid=keep",
+        authorization: "Bearer dashboard-secret",
+      },
+    });
+    const body = await response.text();
+    expect(seenCookie).toBe("routerSid=keep");
+    expect(seenCookie).not.toContain("dashboard-secret");
+    expect(seenAuth).toBe("");
+    expect(seenHost).toBe("10.0.0.1");
+    expect(response.status).toBe(502);
+    expect(response.headers.get("content-type") ?? "").toMatch(/text\/html/);
+    expect(body).toContain("Tunnel preview unavailable");
+    expect(body).not.toContain("dashboard-secret");
+  });
 });
+
+function previewTunnels(id: string): TunnelManager {
+  return {
+    getLive: (tunnelId: string) =>
+      tunnelId === id
+        ? {
+            id,
+            targetIp: "10.0.0.1",
+            targetPort: 80,
+            conn: {},
+          }
+        : undefined,
+    touchById: () => undefined,
+    beginForward: () => true,
+    endForward: () => undefined,
+    ensureConn: async () => ({}),
+    reconnect: async () => ({}),
+  } as unknown as TunnelManager;
+}
 
 describe("LAN tunnel mini-browser path bar", () => {
   it("ignores about:blank and non-preview iframe URLs", () => {

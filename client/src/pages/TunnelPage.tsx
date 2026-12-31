@@ -263,6 +263,11 @@ export function TunnelPage() {
             <a className="btn" href={sameOriginPreview} target="_blank" rel="noreferrer">
               Open in new tab
             </a>
+            {preview.httpPreview ? (
+              <a className="btn" href={tunnelRootUrl(preview)} target="_blank" rel="noreferrer">
+                Open tunnel port
+              </a>
+            ) : null}
           </div>
           {preview.httpPreview || preview.targetPort === 80 || preview.targetPort === 443 ? (
             <iframe

@@ -43,7 +43,7 @@ describe("v1.24.0 parallel monitors and GPU zero-copy", () => {
   });
 
   it("bumps the app and streamer to 1.24.0 and keeps the serial fallback", async () => {
-    expect(APP_VERSION).toBe("1.24.18");
+    expect(APP_VERSION).toBe("1.24.19");
     const version = await readFile(path.join(root, "streamer/internal/version/version.go"), "utf8");
     const session = await readFile(path.join(root, "streamer/internal/session/session.go"), "utf8");
     const pipeline = await readFile(path.join(root, "streamer/internal/session/pipeline.go"), "utf8");
