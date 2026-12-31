@@ -1,6 +1,10 @@
 package session
 
-import "time"
+import (
+	"time"
+
+	"darkhelpdesk/streamer/internal/encode"
+)
 
 const (
 	idleRefreshInterval = 2 * time.Second
@@ -88,7 +92,7 @@ func videoQueueCongested(queuedBytes, frameBudget int, oldestAge time.Duration) 
 
 func frameBudgetBytes(quality, fps int) int {
 	if fps <= 0 {
-		fps = 30
+		fps = encode.DefaultFPS()
 	}
 	bitrate := 6_000_000
 	switch quality {

@@ -138,6 +138,32 @@ func (e *fallbackEncoder) SetFPS(fps int) {
 	setEncoderFPS(e.softwareH264, fps)
 }
 
+func (e *fallbackEncoder) ConfiguredFPS() int {
+	e.mu.Lock()
+	encoder := e.activeH264()
+	fps := e.fps
+	e.mu.Unlock()
+	if reporter, ok := encoder.(interface{ ConfiguredFPS() int }); ok {
+		if configured := reporter.ConfiguredFPS(); configured > 0 {
+			return configured
+		}
+	}
+	if fps > 0 {
+		return fps
+	}
+	return DefaultFPS()
+}
+
+func (e *fallbackEncoder) TargetBitrate() int {
+	e.mu.Lock()
+	encoder := e.activeH264()
+	e.mu.Unlock()
+	if reporter, ok := encoder.(interface{ TargetBitrate() int }); ok {
+		return reporter.TargetBitrate()
+	}
+	return 0
+}
+
 func (e *fallbackEncoder) SetBitrateScale(scale float64) {
 	if scale <= 0 {
 		scale = 1

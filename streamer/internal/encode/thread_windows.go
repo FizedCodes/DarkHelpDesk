@@ -36,6 +36,10 @@ type encodeCall struct {
 	rebuild                bool
 	forceCPU               bool
 	setForceCPU            bool
+	setFPS                 bool
+	fps                    int
+	setScale               bool
+	scale                  float64
 	reply                  chan encodeResult
 }
 
@@ -108,6 +112,16 @@ func (e *threadEncoder) loop(open func() (Encoder, error), ready chan error) {
 			call.reply <- encodeResult{}
 			continue
 		}
+		if call.setFPS {
+			setEncoderFPS(inner, call.fps)
+			call.reply <- encodeResult{}
+			continue
+		}
+		if call.setScale {
+			SetBitrateScale(inner, call.scale)
+			call.reply <- encodeResult{}
+			continue
+		}
 		var out Encoded
 		var err error
 		if call.useGPU {
@@ -154,11 +168,25 @@ func (e *threadEncoder) SetLowData(lowData bool) {
 }
 
 func (e *threadEncoder) SetFPS(fps int) {
-	setEncoderFPS(e.inner, fps)
+	_ = e.submit(encodeCall{setFPS: true, fps: fps})
 }
 
 func (e *threadEncoder) SetBitrateScale(scale float64) {
-	SetBitrateScale(e.inner, scale)
+	_ = e.submit(encodeCall{setScale: true, scale: scale})
+}
+
+func (e *threadEncoder) ConfiguredFPS() int {
+	if reporter, ok := e.inner.(interface{ ConfiguredFPS() int }); ok {
+		return reporter.ConfiguredFPS()
+	}
+	return 0
+}
+
+func (e *threadEncoder) TargetBitrate() int {
+	if reporter, ok := e.inner.(interface{ TargetBitrate() int }); ok {
+		return reporter.TargetBitrate()
+	}
+	return 0
 }
 
 func (e *threadEncoder) Codec() string {

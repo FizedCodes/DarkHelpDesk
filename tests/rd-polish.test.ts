@@ -107,7 +107,7 @@ describe("Remote Desktop polish helpers", () => {
     expect(page).not.toContain("sharpText");
     expect(page).not.toContain("setMonitor(item.id);\n                    setLayout(\"native\")");
     expect(page).toContain('className="desktop-monitor-tile relative min-w-0 flex-1 overflow-hidden rounded"');
-    expect(session).toContain("fps: options.fps === 60 ? 60 : 30");
+    expect(session).toContain("fps: options.fps === 30 ? 30 : 60");
     expect(mini).not.toContain("friend PC");
     expect(fleet).toContain("Clear WebRTC Cache");
     expect(fleet).toContain("Clear VNC Cache");

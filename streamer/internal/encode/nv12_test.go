@@ -167,8 +167,8 @@ func TestAnnexBFourByteStartCodesKeepExactNALBytes(t *testing.T) {
 }
 
 func TestClampFPSBounds(t *testing.T) {
-	if ClampFPS(0) != 30 || ClampFPS(-4) != 30 {
-		t.Fatal("missing fps should default to 30")
+	if ClampFPS(0) != 60 || ClampFPS(-4) != 60 {
+		t.Fatal("missing fps should default to 60")
 	}
 	if ClampFPS(1) != 5 || ClampFPS(4) != 5 {
 		t.Fatal("fps below 5 must clamp to 5")

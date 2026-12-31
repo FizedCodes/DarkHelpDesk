@@ -852,7 +852,7 @@ export async function attachWebrtcViewer(options: {
       reason?: string;
     };
     if (msg.type === "hello") {
-      sendControl({ type: "config", monitor: options.monitor ?? "all", quality: options.quality ?? 6, fps: options.fps === 60 ? 60 : 30 });
+      sendControl({ type: "config", monitor: options.monitor ?? "all", quality: options.quality ?? 6, fps: options.fps === 30 ? 30 : 60 });
       requestKeyframe();
       if (!canUseWebCodecs()) sendControl({ type: "fallback-jpeg", reason: "WebCodecs VideoDecoder unavailable" });
       const offer = await pc.createOffer();

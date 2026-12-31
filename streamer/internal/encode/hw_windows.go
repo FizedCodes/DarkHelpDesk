@@ -113,9 +113,24 @@ func (e *mfEncoder) SetBitrateScale(scale float64) {
 
 func (e *mfEncoder) frameRate() int {
 	if e.fps <= 0 {
-		return 30
+		return DefaultFPS()
 	}
 	return ClampFPS(e.fps)
+}
+
+func (e *mfEncoder) ConfiguredFPS() int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.configuredFPS > 0 {
+		return e.configuredFPS
+	}
+	return e.frameRate()
+}
+
+func (e *mfEncoder) TargetBitrate() int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.bitrate
 }
 
 func (e *mfEncoder) logEncoderPath() {
@@ -549,6 +564,7 @@ func (e *mfEncoder) configure(width, height, bitrate, qualityVsSpeed int) error 
 	e.fps = int(fps)
 	e.configuredFPS = int(fps)
 	e.width, e.height, e.bitrate, e.qualityVsSpeed, e.frames, e.sampleTime = width, height, bitrate, qualityVsSpeed, 0, 0
+	diag.Printf("encoder configured fps=%d bitrate=%d frameRate=%d/%d size=%dx%d", e.configuredFPS, bitrate, fps, 1, width, height)
 	e.needInputTimeouts = 0
 	e.forceKey = true
 	e.sps, e.pps = nil, nil

@@ -228,8 +228,8 @@ func TestSingleActiveViewerReplacesPrevious(t *testing.T) {
 }
 
 func TestClampFPSAndDefaultSessionRate(t *testing.T) {
-	if encode.ClampFPS(0) != 30 || encode.ClampFPS(3) != 5 || encode.ClampFPS(60) != 60 || encode.ClampFPS(120) != 60 {
-		t.Fatal("fps must clamp to 5..60 with a 30 FPS default")
+	if encode.ClampFPS(0) != 60 || encode.ClampFPS(3) != 5 || encode.ClampFPS(60) != 60 || encode.ClampFPS(120) != 60 {
+		t.Fatal("fps must clamp to 5..60 with a 60 FPS default")
 	}
 	srv, err := New(Options{Listen: "127.0.0.1:0", FPS: 90})
 	if err != nil {
@@ -238,6 +238,14 @@ func TestClampFPSAndDefaultSessionRate(t *testing.T) {
 	defer srv.Close()
 	if srv.opt.FPS != 60 {
 		t.Fatalf("session fps=%d want 60", srv.opt.FPS)
+	}
+	missing, err := New(Options{Listen: "127.0.0.1:0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer missing.Close()
+	if missing.opt.FPS != 60 {
+		t.Fatalf("missing session fps=%d want 60", missing.opt.FPS)
 	}
 }
 

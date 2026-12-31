@@ -151,7 +151,7 @@ export function DesktopPage({
   const [clickToTrack, setClickToTrack] = useState(() => readClickToTrack());
   const [replacedByViewer, setReplacedByViewer] = useState(false);
   const [quality, setQuality] = useState(relayEnabled ? 4 : 6);
-  const [fps, setFps] = useState(30);
+  const [fps, setFps] = useState(60);
   const [monitors, setMonitors] = useState<MonitorBounds[]>([]);
   const [monitor, setMonitor] = useState("all");
   const [layout, setLayout] = useState<"native" | "side">("side");

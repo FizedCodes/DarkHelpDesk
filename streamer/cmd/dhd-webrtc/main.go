@@ -18,7 +18,7 @@ func main() {
 
 	listen := flag.String("listen", "127.0.0.1:5910", "loopback listen address")
 	monitor := flag.String("monitor", "all", "monitor id or all")
-	fps := flag.Int("fps", 30, "target frames per second")
+	fps := flag.Int("fps", 60, "target frames per second")
 	lowData := flag.Bool("low-data", false, "reduce fps and JPEG quality")
 	idleTimeout := flag.Duration("idle-timeout", 3*time.Minute, "exit after this idle period with no viewers; 0 disables")
 	flag.Parse()

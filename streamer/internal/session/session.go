@@ -63,6 +63,7 @@ type Server struct {
 	fairness     *FairnessController
 	jpegSentAt   map[int]time.Time
 	cpuConvert   map[int]bool
+	appliedRate  map[int]appliedEncodeRate
 	lastCountLog time.Time
 	mu           sync.Mutex
 	writeMu      sync.Mutex
@@ -122,6 +123,7 @@ func New(opt Options) (*Server, error) {
 		fairness:     NewFairnessController(1_500_000, time.Second),
 		jpegSentAt:   map[int]time.Time{},
 		cpuConvert:   map[int]bool{},
+		appliedRate:  map[int]appliedEncodeRate{},
 		idleExit:     func() { os.Exit(0) },
 	}, nil
 }
@@ -616,7 +618,7 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 				} else {
 					blackSince = time.Time{}
 				}
-				item := capturedBatch{frames: frames, monitor: monitor, quality: slider, lowData: low, fps: fps}
+				item := capturedBatch{frames: frames, monitor: monitor, quality: slider, lowData: low, fps: encode.ClampFPS(fps)}
 				select {
 				case dropped := <-latestCap:
 					for _, mon := range dropped.frames {
@@ -758,14 +760,17 @@ func (s *Server) encodeAndSendMonitor(writer *packetWriter, item capturedBatch, 
 	if setter, ok := encoder.(interface{ SetLowData(bool) }); ok {
 		setter.SetLowData(item.lowData)
 	}
+	encoderFPS := encode.ClampFPS(item.fps)
 	if setter, ok := encoder.(interface{ SetFPS(int) }); ok {
-		setter.SetFPS(item.fps)
+		setter.SetFPS(encoderFPS)
 	}
 	share := 1.0
 	if i < len(shares) && shares[i] > 0 {
 		share = shares[i]
 	}
-	encode.SetBitrateScale(encoder, writer.BitrateScale()*share)
+	scale := writer.BitrateScale() * share
+	encode.SetBitrateScale(encoder, scale)
+	s.logAppliedEncodeRate(mon.Index, item.fps, encoderFPS, width, quality, item.lowData, scale)
 	if pending {
 		encoder.RequestKeyframe()
 	}
@@ -905,6 +910,30 @@ func (s *Server) watchEncodeProgress(index int, encoder encode.Encoder, dirty bo
 	diag.Errorf("encoder watchdog rebuild monitor=%d after resync did not restore output", index)
 	encode.RebuildEncoder(encoder)
 	encoder.RequestKeyframe()
+}
+
+type appliedEncodeRate struct {
+	requestedFPS int
+	pacingFPS    int
+	encoderFPS   int
+	bitrate      int
+}
+
+func (s *Server) logAppliedEncodeRate(index, requestedFPS, encoderFPS, width, quality int, lowData bool, scale float64) {
+	bitrate := encode.BitrateForQualityScaled(quality, lowData, width, scale)
+	next := appliedEncodeRate{requestedFPS: requestedFPS, pacingFPS: encoderFPS, encoderFPS: encoderFPS, bitrate: bitrate}
+	s.mu.Lock()
+	if s.appliedRate == nil {
+		s.appliedRate = map[int]appliedEncodeRate{}
+	}
+	prev, seen := s.appliedRate[index]
+	if seen && prev == next {
+		s.mu.Unlock()
+		return
+	}
+	s.appliedRate[index] = next
+	s.mu.Unlock()
+	diag.Printf("encode rate mon=%d requestedFPS=%d pacingFPS=%d encoderFPS=%d bitrate=%d", index, requestedFPS, encoderFPS, encoderFPS, bitrate)
 }
 
 func (s *Server) bindMonitorAdapter(index int, luid uint64, vendor uint32) {

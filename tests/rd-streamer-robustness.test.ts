@@ -110,7 +110,16 @@ describe("streamer robustness bundle", () => {
     expect(sessionSrc).toContain("encoder.Encode(width, height, bgra, quality)");
     expect(sessionSrc).toContain("watchEncodeProgress");
     expect(sessionSrc).toContain("writer.IsCongested()");
-    expect(version).toContain('Number = "1.20.3"');
+    expect(version).toContain('Number = "1.20.4"');
+    expect(sessionSrc).toContain("encode rate mon=%d requestedFPS=%d pacingFPS=%d encoderFPS=%d bitrate=%d");
+    const nv12 = await readFile(path.join(root, "streamer/internal/encode/nv12.go"), "utf8");
+    const client = await readFile(path.join(root, "client/src/webrtcSession.ts"), "utf8");
+    const pageDefault = await readFile(path.join(root, "client/src/pages/DesktopPage.tsx"), "utf8");
+    const start = await readFile(path.join(root, "server/src/remote/webrtc.ts"), "utf8");
+    expect(nv12).toContain("return defaultFPS");
+    expect(client).toContain("fps: options.fps === 30 ? 30 : 60");
+    expect(pageDefault).toContain("useState(60)");
+    expect(start).toContain("--fps ${lowData ? 12 : 60}");
   });
 
   it("shows streamer hash, encode path, and reconnects when the Lab exe differs", async () => {

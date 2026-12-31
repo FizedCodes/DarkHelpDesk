@@ -326,11 +326,16 @@ func QualityVsSpeed(slider int) int {
 	}
 }
 
+const defaultFPS = 60
+
+// DefaultFPS is used when the viewer, server, or encoder omits a frame rate.
+func DefaultFPS() int { return defaultFPS }
+
 // ClampFPS keeps the Remote Desktop capture/encode rate inside 5..60.
-// A missing or zero value defaults to 30 FPS.
+// A missing or zero value defaults to 60 FPS.
 func ClampFPS(fps int) int {
 	if fps <= 0 {
-		return 30
+		return defaultFPS
 	}
 	if fps < 5 {
 		return 5
