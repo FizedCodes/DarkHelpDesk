@@ -16,6 +16,7 @@ import {
 import {
   closeViewerSocket,
   decideAudioRoute,
+  decideHiddenVideoDrop,
   decideVideoSend,
   enableTcpNoDelay,
   isAudioMediaKind,
@@ -29,6 +30,16 @@ import { readFeatureFlags } from "./feature-flags.js";
 export const VIEWER_WS_PING_MS = 15_000;
 export const VIEWER_WS_PONG_TIMEOUT_MS = 45_000;
 
+export function protocolPingShouldClose(options: {
+  hiddenTab: boolean;
+  socketOpen: boolean;
+  missedPong: boolean;
+}): boolean {
+  if (!options.socketOpen) return false;
+  if (options.hiddenTab) return false;
+  return options.missedPong;
+}
+
 export function attachProtocolPing(socket: WebSocket, onDead: () => void): () => void {
   if (!readFeatureFlags().hiddenTab) return () => undefined;
   let alive = true;
@@ -39,8 +50,16 @@ export function attachProtocolPing(socket: WebSocket, onDead: () => void): () =>
   const timer = setInterval(() => {
     if (socket.readyState !== socket.OPEN) return;
     if (!alive) {
-      onDead();
-      return;
+      if (
+        protocolPingShouldClose({
+          hiddenTab: readFeatureFlags().hiddenTab,
+          socketOpen: socket.readyState === socket.OPEN,
+          missedPong: true,
+        })
+      ) {
+        onDead();
+        return;
+      }
     }
     alive = false;
     try {
@@ -220,6 +239,7 @@ async function handleWebrtc(
   const highWater = 1_000_000;
   const lowWater = 256_000;
   let videoBackpressure: VideoBackpressureState = { awaitingKeyframeAfterDrop: false, lastKeyframeRequestAt: 0 };
+  let viewerHidden = false;
   let lastKeyframeRequestAt = 0;
   let framesDc = 0;
   let bytesDc = 0;
@@ -291,11 +311,18 @@ async function handleWebrtc(
   };
 
   const sendMedia = (kind: number, payload: Buffer) => {
+    const hiddenTab = readFeatureFlags().hiddenTab;
+    if (decideHiddenVideoDrop({ hiddenTab, viewerHidden, kindIsVideo: isVideoMediaKind(kind) })) {
+      videoBackpressure = { ...videoBackpressure, awaitingKeyframeAfterDrop: true };
+      return;
+    }
     if (isAudioMediaKind(kind)) {
       const audioWs = activeAudioSocket(sessionId);
       const route = decideAudioRoute({
         audioWsOpen: Boolean(audioWs && audioWs.readyState === audioWs.OPEN),
         audioBufferedAmount: audioWs?.bufferedAmount ?? 0,
+        viewerHidden,
+        hiddenTab,
       });
       if (route.drop) return;
       if (route.target === "audio" && audioWs) {
@@ -304,7 +331,21 @@ async function handleWebrtc(
       }
     }
 
-    if (wsRelay && isVideoMediaKind(kind) && !(dataChannelOpen && channel?.readyState === "open")) {
+    if (hiddenTab && isVideoMediaKind(kind)) {
+      const amount = wsRelay && !(dataChannelOpen && channel?.readyState === "open")
+        ? socket.bufferedAmount ?? 0
+        : bufferedAmount();
+      const decision = decideVideoSend({
+        kind,
+        payload,
+        bufferedAmount: amount,
+        state: videoBackpressure,
+        now: Date.now(),
+      });
+      videoBackpressure = decision.state;
+      if (decision.requestKeyframe) requestStreamerKeyframe("hidden-tab-backpressure");
+      if (decision.drop) return;
+    } else if (wsRelay && isVideoMediaKind(kind) && !(dataChannelOpen && channel?.readyState === "open")) {
       const decision = decideVideoSend({
         kind,
         payload,
@@ -386,12 +427,21 @@ async function handleWebrtc(
     const text = typeof data === "string" ? data : Buffer.isBuffer(data) ? data.toString("utf8") : "";
     if (!text) return;
     try {
-      const msg = JSON.parse(text) as StreamerMessage & { mode?: string };
+      const msg = JSON.parse(text) as StreamerMessage & { mode?: string; hidden?: boolean };
       if (msg.type === "transport" && msg.mode === "ws") {
         enableWsRelay();
         return;
       }
       if (msg.type === "offer" || msg.type === "ice" || msg.type === "answer") return;
+      if (msg.type === "viewer-state") {
+        if (!readFeatureFlags().hiddenTab) return;
+        const nextHidden = Boolean(msg.hidden);
+        const becameVisible = viewerHidden && !nextHidden;
+        viewerHidden = nextHidden;
+        writeStreamer(msg);
+        if (becameVisible) requestStreamerKeyframe("viewer-visible");
+        return;
+      }
       writeStreamer(msg);
     } catch {
       const assembled = Buffer.isBuffer(data) ? assembler.push(data) : null;

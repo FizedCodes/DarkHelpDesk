@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"darkhelpdesk/streamer/internal/flags"
 	"darkhelpdesk/streamer/internal/protocol"
 )
 
@@ -88,6 +89,53 @@ func TestPacketWriterSlowVideoWritePrioritizesAudioAndThrottles(t *testing.T) {
 	}
 	scale, congested, dropped, write, wait := writer.congest.snapshot()
 	t.Fatalf("slow writes should congest and throttle: congested=%v scale=%v dropped=%d write=%s wait=%s", congested, scale, dropped, write, wait)
+}
+
+func TestPacketWriterDropsQueuedMediaWhenViewerHidden(t *testing.T) {
+	client, server := net.Pipe()
+	defer client.Close()
+	defer server.Close()
+	writer := newPacketWriter(server)
+	writer.sendVideo(protocol.TypeVideo, []byte("queued-frame"))
+	writer.sendAudio([]byte("queued-audio"))
+	writer.setViewerHidden(true)
+	writer.sendVideo(protocol.TypeVideo, []byte("hidden-frame"))
+	writer.sendAudio([]byte("hidden-audio"))
+	select {
+	case <-writer.video[0]:
+		t.Fatal("hidden viewer must not keep a queued video frame")
+	default:
+	}
+	select {
+	case <-writer.audio:
+		t.Fatal("hidden viewer must not keep a queued audio packet")
+	default:
+	}
+	writer.setViewerHidden(false)
+	writer.sendVideo(protocol.TypeVideo, []byte{1, 0, 0, 1, 0x65})
+	select {
+	case pkt := <-writer.video[0]:
+		if len(pkt.payload) == 0 || pkt.payload[0] != 1 {
+			t.Fatalf("visible viewer should queue the live keyframe, got %v", pkt.payload)
+		}
+	default:
+		t.Fatal("visible viewer should accept a new video frame")
+	}
+}
+
+func TestViewerReadIdleTimeoutToleratesHiddenTab(t *testing.T) {
+	prev := flags.Current()
+	defer flags.SetCurrent(prev)
+	flags.SetCurrent(flags.Defaults())
+	if viewerReadIdleTimeout() < 10*time.Minute {
+		t.Fatalf("hidden-tab viewer idle timeout = %s, want at least 10 minutes", viewerReadIdleTimeout())
+	}
+	off := flags.Defaults()
+	off.HiddenTab = false
+	flags.SetCurrent(off)
+	if viewerReadIdleTimeout() != 40*time.Second {
+		t.Fatalf("flag off must keep the v1.22.1 40s viewer idle timeout, got %s", viewerReadIdleTimeout())
+	}
 }
 
 func TestPacketWriterClosesOnFatalWriteError(t *testing.T) {

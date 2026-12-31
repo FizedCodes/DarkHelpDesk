@@ -39,6 +39,7 @@ type packetWriter struct {
 	videoQueuedAt    [maxMonitorSlots]time.Time
 	videoQueuedBytes [maxMonitorSlots]int
 	frameBudget      int
+	viewerHidden     bool
 }
 
 func newPacketWriter(conn net.Conn) *packetWriter {
@@ -110,7 +111,47 @@ func (w *packetWriter) sendAudioADPCM(payload []byte) {
 	w.sendAudioKind(protocol.TypeAudioADPCM, payload)
 }
 
+func (w *packetWriter) setViewerHidden(hidden bool) {
+	w.stateMu.Lock()
+	w.viewerHidden = hidden
+	w.stateMu.Unlock()
+	if hidden {
+		w.dropQueuedMedia()
+	}
+}
+
+func (w *packetWriter) viewerIsHidden() bool {
+	w.stateMu.Lock()
+	defer w.stateMu.Unlock()
+	return w.viewerHidden
+}
+
+func (w *packetWriter) dropQueuedMedia() {
+	for i := 0; i < maxMonitorSlots; i++ {
+		select {
+		case pkt := <-w.video[i]:
+			w.noteVideoDequeued(pkt)
+			w.noteVideoDrop(i)
+		default:
+		}
+	}
+	for {
+		select {
+		case <-w.audio:
+		default:
+			return
+		}
+	}
+}
+
 func (w *packetWriter) sendAudioKind(kind byte, payload []byte) {
+	if w.viewerIsHidden() {
+		select {
+		case <-w.audio:
+		default:
+		}
+		return
+	}
 	pkt := outboundPacket{kind: kind, payload: payload, queuedAt: time.Now()}
 	select {
 	case w.audio <- pkt:
@@ -136,6 +177,15 @@ func (w *packetWriter) sendMonitorVideo(monitor int, kind byte, payload []byte) 
 	}
 	if monitor >= maxMonitorSlots {
 		monitor = maxMonitorSlots - 1
+	}
+	if w.viewerIsHidden() {
+		select {
+		case pkt := <-w.video[monitor]:
+			w.noteVideoDequeued(pkt)
+			w.noteVideoDrop(monitor)
+		default:
+		}
+		return
 	}
 	keyframe := videoPacketIsKeyframe(kind, payload)
 	w.stateMu.Lock()

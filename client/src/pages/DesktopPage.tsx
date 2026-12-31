@@ -18,6 +18,7 @@ import { primaryMonitorId, shouldShowUnmutePrompt } from "../desktopInput";
 import { MIXER_SLIDER_DEBOUNCE_MS, STREAMER_UPDATE_NOTICE, VIEWER_CANVAS_CLASS, activeMonitorTileClass, canRefreshDisplays, formatLiveStats, formatMonitorTileLabel, holdMixerControls, isTypingTarget, liveViewerStatusLabel, mixerControlHeld, mixerDeltaMessages, mixerSliderOnlyChange, monitorPickerVisible, nativeCanvasHidden, readClickToTrack, sideBySideLayoutVisible, streamerNeedsUpdate, vncLiveStats, vncSingleMonitorNote, webrtcViewerUsesCrop, writeClickToTrack } from "../desktopUi";
 import { featureFlags } from "../featureFlags";
 import { shouldPauseDecodeWhileAway } from "../keepSession";
+import { viewerIsBackgrounded } from "../visibilitySession";
 import { isConsoleInputTarget } from "../floatConsole";
 import { decodeCatchingUp } from "../webrtcLiveness";
 import { withHostParam } from "../hostQuery";
@@ -531,7 +532,18 @@ export function DesktopPage({
     rfbRef.current = rfb;
   };
 
+  const viewerBackgroundedNow = () =>
+    viewerIsBackgrounded({
+      visibilityState: typeof document !== "undefined" ? document.visibilityState : "visible",
+      documentHasFocus: typeof document !== "undefined" && typeof document.hasFocus === "function" ? document.hasFocus() : true,
+      hiddenTabEnabled: featureFlags().hiddenTab,
+    });
+
   const failSession = (message: string) => {
+    if (featureFlags().hiddenTab && viewerBackgroundedNow() && sessionIdRef.current) {
+      reconnectRef.current?.requestReconnect("error", reconnectRef.current.generation());
+      return;
+    }
     setConnecting(false);
     connectingLockRef.current = false;
     setStatus("Disconnected");
@@ -605,6 +617,10 @@ export function DesktopPage({
         if (replacedRef.current) return;
         if (!reconnectRef.current?.isCurrent(generation)) return;
         if (!liveRef.current) {
+          if (featureFlags().hiddenTab && viewerBackgroundedNow()) {
+            reconnectRef.current.requestReconnect("disconnect", generation);
+            return;
+          }
           failSession("WebRTC viewer disconnected before video started");
           return;
         }
@@ -645,6 +661,10 @@ export function DesktopPage({
       onError: (message) => {
         if (!reconnectRef.current?.isCurrent(generation)) return;
         if (!liveRef.current) {
+          if (featureFlags().hiddenTab && viewerBackgroundedNow()) {
+            reconnectRef.current.requestReconnect("error", generation);
+            return;
+          }
           viewerFailed = true;
           closeViewer();
           failSession(message);
@@ -1082,11 +1102,26 @@ export function DesktopPage({
   }, [localMuted]);
 
   useEffect(() => {
-    webrtcRef.current?.setDecodePaused(shouldPauseDecodeWhileAway({
-      keepSession: featureFlags().keepSession,
-      onDesktopRoute,
-      documentHidden: typeof document !== "undefined" && document.visibilityState === "hidden",
-    }));
+    const syncPause = () => {
+      webrtcRef.current?.setDecodePaused(shouldPauseDecodeWhileAway({
+        keepSession: featureFlags().keepSession,
+        onDesktopRoute,
+        documentHidden: viewerIsBackgrounded({
+          visibilityState: typeof document !== "undefined" ? document.visibilityState : "visible",
+          documentHasFocus: typeof document !== "undefined" && typeof document.hasFocus === "function" ? document.hasFocus() : true,
+          hiddenTabEnabled: featureFlags().hiddenTab,
+        }),
+      }));
+    };
+    syncPause();
+    document.addEventListener("visibilitychange", syncPause);
+    window.addEventListener("blur", syncPause);
+    window.addEventListener("focus", syncPause);
+    return () => {
+      document.removeEventListener("visibilitychange", syncPause);
+      window.removeEventListener("blur", syncPause);
+      window.removeEventListener("focus", syncPause);
+    };
   }, [onDesktopRoute, status, sessionVisible]);
 
   useEffect(() => {

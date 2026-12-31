@@ -14,6 +14,7 @@ export const PacketType = {
 
 export interface StreamerMessage {
   type: string;
+  hidden?: boolean;
   sdp?: string;
   candidate?: unknown;
   monitor?: string;

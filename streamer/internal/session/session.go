@@ -398,7 +398,7 @@ func (s *Server) handleViewer(conn net.Conn, firstKind byte, firstPayload []byte
 		}
 	}
 
-	const viewerReadIdle = 40 * time.Second
+	viewerReadIdle := viewerReadIdleTimeout()
 	for {
 		_ = conn.SetReadDeadline(time.Now().Add(viewerReadIdle))
 		kind, payload, err := protocol.ReadPacket(conn)
@@ -465,6 +465,14 @@ func (s *Server) handleMessage(writer *packetWriter, msg protocol.Message) {
 		s.requestAllKeyframes()
 	case "ping":
 		writer.sendJSON(protocol.Message{Type: "pong"})
+	case "viewer-state":
+		if flags.Current().HiddenTab {
+			hidden := msg.Hidden != nil && *msg.Hidden
+			writer.setViewerHidden(hidden)
+			if !hidden {
+				s.requestAllKeyframes()
+			}
+		}
 	case "stats":
 		body, _ := json.Marshal(hoststats.SampleLoad())
 		writer.sendJSON(protocol.Message{Type: "stats", Body: string(body)})
@@ -1716,4 +1724,11 @@ func (s *Server) attachDiag(msg *protocol.Message) {
 			msg.AudioBufferMs = bufferMs
 		}
 	}
+}
+
+func viewerReadIdleTimeout() time.Duration {
+	if flags.Current().HiddenTab {
+		return 15 * time.Minute
+	}
+	return 40 * time.Second
 }

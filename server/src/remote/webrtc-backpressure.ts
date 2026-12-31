@@ -67,10 +67,23 @@ export function isJpegMediaKind(kind: number): boolean {
 export function decideAudioRoute(options: {
   audioWsOpen: boolean;
   audioBufferedAmount: number;
+  viewerHidden?: boolean;
+  hiddenTab?: boolean;
 }): { target: "audio" | "video"; drop: boolean } {
+  if (options.hiddenTab && options.viewerHidden) {
+    return { target: options.audioWsOpen ? "audio" : "video", drop: true };
+  }
   if (!options.audioWsOpen) return { target: "video", drop: false };
   if (options.audioBufferedAmount > AUDIO_WS_DROP_BYTES) return { target: "audio", drop: true };
   return { target: "audio", drop: false };
+}
+
+export function decideHiddenVideoDrop(options: {
+  hiddenTab: boolean;
+  viewerHidden: boolean;
+  kindIsVideo: boolean;
+}): boolean {
+  return options.hiddenTab && options.viewerHidden && options.kindIsVideo;
 }
 
 export function decideVideoSend(options: {

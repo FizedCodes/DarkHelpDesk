@@ -73,7 +73,12 @@ describe("v1.23 audio jitter, visibility, reconnect, and flags", () => {
     expect(shouldPauseDecode(true, false)).toBe(false);
     expect(shouldReconnectForLiveness({ live: true, now: 20_000, lastBeat: 1_000, hidden: true, hiddenTabEnabled: true })).toBe(false);
     expect(shouldReconnectForLiveness({ live: true, now: 20_000, lastBeat: 1_000, hidden: true, hiddenTabEnabled: false })).toBe(true);
-    expect(visibilityResumeAction({ wasHidden: true, visible: true })).toEqual({ resync: true, dropBacklog: true });
+    expect(visibilityResumeAction({ wasHidden: true, visible: true })).toEqual({
+      resync: true,
+      dropBacklog: true,
+      dropAudio: true,
+      requestKeyframe: true,
+    });
     expect(dropHiddenBacklog([1, 2, 3, 4], 2)).toEqual([3, 4]);
   });
 

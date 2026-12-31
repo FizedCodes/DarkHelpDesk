@@ -31,10 +31,12 @@ export function shouldReconnectForLiveness(options: {
   timeoutMs?: number;
   hidden?: boolean;
   hiddenTabEnabled?: boolean;
+  resumeGraceUntil?: number;
 }): boolean {
   if (!options.live) return false;
-  if (options.transportClosed) return true;
   if (options.hiddenTabEnabled && options.hidden) return false;
+  if (options.resumeGraceUntil != null && options.now < options.resumeGraceUntil) return false;
+  if (options.transportClosed) return true;
   return heartbeatStalled({ now: options.now, lastBeat: options.lastBeat, timeoutMs: options.timeoutMs });
 }
 

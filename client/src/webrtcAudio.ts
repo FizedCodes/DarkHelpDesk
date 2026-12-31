@@ -226,6 +226,7 @@ export function masterGain(volume: number, muted: boolean): number {
 export interface PcmPlayer {
   play: (packet: PcmPacket) => void;
   close: () => void;
+  flush?: () => void;
 }
 
 export type DesktopAudioPlayerMode = "Buffer" | "Worklet";
@@ -363,6 +364,12 @@ export class PcmRingQueue {
     }
   }
 
+  flush(): void {
+    this.queue = [];
+    this.offset = 0;
+    this.queuedSamples = 0;
+  }
+
   pullFrame(): boolean {
     while (this.queue.length && this.offset >= (this.queue[0]?.length ?? 0)) {
       this.queue.shift();
@@ -394,6 +401,15 @@ class DhdPcmRingProcessor extends AudioWorkletProcessor {
     this.maxSamples = Math.max(this.targetSamples + 2, Math.round(sampleRate * 0.3) * 2);
     this.port.onmessage = (event) => {
       if (!event.data) return;
+      if (event.data.flush) {
+        this.queue = [];
+        this.offset = 0;
+        this.queuedSamples = 0;
+        this.primed = false;
+        this.holdL = 0;
+        this.holdR = 0;
+        return;
+      }
       const chunk = event.data;
       this.queue.push(chunk);
       this.queuedSamples += chunk.length;
@@ -482,6 +498,14 @@ class DhdPcmJitterProcessor extends AudioWorkletProcessor {
     this.maxSamples = Math.round(sampleRate * 0.2) * 2;
     this.port.onmessage = (event) => {
       if (!event.data) return;
+      if (event.data.flush) {
+        this.queue = [];
+        this.queuedSamples = 0;
+        this.primed = false;
+        this.holdL = 0;
+        this.holdR = 0;
+        return;
+      }
       const chunk = event.data;
       const now = currentTime * 1000;
       if (this.lastArrival > 0) {
@@ -685,6 +709,23 @@ export function createBufferSourcePlayer(ctx: AudioContext, destination: AudioNo
         viewerAudioCounters.bufferDepthMs = Math.max(0, (nextPlayTime - ctx.currentTime) * 1000);
       }
     },
+    flush: () => {
+      for (const src of sources) {
+        try {
+          src.stop();
+        } catch {
+          // already stopped
+        }
+        try {
+          src.disconnect();
+        } catch {
+          // ignore
+        }
+      }
+      sources.clear();
+      nextPlayTime = 0;
+      viewerAudioCounters.bufferDepthMs = 0;
+    },
     close: () => {
       for (const src of sources) {
         try {
@@ -726,6 +767,13 @@ export async function createWorkletPlayer(ctx: AudioContext, destination: AudioN
     play: (packet) => {
       const resampled = resamplePcmPacket(packet, ctx.sampleRate, resampler);
       if (resampled.length > 0) node.port.postMessage(resampled);
+    },
+    flush: () => {
+      try {
+        node.port.postMessage({ flush: true });
+      } catch {
+        // ignore
+      }
     },
     close: () => {
       try {

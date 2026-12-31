@@ -81,6 +81,7 @@ type Message struct {
 	AudioUnderruns     int               `json:"audioUnderruns,omitempty"`
 	AudioConcealed     int               `json:"audioConcealed,omitempty"`
 	AudioBufferMs      int               `json:"audioBufferMs,omitempty"`
+	Hidden             *bool             `json:"hidden,omitempty"`
 	Width              int               `json:"width,omitempty"`
 	Height             int               `json:"height,omitempty"`
 	Sessions           []AudioSession    `json:"sessions,omitempty"`
