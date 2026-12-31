@@ -225,6 +225,48 @@ func AnnexBHasIDRWithParameterSets(data []byte) bool {
 
 func annexBStartCode() []byte { return []byte{0, 0, 0, 1} }
 
+// SequenceHeaderParameterSets reads SPS/PPS from MF_MT_MPEG_SEQUENCE_HEADER.
+// NVENC and some other MFTs publish parameter sets there, or as an AVC
+// decoder configuration record, instead of repeating them in every IDR sample.
+func SequenceHeaderParameterSets(header []byte) (sps, pps []byte) {
+	if len(header) == 0 {
+		return nil, nil
+	}
+	if sps, pps = AnnexBParameterSets(header); len(sps) > 0 && len(pps) > 0 {
+		return sps, pps
+	}
+	if len(header) < 7 || header[0] != 1 {
+		return nil, nil
+	}
+	i := 5
+	nSPS := int(header[i] & 0x1f)
+	i++
+	for n := 0; n < nSPS && i+2 <= len(header); n++ {
+		size := int(header[i])<<8 | int(header[i+1])
+		i += 2
+		if size <= 0 || i+size > len(header) {
+			return nil, nil
+		}
+		sps = append([]byte(nil), header[i:i+size]...)
+		i += size
+	}
+	if i >= len(header) {
+		return sps, nil
+	}
+	nPPS := int(header[i])
+	i++
+	for n := 0; n < nPPS && i+2 <= len(header); n++ {
+		size := int(header[i])<<8 | int(header[i+1])
+		i += 2
+		if size <= 0 || i+size > len(header) {
+			return sps, nil
+		}
+		pps = append([]byte(nil), header[i:i+size]...)
+		i += size
+	}
+	return sps, pps
+}
+
 func PrependAnnexBParameterSets(annex, sps, pps []byte) []byte {
 	if AnnexBHasIDRWithParameterSets(annex) || len(sps) == 0 || len(pps) == 0 {
 		return annex

@@ -109,6 +109,54 @@ func cursorClipped() bool {
 	return clip.Left > virt.Left || clip.Top > virt.Top || clip.Right < virt.Right || clip.Bottom < virt.Bottom
 }
 
+var (
+	procGetWindowRectGame  = activeUser32.NewProc("GetWindowRect")
+	procGetWindowLongGame  = activeUser32.NewProc("GetWindowLongW")
+	procShellNotifyState   = windows.NewLazySystemDLL("shell32.dll").NewProc("SHQueryUserNotificationState")
+)
+
+const (
+	gwlStyle     = ^uintptr(15) // -16 as uintptr
+	wsCaption    = 0x00C00000
+	qunsBusy     = 2
+	qunsD3DFull  = 3
+)
+
+type gameRect struct {
+	Left, Top, Right, Bottom int32
+}
+
+// ForegroundGameActive reports an exclusive or borderless fullscreen foreground window.
+func ForegroundGameActive() bool {
+	var state uint32
+	if hr, _, _ := procShellNotifyState.Call(uintptr(unsafe.Pointer(&state))); hr == 0 {
+		if state == qunsBusy || state == qunsD3DFull {
+			return true
+		}
+	}
+	hwnd, _, _ := procGetForegroundWindow.Call()
+	if hwnd == 0 {
+		return false
+	}
+	var wr gameRect
+	if r, _, _ := procGetWindowRectGame.Call(hwnd, uintptr(unsafe.Pointer(&wr))); r == 0 {
+		return false
+	}
+	hmon, _, _ := procMonitorFromWindow.Call(hwnd, monitorDefaultToNearest)
+	if hmon == 0 {
+		return false
+	}
+	var info monitorInfo
+	info.Size = uint32(unsafe.Sizeof(info))
+	if r, _, _ := procGetMonitorInfoActive.Call(hmon, uintptr(unsafe.Pointer(&info))); r == 0 {
+		return false
+	}
+	style, _, _ := procGetWindowLongGame.Call(hwnd, uintptr(^uint32(15)))
+	covers := wr.Left <= info.Monitor.Left && wr.Top <= info.Monitor.Top && wr.Right >= info.Monitor.Right && wr.Bottom >= info.Monitor.Bottom
+	borderless := style&wsCaption == 0
+	return covers && borderless
+}
+
 // CursorLockedOrHiddenNow reports a hidden or clipped cursor on Windows.
 func CursorLockedOrHiddenNow() bool {
 	return CursorLockedOrHidden(cursorShowing(), cursorClipped())

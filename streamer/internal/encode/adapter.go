@@ -109,18 +109,35 @@ func SelectHardwareEncoder(cands []HWEncoderCandidate, captureLUID uint64, captu
 
 // OtherHardwareEncoder picks a hardware MFT on a different adapter for CPU-side NV12 fallback.
 func OtherHardwareEncoder(cands []HWEncoderCandidate, captureLUID uint64, matched HWEncoderCandidate) (HWEncoderCandidate, bool) {
-	if captureLUID == 0 {
+	return OtherHardwareEncoderOnCapture(cands, captureLUID, 0, matched)
+}
+
+// OtherHardwareEncoderOnCapture picks a different adapter's encoder. When the
+// MFT does not publish an adapter LUID, a different vendor is required so the
+// Intel monitor cannot reselect QSV.
+func OtherHardwareEncoderOnCapture(cands []HWEncoderCandidate, captureLUID uint64, captureVendor uint32, matched HWEncoderCandidate) (HWEncoderCandidate, bool) {
+	if captureLUID == 0 && captureVendor == 0 {
 		return HWEncoderCandidate{}, false
 	}
+	wantOther := vendorFromAdapter(captureVendor)
 	var best HWEncoderCandidate
 	found := false
 	bestRank := 99
 	for _, cand := range cands {
-		if cand.AdapterLUID == 0 || cand.AdapterLUID == captureLUID {
+		if cand.AdapterLUID != 0 && captureLUID != 0 && cand.AdapterLUID == captureLUID {
 			continue
 		}
-		if cand.Name == matched.Name && cand.AdapterLUID == matched.AdapterLUID {
+		if cand.Name == matched.Name && cand.AdapterLUID == matched.AdapterLUID && matched.Name != "" {
 			continue
+		}
+		if cand.AdapterLUID == 0 || captureLUID == 0 {
+			vendor := EncoderVendor(cand.Name)
+			if wantOther != encoderVendorOther && vendor == wantOther {
+				continue
+			}
+			if cand.AdapterLUID == 0 && captureLUID != 0 && wantOther == encoderVendorOther {
+				continue
+			}
 		}
 		rank := vendorRank(EncoderVendor(cand.Name))
 		if !found || rank < bestRank {

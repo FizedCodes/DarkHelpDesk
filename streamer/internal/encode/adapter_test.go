@@ -49,6 +49,27 @@ func TestOtherHardwareEncoderOnlyOnHybridHosts(t *testing.T) {
 	}
 }
 
+func TestOtherAdapterLevelPicksDifferentLUID(t *testing.T) {
+	const intel = 0x13adb
+	const nvidia = 0x147b0
+	cands := []HWEncoderCandidate{
+		{Name: "Intel Quick Sync Video H.264 Encoder MFT", AdapterLUID: intel, VendorID: 0x8086},
+		{Name: "NVIDIA H.264 Encoder MFT", AdapterLUID: nvidia, VendorID: 0x10DE},
+	}
+	other, ok := OtherHardwareEncoderOnCapture(cands, intel, 0x8086, HWEncoderCandidate{})
+	if !ok || other.AdapterLUID != nvidia || EncoderVendor(other.Name) != encoderVendorNVENC {
+		t.Fatalf("Intel monitor other-adapter level must pick NVENC luid %#x, got %+v ok=%v", nvidia, other, ok)
+	}
+	missingLUID := []HWEncoderCandidate{
+		{Name: "Intel Quick Sync Video H.264 Encoder MFT", VendorID: 0x8086},
+		{Name: "NVIDIA H.264 Encoder MFT", VendorID: 0x10DE},
+	}
+	other, ok = OtherHardwareEncoderOnCapture(missingLUID, intel, 0x8086, HWEncoderCandidate{})
+	if !ok || EncoderVendor(other.Name) != encoderVendorNVENC {
+		t.Fatalf("missing MFT LUID must still pick the other vendor, got %+v ok=%v", other, ok)
+	}
+}
+
 func TestAdapterLUIDPacksHighAndLow(t *testing.T) {
 	if AdapterLUID(0x11, 0x22) != 0x2200000011 {
 		t.Fatalf("packed LUID = %#x", AdapterLUID(0x11, 0x22))

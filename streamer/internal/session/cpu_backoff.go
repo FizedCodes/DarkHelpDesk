@@ -3,8 +3,9 @@ package session
 import "time"
 
 const (
-	CPUBackoffEnter     = 90.0
-	CPUBackoffExit      = 80.0
+	CPUBackoffEnter     = 75.0
+	CPUBackoffExit      = 65.0
+	GameLoadSoftwareFPS = 5
 	CPUBackoffEnterHold = 3 * time.Second
 	CPUBackoffExitHold  = 10 * time.Second
 	CPUBackoffFPS       = 10
@@ -17,7 +18,7 @@ type CPUBackoff struct {
 	lowSince  time.Time
 }
 
-// Observe feeds one CPU sample. Enter after ≥90% for ≥3s; leave after <80% for ≥10s.
+// Observe feeds one CPU sample. Enter after ≥75% for ≥3s; leave after <65% for ≥10s.
 func (b *CPUBackoff) Observe(cpu float64, now time.Time) (active bool, changed bool) {
 	was := b.Active
 	if !b.Active {
@@ -53,14 +54,29 @@ func (b *CPUBackoff) Observe(cpu float64, now time.Time) (active bool, changed b
 // MonitorFPSCapWithBackoff keeps the priority monitor's cap and drops every
 // other All-view monitor to CPUBackoffFPS while the host is saturated.
 func MonitorFPSCapWithBackoff(allView bool, index, active, requested, inactiveCap int, backoff bool) int {
+	return MonitorFPSCapForLoad(allView, index, active, requested, inactiveCap, backoff, false)
+}
+
+// MonitorFPSCapForLoad caps the non-priority monitor under CPU backoff or a foreground game.
+// Software H.264 on that monitor is capped to 5 FPS.
+func MonitorFPSCapForLoad(allView bool, index, active, requested, inactiveCap int, load bool, software bool) int {
 	cap := MonitorFPSCap(allView, index, active, requested, inactiveCap)
-	if !backoff || !allView || index == active {
+	if !load || !allView || index == active {
 		return cap
 	}
-	if CPUBackoffFPS < cap {
-		return CPUBackoffFPS
+	limit := CPUBackoffFPS
+	if software && GameLoadSoftwareFPS < limit {
+		limit = GameLoadSoftwareFPS
+	}
+	if limit < cap {
+		return limit
 	}
 	return cap
+}
+
+// SkipIdleNonPriority reports whether a unchanged non-priority monitor should be skipped under game load.
+func SkipIdleNonPriority(load bool, index, active int, dirty, pending bool) bool {
+	return load && index != active && !dirty && !pending
 }
 
 // ApplyCPUBackoffShares scales non-priority bitrate by 10/30 while backoff is on.

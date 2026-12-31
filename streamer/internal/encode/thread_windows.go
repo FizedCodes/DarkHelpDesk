@@ -177,6 +177,13 @@ func (e *threadEncoder) ResetEncoder() {
 	}
 }
 
+func (e *threadEncoder) ParameterSets() ([]byte, []byte) {
+	if reporter, ok := e.inner.(interface{ ParameterSets() ([]byte, []byte) }); ok {
+		return reporter.ParameterSets()
+	}
+	return nil, nil
+}
+
 func (e *threadEncoder) PrepareSoftware() {
 	if prep, ok := e.inner.(interface{ PrepareSoftware() }); ok {
 		prep.PrepareSoftware()

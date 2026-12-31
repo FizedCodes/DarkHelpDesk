@@ -11,6 +11,8 @@ const (
 	stepDownMinInterval = 2 * time.Second
 	levelGrace          = 1500 * time.Millisecond
 	stepUpAfter         = 30 * time.Second
+	keyframeResetEvery  = 5 * time.Second
+	hardwareBanAfter    = 2
 )
 
 func (e *fallbackEncoder) now() time.Time {
@@ -35,6 +37,8 @@ func (e *fallbackEncoder) armLevelLocked() {
 	e.encodedCount = 0
 	e.watchStarted = now
 	e.lastOutputAt = time.Time{}
+	e.progressAt = time.Time{}
+	e.outputProgress = 0
 }
 
 func (e *fallbackEncoder) recentFailsLocked(now time.Time) int {
@@ -86,6 +90,7 @@ func (e *fallbackEncoder) noteFailureLocked(encoder Encoder, width, height int, 
 	if encoder != nil {
 		encoder.RequestKeyframe()
 	}
+	e.noteHardwareFailureLocked()
 	if e.stepUpPending {
 		e.noteStepUpResultLocked(false)
 		return Encoded{Codec: "h264", Buffering: true, Width: width, Height: height}, nil
@@ -238,51 +243,92 @@ func (e *fallbackEncoder) logStepLocked(step, reason string) {
 }
 
 func (e *fallbackEncoder) maybeStepUpLocked() {
-	if e.usingJPEG || e.stableSince.IsZero() || e.recoveryBusy {
+	if e.usingJPEG || e.stableSince.IsZero() || e.recoveryBusy || e.stepUpStopped {
 		return
 	}
 	now := e.now()
-	if now.Sub(e.stableSince) < stepUpAfter {
+	wait := stepUpAfter
+	if e.stepUpAttempts > 0 {
+		wait = stepUpBackoff(e.stepUpAttempts)
+	}
+	if wait <= 0 {
+		e.stepUpStopped = true
 		return
 	}
-	if e.stepUpTried && (e.stepUpBackoff.IsZero() || now.Before(e.stepUpBackoff)) {
+	if now.Sub(e.stableSince) < wait {
+		return
+	}
+	if !e.stepUpBackoff.IsZero() && now.Before(e.stepUpBackoff) {
 		return
 	}
 	if !e.atLowerLevelLocked() {
 		return
 	}
+	if !e.stepUpOneLevelLocked() {
+		return
+	}
 	e.stepUpTried = true
 	e.stepUpPending = true
-	e.stepUpOneLevelLocked()
-	diag.Printf("ladder step-up after 30s stable")
+	diag.Printf("ladder step-up attempt=%d", e.stepUpAttempts+1)
+}
+
+func stepUpBackoff(failedAttempts int) time.Duration {
+	switch failedAttempts {
+	case 1:
+		return 2 * time.Minute
+	case 2:
+		return 8 * time.Minute
+	default:
+		return 0
+	}
 }
 
 func (e *fallbackEncoder) atLowerLevelLocked() bool {
 	return e.usingSoftware || e.gpuConvertOff || e.zeroCopyFailed || e.ladder.Rung != RungMatchedHWCPU
 }
 
-func (e *fallbackEncoder) stepUpOneLevelLocked() {
+func (e *fallbackEncoder) stepUpOneLevelLocked() bool {
 	switch {
 	case e.usingSoftware:
-		e.usingSoftware = false
-		e.ladder.Rung = RungMatchedHWCPU
-		e.ladder.MatchedFailed = false
+		if e.ladder.AllowOtherHW && e.otherHW != nil && !e.otherBanned {
+			e.usingSoftware = false
+			e.ladder.Rung = RungOtherHWCPU
+			e.ladder.OtherFailed = false
+		} else if !e.matchedBanned {
+			e.usingSoftware = false
+			e.ladder.Rung = RungMatchedHWCPU
+			e.ladder.MatchedFailed = false
+		} else {
+			return false
+		}
 	case e.ladder.Rung == RungOtherHWCPU:
+		if e.matchedBanned {
+			return false
+		}
 		e.ladder.Rung = RungMatchedHWCPU
 		e.ladder.MatchedFailed = false
 	case e.gpuConvertOff:
+		if e.matchedBanned {
+			return false
+		}
 		e.gpuConvertOff = false
 		if e.gpuConvertOn {
 			SetGPUConvert(e.hardware, true)
 		}
 	case e.zeroCopyFailed:
+		if e.matchedBanned {
+			return false
+		}
 		e.zeroCopyFailed = false
 		if e.zeroCopyOn {
 			SetZeroCopy(e.hardware, true)
 		}
+	default:
+		return false
 	}
 	e.armLevelLocked()
 	e.lastLoggedStep = ""
+	return true
 }
 
 func (e *fallbackEncoder) noteStepUpResultLocked(ok bool) {
@@ -296,8 +342,86 @@ func (e *fallbackEncoder) noteStepUpResultLocked(ok bool) {
 		return
 	}
 	e.stepDownLocked(e.activeH264(), 0, 0, nil, 6)
-	e.stepUpBackoff = e.now().Add(stepUpAfter)
+	e.stepUpAttempts++
+	wait := stepUpBackoff(e.stepUpAttempts)
+	if wait <= 0 {
+		e.stepUpStopped = true
+		diag.Printf("ladder step-up stopped after %d failed attempts", e.stepUpAttempts)
+	} else {
+		e.stepUpBackoff = e.now().Add(wait)
+	}
 	e.stepUpTried = true
+	e.stableSince = e.now()
+}
+
+func (e *fallbackEncoder) noteOutputProgressLocked() {
+	e.outputProgress++
+	e.progressAt = e.now()
+}
+
+func (e *fallbackEncoder) noteHardwareFailureLocked() {
+	if e.usingSoftware || e.usingJPEG {
+		return
+	}
+	if e.ladder.Rung == RungOtherHWCPU {
+		e.otherHWFails++
+		if e.otherHWFails >= hardwareBanAfter {
+			e.otherBanned = true
+			diag.Printf("ladder blacklist other-adapter hardware after %d failures", e.otherHWFails)
+		}
+		return
+	}
+	e.matchedHWFails++
+	if e.matchedHWFails >= hardwareBanAfter {
+		e.matchedBanned = true
+		diag.Printf("ladder blacklist matched hardware after %d failures", e.matchedHWFails)
+	}
+}
+
+func (e *fallbackEncoder) repairKeyframeLocked(encoder Encoder, out Encoded) Encoded {
+	if out.JPEG || packetHasCompleteIDR(out.Bytes) {
+		return out
+	}
+	annex := annexFromPacket(out.Bytes)
+	if !AnnexBIsKeyframe(annex) {
+		return out
+	}
+	sps, pps := parameterSetsOf(encoder)
+	fixed := PrependAnnexBParameterSets(annex, sps, pps)
+	if !AnnexBHasIDRWithParameterSets(fixed) {
+		return out
+	}
+	if startsWithAnnexB(out.Bytes) {
+		out.Bytes = fixed
+		return out
+	}
+	if len(out.Bytes) >= 9 {
+		packet := append([]byte(nil), out.Bytes[:9]...)
+		packet[0] = 1
+		out.Bytes = append(packet, fixed...)
+	}
+	return out
+}
+
+func parameterSetsOf(encoder Encoder) ([]byte, []byte) {
+	if reporter, ok := encoder.(interface{ ParameterSets() ([]byte, []byte) }); ok {
+		return reporter.ParameterSets()
+	}
+	return nil, nil
+}
+
+func (e *fallbackEncoder) noteMissingKeyframeLocked(encoder Encoder, width, height int) (Encoded, error) {
+	e.needKeyframe = true
+	if encoder != nil {
+		encoder.RequestKeyframe()
+	}
+	now := e.now()
+	if e.lastKeyReset.IsZero() || now.Sub(e.lastKeyReset) >= keyframeResetEvery {
+		e.lastKeyReset = now
+		e.resetSameLevelLocked("keyframe missing IDR+SPS+PPS")
+	}
+	diag.Errorf("keyframe missing IDR+SPS+PPS")
+	return Encoded{Codec: "h264", Buffering: true, Width: width, Height: height}, nil
 }
 
 func prepareSoftwareEncoder(enc Encoder) {

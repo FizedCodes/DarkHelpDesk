@@ -184,6 +184,26 @@ func TestClampFPSBounds(t *testing.T) {
 	}
 }
 
+func TestSequenceHeaderParameterSetsReadsOutOfBandNVENCHeader(t *testing.T) {
+	sps := []byte{0x67, 0x42, 0xe0, 0x1f}
+	pps := []byte{0x68, 0xce, 0x3c, 0x80}
+	annex := append([]byte{0, 0, 0, 1}, sps...)
+	annex = append(annex, 0, 0, 0, 1)
+	annex = append(annex, pps...)
+	gotSPS, gotPPS := SequenceHeaderParameterSets(annex)
+	if string(gotSPS) != string(sps) || string(gotPPS) != string(pps) {
+		t.Fatalf("annex-B sequence header sps=%x pps=%x", gotSPS, gotPPS)
+	}
+	avcc := []byte{1, 0x42, 0xe0, 0x1f, 0xff, 0xe1, 0, byte(len(sps))}
+	avcc = append(avcc, sps...)
+	avcc = append(avcc, 1, 0, byte(len(pps)))
+	avcc = append(avcc, pps...)
+	gotSPS, gotPPS = SequenceHeaderParameterSets(avcc)
+	if string(gotSPS) != string(sps) || string(gotPPS) != string(pps) {
+		t.Fatalf("avcC sequence header sps=%x pps=%x", gotSPS, gotPPS)
+	}
+}
+
 func TestAnnexBKeyframeGetsSPSPPS(t *testing.T) {
 	idrOnly := []byte{0, 0, 0, 1, 0x65, 0x88}
 	if AnnexBHasIDRWithParameterSets(idrOnly) {

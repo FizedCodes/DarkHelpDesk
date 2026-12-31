@@ -31,3 +31,6 @@ func ForegroundMonitorIndexOnOutputs(mons []protocol.Monitor, handles []uintptr)
 
 // CursorLockedOrHiddenNow is false off Windows.
 func CursorLockedOrHiddenNow() bool { return false }
+
+// ForegroundGameActive is false off Windows.
+func ForegroundGameActive() bool { return false }

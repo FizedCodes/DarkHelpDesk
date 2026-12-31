@@ -98,40 +98,13 @@ func (e *mfEncoder) encodeZeroCopy(width, height int, texture, device uintptr, q
 	if err != nil || len(annex) == 0 {
 		return Encoded{}, fmt.Errorf("h264 encode failed: %v", err)
 	}
-	if sps, pps := AnnexBParameterSets(annex); len(sps) > 0 && len(pps) > 0 {
-		e.sps, e.pps = sps, pps
-		if !e.loggedSPS {
-			if codec := CodecFromSPS(sps); codec != "" {
-				diag.Printf("H.264 SPS codec %s", codec)
-				e.loggedSPS = true
-			}
-		}
-	}
-	if key || AnnexBIsKeyframe(annex) {
-		annex = PrependAnnexBParameterSets(annex, e.sps, e.pps)
-		if !AnnexBHasIDRWithParameterSets(annex) {
-			e.forceKey = true
-		}
-	}
-	e.frames++
 	e.zeroCopyActive = true
 	e.convertPath = ConvertGPU
 	if e.gpu != nil && !e.gpu.loggedZero {
 		diag.Printf("convert=GPU zero-copy mon texture %dx%d", width, height)
 		e.gpu.loggedZero = true
 	}
-	fps := e.frameRate()
-	ts := uint64(e.frames) * uint64(1000/fps)
-	complete := AnnexBHasIDRWithParameterSets(annex)
-	if key && !complete {
-		e.forceKey = true
-	}
-	return Encoded{
-		Codec:  "h264",
-		Bytes:  FrameH264(complete, ts, annex),
-		Width:  width,
-		Height: height,
-	}, nil
+	return e.finishAnnex(annex, key, width, height), nil
 }
 
 func (e *mfEncoder) bindCaptureDevice(device uintptr) error {

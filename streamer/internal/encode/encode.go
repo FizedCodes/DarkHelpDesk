@@ -148,6 +148,15 @@ type fallbackEncoder struct {
 	lastLoggedStep  string
 	clock           func() time.Time
 	stepUpPending   bool
+	outputProgress  uint64
+	progressAt      time.Time
+	lastKeyReset    time.Time
+	matchedHWFails  int
+	otherHWFails    int
+	matchedBanned   bool
+	otherBanned     bool
+	stepUpAttempts  int
+	stepUpStopped   bool
 }
 
 func (e *fallbackEncoder) SetLowData(lowData bool) {
@@ -223,13 +232,15 @@ func (e *fallbackEncoder) EncodeCaptured(width, height int, bgra []byte, texture
 		}); ok && texture != 0 && device != 0 && !needScale && !e.usingSoftware {
 			out, err := captured.EncodeCaptured(width, height, bgra, texture, device, quality, needScale)
 			if err == nil && len(out.Bytes) > 0 && !out.Buffering {
+				e.noteOutputProgressLocked()
+				out = e.repairKeyframeLocked(encoder, out)
 				if out.JPEG || !e.forceKeyPendingLocked() || packetHasCompleteIDR(out.Bytes) {
 					accepted, accErr := e.acceptOutputLocked(out)
 					if accErr == nil && !accepted.Buffering {
 						return accepted, nil
 					}
 				}
-				return e.noteFailureLocked(encoder, width, height, bgra, quality, "keyframe missing IDR+SPS+PPS")
+				return e.noteMissingKeyframeLocked(encoder, width, height)
 			}
 			if err == nil && (out.Buffering || len(out.Bytes) == 0) {
 				return e.noteBufferingLocked(encoder, width, height, "zero-copy buffering")
@@ -296,6 +307,13 @@ func (e *fallbackEncoder) acceptOutputLocked(out Encoded) (Encoded, error) {
 	e.lastOutputAt = e.now()
 	e.stallSince = time.Time{}
 	e.encodedCount++
+	e.noteOutputProgressLocked()
+	if !e.matchedBanned {
+		e.matchedHWFails = 0
+	}
+	if !e.otherBanned {
+		e.otherHWFails = 0
+	}
 	e.levelFails = nil
 	e.resetAtLevel = false
 	if e.stableSince.IsZero() {
@@ -333,15 +351,25 @@ func (e *fallbackEncoder) keyframeRequiredLocked(encoder Encoder) bool {
 func (e *fallbackEncoder) ConvertPath() string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.zeroCopyFailed && !e.gpuConvertOff {
+	return e.convertPathLocked()
+}
+
+func (e *fallbackEncoder) convertPathLocked() string {
+	if e.usingJPEG || e.usingSoftware || e.ladder.Rung == RungSoftware || e.ladder.Rung == RungJPEG || e.ladder.Rung == RungOtherHWCPU {
+		return "CPU"
+	}
+	if e.gpuConvertOff || !e.gpuConvertOn {
+		return "CPU"
+	}
+	if e.zeroCopyFailed || !e.zeroCopyOn {
 		path := EncoderConvertPath(e.activeH264())
-		if path == ConvertGPUZeroCopy {
+		if path == ConvertGPUZeroCopy || path == "GPU" {
 			return "GPU"
 		}
+		if path == "" {
+			return "CPU"
+		}
 		return path
-	}
-	if e.gpuConvertOff {
-		return "CPU"
 	}
 	return EncoderConvertPath(e.activeH264())
 }
@@ -401,6 +429,14 @@ func (e *fallbackEncoder) Path() string {
 	}
 	if e.usingSoftware || e.ladder.Rung == RungSoftware {
 		return "SW"
+	}
+	if e.ladder.Rung == RungOtherHWCPU && e.otherHW != nil {
+		if reporter, ok := e.otherHW.(PathReporter); ok {
+			if path := reporter.Path(); path != "" {
+				return path
+			}
+		}
+		return e.ladder.PathLabel(e.hwName)
 	}
 	if reporter, ok := e.hardware.(PathReporter); ok {
 		if path := reporter.Path(); path != "" {
@@ -538,8 +574,10 @@ func (e *fallbackEncoder) encodeH264Locked(encoder Encoder, srcW, srcH int, src 
 		return e.noteBufferingLocked(encoder, width, height, "h264 buffering")
 	}
 	if err == nil && len(out.Bytes) > 0 {
+		e.noteOutputProgressLocked()
+		out = e.repairKeyframeLocked(encoder, out)
 		if !out.JPEG && e.keyframeRequiredLocked(encoder) && !packetHasCompleteIDR(out.Bytes) {
-			return e.noteFailureLocked(encoder, width, height, src, quality, "keyframe missing IDR+SPS+PPS")
+			return e.noteMissingKeyframeLocked(encoder, width, height)
 		}
 		return e.acceptOutputLocked(out)
 	}
@@ -597,21 +635,21 @@ func (e *fallbackEncoder) Watchdog() bool {
 		return false
 	}
 	e.recoveryBusy = false
-	anchor := e.lastOutputAt
-	if anchor.IsZero() {
-		anchor = e.watchStarted
+	progressAt := e.progressAt
+	if progressAt.IsZero() {
+		progressAt = e.lastOutputAt
 	}
-	if anchor.IsZero() || now.Sub(anchor) < levelGrace {
-		return false
+	if progressAt.IsZero() {
+		progressAt = e.watchStarted
 	}
-	if e.encodedCount > 0 && e.submittedCount <= e.encodedCount {
+	if progressAt.IsZero() || now.Sub(progressAt) < levelGrace {
 		return false
 	}
 	e.fallbackReason = "encode watchdog: captured frames advanced without output"
 	e.reason = e.fallbackReason
 	e.needKeyframe = true
 	e.recoveryBusy = true
-	diag.Printf("ladder watchdog: submitted=%d encoded=%d", e.submittedCount, e.encodedCount)
+	diag.Printf("ladder watchdog: submitted=%d encoded=%d progress=%d", e.submittedCount, e.encodedCount, e.outputProgress)
 	if !e.resetAtLevel {
 		e.resetSameLevelLocked("watchdog")
 		return true

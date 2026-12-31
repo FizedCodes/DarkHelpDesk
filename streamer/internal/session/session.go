@@ -325,6 +325,14 @@ func (s *Server) logCounters() {
 		}
 		s.mu.Unlock()
 		diag.Printf("video mon=%d captured=%d encoded=%d sent=%d dropped=%d bytes=%d skipCongest=%d skipIdle=%d skipReplace=%d idleRefresh=%d mpoMiss=%d targetKbps=%d sentKbps=%d activeMonitor=%d fpsCap=%d idle=%v", index, item.captured, item.encoded, item.sent, item.dropped, item.bytes, item.skipCongest, item.skipIdle, item.skipReplace, item.idleRefresh, item.mpoMiss, target, sentKbps, s.currentActiveMonitor(), s.monitorFPSCapValue(index), s.monitorIdleValue(index))
+		s.mu.Lock()
+		stage := s.stages[index]
+		var snap StageWindow
+		if stage != nil {
+			snap = stage.snapshot(time.Now())
+		}
+		s.mu.Unlock()
+		diag.Printf("stage mon=%d captureMs=%.1f convertMs=%.1f encodeMs=%.1f sendMs=%.1f", index, snap.CaptureMs, snap.ConvertMs, snap.EncodeMs, snap.SendWaitMs)
 	}
 }
 
@@ -759,13 +767,20 @@ func (s *Server) pumpMediaSerial(writer *packetWriter, done <-chan struct{}) {
 			}
 			allView := AllMonitorView(item.monitor)
 			activeIndex := s.currentActiveMonitor()
-			backoff := s.observeCPUBackoff(time.Now(), activeIndex)
+			s.observeCPUBackoff(time.Now(), activeIndex)
+			backoff := s.gameLoadActive()
 			idleFlags := make([]bool, 0, len(item.frames))
 			indexPos := map[int]int{}
 			for i, mon := range item.frames {
 				pending := s.keyframePending(mon.Index) || s.monitorNeedsKeyframe(mon.Index)
 				dirty := mon.Frame.Dirty || s.monitorPendingDirty(mon.Index)
-				fpsCap := MonitorFPSCapWithBackoff(allView, mon.Index, activeIndex, item.fps, InactiveFPSCap, backoff)
+				if SkipIdleNonPriority(backoff, mon.Index, activeIndex, dirty, pending) {
+					atomic.AddUint64(&s.counterFor(mon.Index).skipIdle, 1)
+					idleFlags = append(idleFlags, true)
+					indexPos[mon.Index] = i
+					continue
+				}
+				fpsCap := MonitorFPSCapForLoad(allView, mon.Index, activeIndex, item.fps, InactiveFPSCap, backoff, false)
 				idle := s.monitorIdleRefreshDue(mon.Index, now, fpsCap)
 				encodeNow := capture.ShouldEncodeMonitorEx(dirty, s.monitorSent(mon.Index), pending, s.monitorPendingDirty(mon.Index), idle)
 				s.setMonitorActive(mon.Index, encodeNow && dirty)
@@ -803,7 +818,11 @@ func (s *Server) pumpMediaSerial(writer *packetWriter, done <-chan struct{}) {
 			for i, mon := range item.frames {
 				pending := s.keyframePending(mon.Index) || s.monitorNeedsKeyframe(mon.Index)
 				dirty := mon.Frame.Dirty || s.monitorPendingDirty(mon.Index)
-				fpsCap := MonitorFPSCapWithBackoff(allView, mon.Index, activeIndex, item.fps, InactiveFPSCap, backoff)
+				if SkipIdleNonPriority(backoff, mon.Index, activeIndex, dirty, pending) {
+					atomic.AddUint64(&s.counterFor(mon.Index).skipIdle, 1)
+					continue
+				}
+				fpsCap := MonitorFPSCapForLoad(allView, mon.Index, activeIndex, item.fps, InactiveFPSCap, backoff, encoderIsSoftware(s.encoderFor(mon.Index, forceJPEG)))
 				idle := s.monitorIdleRefreshDue(mon.Index, now, fpsCap)
 				if !capture.ShouldEncodeMonitorEx(dirty, s.monitorSent(mon.Index), pending, s.monitorPendingDirty(mon.Index), idle) {
 					atomic.AddUint64(&s.counterFor(mon.Index).skipIdle, 1)
@@ -933,13 +952,15 @@ func (s *Server) pumpMediaSerial(writer *packetWriter, done <-chan struct{}) {
 					s.markMonitorPendingDirty(mon.Index)
 					continue
 				}
+				sendStarted := time.Now()
 				writer.sendMonitorVideo(mon.Index, kind, payload)
+				sendNs := time.Since(sendStarted).Nanoseconds()
 				if s.fairness != nil {
 					s.fairness.NoteSent(mon.Index, len(payload), time.Now())
 				}
 				atomic.AddUint64(&s.counterFor(mon.Index).sent, 1)
 				atomic.AddUint64(&s.counterFor(mon.Index).bytes, uint64(len(payload)))
-				s.noteMonitorSentStats(mon.Index, len(payload), encodeNs, encode.EncoderConvertNs(encoder), encoder, s.monitorCaptureNs(mon.Index))
+				s.noteMonitorSentStats(mon.Index, len(payload), encodeNs, encode.EncoderConvertNs(encoder), encoder, s.monitorCaptureNs(mon.Index), sendNs)
 				s.mu.Lock()
 				if s.bytesWindow == nil {
 					s.bytesWindow = map[int]uint64{}
@@ -1312,6 +1333,15 @@ func (s *Server) observeCPUBackoff(now time.Time, priority int) bool {
 	on := s.cpuBackoffOn
 	s.mu.Unlock()
 	return on
+}
+
+func (s *Server) gameLoadActive() bool {
+	return s.cpuBackoffActive() || capture.ForegroundGameActive()
+}
+
+func encoderIsSoftware(encoder encode.Encoder) bool {
+	path := encode.EncoderPath(encoder)
+	return path == "SW" || path == "software"
 }
 
 func (s *Server) observeActiveMonitor(writer *packetWriter) {
@@ -1878,7 +1908,7 @@ func (s *Server) monitorCaptureNs(index int) int64 {
 	return s.lastCaptureNs
 }
 
-func (s *Server) noteMonitorSentStats(index, bytes int, encodeNs, convertNs int64, encoder encode.Encoder, captureNs int64) {
+func (s *Server) noteMonitorSentStats(index, bytes int, encodeNs, convertNs int64, encoder encode.Encoder, captureNs, sendNs int64) {
 	now := time.Now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1908,8 +1938,9 @@ func (s *Server) noteMonitorSentStats(index, bytes int, encodeNs, convertNs int6
 		Bytes:     bytes,
 		CaptureNs: captureNs,
 		ConvertNs: convertNs,
-		EncodeNs:  encodeNs,
-		Convert:   encode.EncoderConvertPath(encoder),
+		EncodeNs:   encodeNs,
+		SendWaitNs: sendNs,
+		Convert:    encode.EncoderConvertPath(encoder),
 		Encoder:   encode.TilePath(encoder),
 		Captured:  true,
 	})

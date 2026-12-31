@@ -215,8 +215,8 @@ func (s *Server) runMonitorPipeline(writer *packetWriter, done, stop <-chan stru
 			}
 			allView := AllMonitorView(monitor)
 			activeIndex := s.currentActiveMonitor()
-			backoff := s.cpuBackoffActive()
-			fpsCap := MonitorFPSCapWithBackoff(allView, index, activeIndex, fps, InactiveFPSCap, backoff)
+			backoff := s.gameLoadActive()
+			fpsCap := MonitorFPSCapForLoad(allView, index, activeIndex, fps, InactiveFPSCap, backoff, false)
 			if fpsCap <= 0 {
 				fpsCap = fps
 			}
@@ -266,10 +266,14 @@ func (s *Server) encodeAndSendMonitor(writer *packetWriter, mon capture.MonitorF
 	s.mu.Unlock()
 	allView := AllMonitorView(monitor)
 	activeIndex := s.currentActiveMonitor()
-	backoff := s.cpuBackoffActive()
+	backoff := s.gameLoadActive()
 	pending := s.keyframePending(mon.Index) || s.monitorNeedsKeyframe(mon.Index)
 	dirty := mon.Frame.Dirty || s.monitorPendingDirty(mon.Index)
-	fpsCap := MonitorFPSCapWithBackoff(allView, mon.Index, activeIndex, fps, InactiveFPSCap, backoff)
+	if SkipIdleNonPriority(backoff, mon.Index, activeIndex, dirty, pending) {
+		atomic.AddUint64(&s.counterFor(mon.Index).skipIdle, 1)
+		return
+	}
+	fpsCap := MonitorFPSCapForLoad(allView, mon.Index, activeIndex, fps, InactiveFPSCap, backoff, false)
 	idle := s.monitorIdleRefreshDue(mon.Index, now, fpsCap)
 	encodeNow := capture.ShouldEncodeMonitorEx(dirty, s.monitorSent(mon.Index), pending, s.monitorPendingDirty(mon.Index), idle)
 	s.setMonitorActive(mon.Index, encodeNow && dirty)
@@ -318,6 +322,8 @@ func (s *Server) encodeAndSendMonitor(writer *packetWriter, mon capture.MonitorF
 		needScale = low && width > encode.MonitorMaxWidth(low)
 	}
 	encoder := s.encoderFor(mon.Index, forceJPEG)
+	fpsCap = MonitorFPSCapForLoad(allView, mon.Index, activeIndex, fps, InactiveFPSCap, backoff, encoderIsSoftware(encoder))
+	s.setMonitorFPSCap(mon.Index, fpsCap)
 	encode.SetGPUConvert(encoder, flags.Current().GPUConvert)
 	encode.SetZeroCopy(encoder, flags.Current().ZeroCopy && !s.monitorReadback(mon.Index))
 	if mon.Frame.AdapterLUID != 0 {
@@ -418,13 +424,15 @@ func (s *Server) encodeAndSendMonitor(writer *packetWriter, mon capture.MonitorF
 		s.markMonitorPendingDirty(mon.Index)
 		return
 	}
+	sendStarted := time.Now()
 	writer.sendMonitorVideo(mon.Index, kind, payload)
+	sendNs := time.Since(sendStarted).Nanoseconds()
 	if s.fairness != nil {
 		s.fairness.NoteSent(mon.Index, len(payload), time.Now())
 	}
 	atomic.AddUint64(&s.counterFor(mon.Index).sent, 1)
 	atomic.AddUint64(&s.counterFor(mon.Index).bytes, uint64(len(payload)))
-	s.noteMonitorSentStats(mon.Index, len(payload), encodeNs, encode.EncoderConvertNs(encoder), encoder, captureNs)
+	s.noteMonitorSentStats(mon.Index, len(payload), encodeNs, encode.EncoderConvertNs(encoder), encoder, captureNs, sendNs)
 	s.mu.Lock()
 	if s.bytesWindow == nil {
 		s.bytesWindow = map[int]uint64{}

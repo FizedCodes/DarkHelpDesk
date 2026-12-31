@@ -301,7 +301,7 @@ func (e *mfEncoder) openTransform() error {
 		}
 	}
 	e.hardware = hardware
-	if e.hardware && transformD3D11Aware(transform) && !e.d3dAttached {
+	if e.hardware && transformD3D11Aware(transform) && !e.d3dAttached && !e.allowOtherHW {
 		if err := e.attachD3DManager(transform); err != nil {
 			diag.Errorf("hardware H.264 MFT rejected D3D11 manager after unlock: %v", err)
 		}
@@ -337,7 +337,7 @@ func (e *mfEncoder) Encode(width, height int, bgra []byte, quality int) (Encoded
 		e.bitrate = bitrate
 	}
 	convertStart := time.Now()
-	if e.gpuConvertEnabled && e.hardware {
+	if e.gpuConvertEnabled && e.hardware && !e.allowOtherHW {
 		if e.convert == nil {
 			e.convert = NewConvertHysteresis(gpuConvertAvailable())
 		}
@@ -403,35 +403,8 @@ func (e *mfEncoder) Encode(width, height int, bgra []byte, quality int) (Encoded
 	if err != nil || len(annex) == 0 {
 		return Encoded{}, fmt.Errorf("h264 encode failed: %v", err)
 	}
-	if sps, pps := AnnexBParameterSets(annex); len(sps) > 0 && len(pps) > 0 {
-		e.sps, e.pps = sps, pps
-		if !e.loggedSPS {
-			if codec := CodecFromSPS(sps); codec != "" {
-				diag.Printf("H.264 SPS codec %s", codec)
-				e.loggedSPS = true
-			}
-		}
-	}
-	if key || AnnexBIsKeyframe(annex) {
-		annex = PrependAnnexBParameterSets(annex, e.sps, e.pps)
-		if !AnnexBHasIDRWithParameterSets(annex) {
-			e.forceKey = true
-		}
-	}
-	e.frames++
-	fps := e.frameRate()
-	ts := uint64(e.frames) * uint64(1000/fps)
-	complete := AnnexBHasIDRWithParameterSets(annex)
-	if key && !complete {
-		e.forceKey = true
-	}
-	return Encoded{
-		Codec:  "h264",
-		Bytes:  FrameH264(complete, ts, annex),
-		Width:  width,
-		Height: height,
-		JPEG:   false,
-	}, nil
+	out := e.finishAnnex(annex, key, width, height)
+	return out, nil
 }
 
 func (e *mfEncoder) ResetEncoder() {
@@ -544,7 +517,7 @@ func (e *mfEncoder) configure(width, height, bitrate, qualityVsSpeed int) error 
 			return err
 		}
 	}
-	if e.hardware && transformD3D11Aware(e.transform) {
+	if e.hardware && transformD3D11Aware(e.transform) && !e.allowOtherHW {
 		if err := e.attachD3DManager(e.transform); err != nil {
 			diag.Errorf("SET_D3D_MANAGER before SetOutputType failed: %v", err)
 			return err
@@ -594,7 +567,74 @@ func (e *mfEncoder) configure(width, height, bitrate, qualityVsSpeed int) error 
 	e.forceKey = true
 	e.sps, e.pps = nil, nil
 	e.loggedSPS = false
+	e.cacheSequenceHeader()
 	return nil
+}
+
+func (e *mfEncoder) cacheSequenceHeader() {
+	if e.transform == 0 {
+		return
+	}
+	var mediaType uintptr
+	if hr := comCall(e.transform, 18, 0, uintptr(unsafe.Pointer(&mediaType))); hr != 0 || mediaType == 0 {
+		return
+	}
+	defer release(mediaType)
+	key := guidMFMTMPEGSequenceHeader
+	var size uint32
+	if hr := comCall(mediaType, 14, uintptr(unsafe.Pointer(&key)), uintptr(unsafe.Pointer(&size))); hr != 0 || size == 0 || size > 1<<20 {
+		return
+	}
+	buf := make([]byte, size)
+	var got uint32
+	if hr := comCall(mediaType, 15, uintptr(unsafe.Pointer(&key)), uintptr(unsafe.Pointer(&buf[0])), uintptr(size), uintptr(unsafe.Pointer(&got))); hr != 0 || got == 0 {
+		return
+	}
+	sps, pps := SequenceHeaderParameterSets(buf[:got])
+	if len(sps) == 0 || len(pps) == 0 {
+		return
+	}
+	e.sps, e.pps = sps, pps
+	diag.Printf("H.264 sequence header SPS/PPS sps=%d pps=%d", len(sps), len(pps))
+}
+
+func (e *mfEncoder) ParameterSets() ([]byte, []byte) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return append([]byte(nil), e.sps...), append([]byte(nil), e.pps...)
+}
+
+func (e *mfEncoder) finishAnnex(annex []byte, key bool, width, height int) Encoded {
+	if sps, pps := AnnexBParameterSets(annex); len(sps) > 0 && len(pps) > 0 {
+		e.sps, e.pps = sps, pps
+		if !e.loggedSPS {
+			if codec := CodecFromSPS(sps); codec != "" {
+				diag.Printf("H.264 SPS codec %s", codec)
+				e.loggedSPS = true
+			}
+		}
+	} else if len(e.sps) == 0 || len(e.pps) == 0 {
+		e.cacheSequenceHeader()
+	}
+	if key || AnnexBIsKeyframe(annex) {
+		annex = PrependAnnexBParameterSets(annex, e.sps, e.pps)
+		if !AnnexBHasIDRWithParameterSets(annex) {
+			e.forceKey = true
+		}
+	}
+	e.frames++
+	fps := e.frameRate()
+	ts := uint64(e.frames) * uint64(1000/fps)
+	complete := AnnexBHasIDRWithParameterSets(annex)
+	if key && !complete {
+		e.forceKey = true
+	}
+	return Encoded{
+		Codec:  "h264",
+		Bytes:  FrameH264(complete, ts, annex),
+		Width:  width,
+		Height: height,
+	}
 }
 
 func isNeedInputTimeout(err error) bool {
@@ -756,21 +796,45 @@ func (e *mfEncoder) activateHardwareH264() (uintptr, error) {
 		}
 	}
 	wantLUID := e.captureLUID
+	wantVendor := e.captureVendor
 	if e.allowOtherHW {
-		if other, ok := OtherHardwareEncoder(cands, e.captureLUID, HWEncoderCandidate{}); ok {
-			wantLUID = other.AdapterLUID
+		other, found := OtherHardwareEncoderOnCapture(cands, e.captureLUID, e.captureVendor, HWEncoderCandidate{})
+		if !found {
+			releaseHeld()
+			return 0, fmt.Errorf("no hardware H.264 MFT on a different adapter")
 		}
+		wantLUID = other.AdapterLUID
+		wantVendor = other.VendorID
+		if wantVendor == 0 {
+			switch EncoderVendor(other.Name) {
+			case encoderVendorNVENC:
+				wantVendor = 0x10DE
+			case encoderVendorAMF:
+				wantVendor = 0x1002
+			case encoderVendorQSV:
+				wantVendor = 0x8086
+			}
+		}
+		diag.Printf("other-adapter select name=%q captureLUID=%#x mftLUID=%#x vendor=%#x", other.Name, e.captureLUID, other.AdapterLUID, wantVendor)
 	}
-	chosen, reason, ok := SelectHardwareEncoder(cands, wantLUID, e.captureVendor)
+	chosen, reason, ok := SelectHardwareEncoder(cands, wantLUID, wantVendor)
+	if e.allowOtherHW && ok && chosen.AdapterLUID != 0 && chosen.AdapterLUID == e.captureLUID {
+		ok = false
+		reason = "refusing capture adapter for other-adapter hardware"
+	}
+	if e.allowOtherHW && ok && EncoderVendor(chosen.Name) == vendorFromAdapter(e.captureVendor) && e.captureVendor != 0 {
+		ok = false
+		reason = "refusing capture vendor for other-adapter hardware"
+	}
 	if e.captureLUID != 0 && !e.allowOtherHW {
 		chosen, reason, ok = SelectHardwareEncoder(cands, e.captureLUID, e.captureVendor)
 	}
-	if e.captureLUID == 0 {
+	if e.captureLUID == 0 && !e.allowOtherHW {
 		// Keep PR #19 first-activatable selection until the capture adapter is known.
 		ok = false
 	}
 	if ok {
-		diag.Printf("encoder select name=%q captureLUID=%#x mftLUID=%#x reason=%s", chosen.Name, e.captureLUID, chosen.AdapterLUID, reason)
+		diag.Printf("encoder select name=%q captureLUID=%#x mftLUID=%#x vendor=%#x reason=%s", chosen.Name, e.captureLUID, chosen.AdapterLUID, wantVendor, reason)
 	}
 	tryActivate := func(act uintptr, name string, luid uint64) (uintptr, bool) {
 		var transform uintptr
@@ -784,7 +848,7 @@ func (e *mfEncoder) activateHardwareH264() (uintptr, error) {
 				return 0, false
 			}
 		}
-		if transformD3D11Aware(transform) {
+		if transformD3D11Aware(transform) && !e.allowOtherHW {
 			if err := e.attachD3DManager(transform); err != nil {
 				diag.Errorf("hardware H.264 MFT %q rejected D3D11 manager: %v", name, err)
 				release(transform)
@@ -809,6 +873,10 @@ func (e *mfEncoder) activateHardwareH264() (uintptr, error) {
 		}
 		releaseHeld()
 		return 0, fmt.Errorf("matched hardware H.264 activate failed")
+	}
+	if e.allowOtherHW {
+		releaseHeld()
+		return 0, fmt.Errorf("other-adapter hardware H.264 activate failed")
 	}
 	for _, item := range heldActs {
 		if transform, activated := tryActivate(item.act, item.cand.Name, item.cand.AdapterLUID); activated {
@@ -1334,4 +1402,5 @@ var (
 	guidMFSaD3D11Aware               = guid(0x206b4fc8, 0xfcf9, 0x4c51, 0xaf, 0xe3, 0x97, 0x64, 0x36, 0x9e, 0x33, 0xa0)
 	guidMFTFriendlyName              = guid(0x314ffbae, 0x5b41, 0x4c95, 0x9c, 0x19, 0x4e, 0x7d, 0x58, 0x6f, 0xac, 0xe3)
 	guidMFTEnumAdapterLUID           = guid(0x1d39518c, 0xe220, 0x4da8, 0xa0, 0x7c, 0x39, 0xc1, 0x3c, 0x1c, 0x5d, 0x0e)
+	guidMFMTMPEGSequenceHeader       = guid(0x3c036de7, 0x3ad0, 0x4c9e, 0x92, 0x16, 0xee, 0x6d, 0x6a, 0xc2, 0x1c, 0xb3)
 )
