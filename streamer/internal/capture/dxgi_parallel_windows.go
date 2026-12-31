@@ -215,7 +215,7 @@ func (c *dxgiCapturer) CaptureMonitorIndex(index int) (MonitorFrame, error) {
 		out.gdi = true
 		return MonitorFrame{ID: id, Index: monIndex, Frame: Frame{Width: frame.Width, Height: frame.Height, BGRA: frame.BGRA, X: out.x, Y: out.y, Dirty: true, AdapterLUID: out.adapterLUID, AdapterVendor: out.adapterVendor}}, nil
 	}
-	frame := Frame{Width: out.width, Height: out.height, X: out.x, Y: out.y, Dirty: out.fresh, AdapterLUID: out.adapterLUID, AdapterVendor: out.adapterVendor}
+	frame := Frame{Width: out.width, Height: out.height, X: out.x, Y: out.y, Dirty: out.fresh, AdapterLUID: out.adapterLUID, AdapterVendor: out.adapterVendor, WaitNs: out.lastWaitNs}
 	if zeroCopy && out.gpuBGRA != 0 {
 		frame.GPU = GPUSurface{Texture: out.gpuBGRA, Device: out.device, Context: out.context, Width: out.width, Height: out.height}
 	}
@@ -252,7 +252,9 @@ func (c *dxgiCapturer) refreshOutputGPU(out *dxgiOutput, timeout uintptr) error 
 	}
 	var info dxgiOutduplFrameInfo
 	var resource uintptr
+	waitStarted := time.Now()
 	hr := comCall(out.dup, 8, timeout, uintptr(unsafe.Pointer(&info)), uintptr(unsafe.Pointer(&resource)))
+	out.lastWaitNs = time.Since(waitStarted).Nanoseconds()
 	code := uint32(hr)
 	if code == dxgiErrorWaitTimeout {
 		out.fresh = false

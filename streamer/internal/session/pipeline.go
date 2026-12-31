@@ -210,6 +210,7 @@ func (s *Server) runMonitorPipeline(writer *packetWriter, done, stop <-chan stru
 			} else {
 				atomic.AddUint64(&s.counterFor(item.Index).captured, 1)
 				s.noteMonitorCapture(item)
+				s.noteMonitorCaptureWait(item.Index, item.Frame.WaitNs)
 				s.encodeAndSendMonitor(writer, item, slider, low, fps, forceJPEG, captureNs, &scaleBuf)
 				s.logCounters()
 			}
@@ -485,7 +486,10 @@ func (s *Server) hybridAdapters() bool {
 			seen[luid] = true
 		}
 	}
-	return len(seen) > 1
+	if len(seen) > 1 {
+		return true
+	}
+	return encode.OtherAdapterEncodeAvailable(encode.ListPhysicalAdapters())
 }
 
 func (s *Server) monitorIndexes() []int {

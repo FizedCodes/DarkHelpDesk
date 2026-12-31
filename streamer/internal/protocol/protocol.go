@@ -85,6 +85,10 @@ type Message struct {
 	AudioUnderruns     int               `json:"audioUnderruns,omitempty"`
 	AudioConcealed     int               `json:"audioConcealed,omitempty"`
 	AudioBufferMs      int               `json:"audioBufferMs,omitempty"`
+	AudioConcealMs     int               `json:"audioConcealMs,omitempty"`
+	AudioResyncs       int               `json:"audioResyncs,omitempty"`
+	PacketLoss         int               `json:"packetLoss,omitempty"`
+	AudioReport        bool              `json:"audioReport,omitempty"`
 	Hidden             *bool             `json:"hidden,omitempty"`
 	RTTMs              float64           `json:"rttMs,omitempty"`
 	ViewerDecodeMs     float64           `json:"viewerDecodeMs,omitempty"`

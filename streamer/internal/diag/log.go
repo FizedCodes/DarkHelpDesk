@@ -10,7 +10,7 @@ import (
 	"sync"
 )
 
-const maxLogBytes = 2 << 20
+const maxLogBytes = 10 << 20
 
 var (
 	mu        sync.Mutex
@@ -50,10 +50,7 @@ func (w *rotatingWriter) rotateLocked() error {
 		_ = w.file.Close()
 		w.file = nil
 	}
-	_ = os.Remove(w.prev)
-	if err := os.Rename(w.path, w.prev); err != nil {
-		_ = copyFile(w.path, w.prev)
-	}
+	rotateLogs(w.path)
 	f, err := os.OpenFile(w.path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 	if err != nil {
 		return err
@@ -81,12 +78,8 @@ func Init() {
 	dir := logDir()
 	_ = os.MkdirAll(dir, 0o755)
 	path := filepath.Join(dir, "dhd-webrtc.log")
-	prev := filepath.Join(dir, "dhd-webrtc.prev.log")
 	if _, err := os.Stat(path); err == nil {
-		_ = os.Remove(prev)
-		if err := os.Rename(path, prev); err != nil {
-			_ = copyFile(path, prev)
-		}
+		rotateLogs(path)
 	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 	if err != nil {
@@ -100,7 +93,7 @@ func Init() {
 		_ = file.Close()
 	}
 	file = f
-	rotator = &rotatingWriter{path: path, prev: prev, file: f}
+	rotator = &rotatingWriter{path: path, file: f}
 	mu.Unlock()
 	log.SetOutput(rotator)
 	log.SetFlags(log.LstdFlags | log.Lmicroseconds)
@@ -170,7 +163,20 @@ func Path() string {
 }
 
 func PrevPath() string {
-	return filepath.Join(logDir(), "dhd-webrtc.prev.log")
+	return filepath.Join(logDir(), "dhd-webrtc.1.log")
+}
+
+func rotateLogs(path string) {
+	dir := filepath.Dir(path)
+	_ = os.Remove(filepath.Join(dir, "dhd-webrtc.4.log"))
+	for i := 3; i >= 1; i-- {
+		from := filepath.Join(dir, fmt.Sprintf("dhd-webrtc.%d.log", i))
+		to := filepath.Join(dir, fmt.Sprintf("dhd-webrtc.%d.log", i+1))
+		if _, err := os.Stat(from); err == nil {
+			_ = os.Rename(from, to)
+		}
+	}
+	_ = os.Rename(path, filepath.Join(dir, "dhd-webrtc.1.log"))
 }
 
 func CrashPath() string {

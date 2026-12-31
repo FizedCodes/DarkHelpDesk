@@ -1,13 +1,40 @@
-export const JITTER_TARGET_MIN_MS = 200;
+export const JITTER_TARGET_MIN_MS = 40;
 export const JITTER_TARGET_MAX_MS = 300;
-export const JITTER_START_MS = 220;
+export const JITTER_NORMAL_MAX_MS = 80;
+export const JITTER_START_MS = 60;
 export const JITTER_CAP_MS = 300;
-export const CONCEAL_FADE = 0.9;
+export const CONCEAL_FADE = 0.82;
+export const CONCEAL_LIMIT_MS = 60;
+export const AUDIO_RESYNC_MS = 500;
+
+export function jitterTargetMs(jitterMs: number, rttMs = 0): number {
+  const stressed = jitterMs > 18 || rttMs > 150;
+  if (!stressed) return Math.max(JITTER_TARGET_MIN_MS, Math.min(JITTER_NORMAL_MAX_MS, JITTER_TARGET_MIN_MS + jitterMs));
+  return Math.max(JITTER_NORMAL_MAX_MS, Math.min(JITTER_TARGET_MAX_MS, JITTER_NORMAL_MAX_MS + jitterMs + Math.min(140, rttMs / 3)));
+}
+
+export function concealHeldSample(hold: number, concealedMs: number): number {
+  if (concealedMs >= CONCEAL_LIMIT_MS) return 0;
+  return hold * CONCEAL_FADE;
+}
+
+export function shouldResyncAudio(options: {
+  concealMs: number;
+  underrunMs: number;
+  overflowMs: number;
+  playbackStuckMs: number;
+  packetsArriving: boolean;
+}): boolean {
+  if (options.concealMs > AUDIO_RESYNC_MS || options.underrunMs > AUDIO_RESYNC_MS || options.overflowMs > AUDIO_RESYNC_MS) return true;
+  return options.packetsArriving && options.playbackStuckMs > AUDIO_RESYNC_MS;
+}
 
 export interface JitterCounters {
   underruns: number;
   concealedGaps: number;
   bufferDepthMs: number;
+  resyncs?: number;
+  concealmentMs?: number;
 }
 
 export interface JitterPacket {
@@ -26,6 +53,8 @@ export class AdaptiveJitterBuffer {
   concealedGaps = 0;
   lastArrival = 0;
   jitterMs = 0;
+  concealMs = 0;
+  resyncs = 0;
   sampleRate: number;
   maxMs: number;
 
@@ -48,8 +77,8 @@ export class AdaptiveJitterBuffer {
     if (this.lastArrival > 0) {
       const delta = Math.max(0, now - this.lastArrival);
       this.jitterMs = this.jitterMs * 0.8 + Math.abs(delta - 20) * 0.2;
-      const next = Math.max(JITTER_TARGET_MIN_MS, Math.min(JITTER_TARGET_MAX_MS, JITTER_TARGET_MIN_MS + this.jitterMs));
-      this.targetMs = this.targetMs * 0.7 + next * 0.3;
+      const next = jitterTargetMs(this.jitterMs);
+      this.targetMs = this.targetMs * 0.85 + next * 0.15;
     }
     this.lastArrival = now;
     this.queue.push(stereo);
@@ -78,10 +107,15 @@ export class AdaptiveJitterBuffer {
     if (!frame || frame.length < 2) {
       this.underruns += 1;
       this.concealedGaps += 1;
-      this.holdL *= CONCEAL_FADE;
-      this.holdR *= CONCEAL_FADE;
+      this.concealMs += 1000 / Math.max(1, this.sampleRate);
+      this.holdL = concealHeldSample(this.holdL, this.concealMs);
+      this.holdR = concealHeldSample(this.holdR, this.concealMs);
+      if (shouldResyncAudio({ concealMs: this.concealMs, underrunMs: this.concealMs, overflowMs: 0, playbackStuckMs: 0, packetsArriving: false })) {
+        this.resync();
+      }
       return { left: this.holdL, right: this.holdR, concealed: true };
     }
+    this.concealMs = 0;
     this.holdL = frame[0] ?? 0;
     this.holdR = frame[1] ?? this.holdL;
     const rest = frame.subarray(2);
@@ -90,6 +124,16 @@ export class AdaptiveJitterBuffer {
     this.queuedSamples -= 2;
     if (this.queuedSamples < 0) this.queuedSamples = 0;
     return { left: this.holdL, right: this.holdR, concealed: false };
+  }
+
+  resync(): void {
+    this.queue = [];
+    this.queuedSamples = 0;
+    this.primed = false;
+    this.holdL = 0;
+    this.holdR = 0;
+    this.concealMs = 0;
+    this.resyncs += 1;
   }
 }
 

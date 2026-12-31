@@ -72,17 +72,17 @@ describe("v1.24.7 hybrid encoder, zoom, audio, and layout", () => {
     expect(session).toContain("keep encoders");
   });
 
-  it("raises the audio jitter target into the 200-300 ms band", () => {
-    expect(JITTER_TARGET_MIN_MS).toBe(200);
+  it("keeps the audio jitter ceiling at 300 ms while the normal target stays low", () => {
+    expect(JITTER_TARGET_MIN_MS).toBe(40);
     expect(JITTER_TARGET_MAX_MS).toBe(300);
     const buffer = new AdaptiveJitterBuffer();
     expect(buffer.maxMs).toBe(300);
   });
 
   it("bumps the app and streamer to 1.24.7", async () => {
-    expect(APP_VERSION).toBe("1.24.7");
+    expect(APP_VERSION).toBe("1.24.8");
     const version = await readFile(path.join(root, "streamer/internal/version/version.go"), "utf8");
-    expect(version).toContain('Number = "1.24.7"');
+    expect(version).toContain('Number = "1.24.8"');
     const flags = await readFile(path.join(root, "streamer/internal/flags/flags.go"), "utf8");
     expect(flags).not.toContain("friend PC");
   });

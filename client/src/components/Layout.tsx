@@ -180,8 +180,8 @@ function DesktopLayout({
           {sidebarCollapsed ? "›" : "‹"}
         </button>
       </aside>
-      <div className="flex min-w-0 flex-1 flex-col">
-        <header className={`sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 border-b border-[var(--line)] bg-[#10141b]/95 px-4 py-3 md:px-6 ${compactChrome ? "theater-header" : ""}`}>
+      <div className={`flex min-h-0 min-w-0 flex-1 flex-col ${onDesktop && !compactChrome ? "rd-page-scroll overflow-y-auto" : ""}`}>
+        <header className={`${onDesktop && !compactChrome ? "relative" : "sticky top-0"} z-20 flex flex-wrap items-center justify-between gap-3 border-b border-[var(--line)] bg-[#10141b]/95 px-4 py-3 md:px-6 ${compactChrome ? "theater-header" : ""}`}>
           <div className="flex min-w-0 flex-wrap items-center gap-3">
             <button className="btn text-xs" onClick={toggleSidebar}>
               {sidebarCollapsed ? "Show Sidebar" : "Hide Sidebar"}
@@ -233,7 +233,7 @@ function DesktopLayout({
             </button>
           </div>
         </header>
-        <main className={`min-h-0 min-w-0 flex-1 overflow-auto ${compactChrome ? "p-1" : "p-4 md:p-6"}`}>
+        <main className={`min-w-0 ${onDesktop && !compactChrome ? "overflow-visible" : "min-h-0 flex-1 overflow-auto"} ${compactChrome ? "p-1" : onDesktop ? "p-0" : "p-4 md:p-6"}`}>
           {keepDesktop ? (
             <div className={onDesktop ? (compactChrome ? "h-full" : "min-h-full") : "hidden"} aria-hidden={!onDesktop}>
               <DesktopPage persist />

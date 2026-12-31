@@ -152,6 +152,7 @@ export async function attachWebrtcViewer(options: {
     audioBufferMs?: number;
     viewerDecodeMs?: number;
     viewerDropped?: number;
+    rttMs?: number;
   }) => void;
   onStall?: () => void;
   onFrame?: () => void;
@@ -283,6 +284,7 @@ export async function attachWebrtcViewer(options: {
   let lastBeat = Date.now();
   let pingSentAt = 0;
   let viewerRttMs = 0;
+  let audioReportAt = 0;
   let iceGraceTimer: number | null = null;
   const noteBeat = () => {
     lastBeat = Date.now();
@@ -412,6 +414,7 @@ export async function attachWebrtcViewer(options: {
       audioBufferMs: viewerAudio.bufferDepthMs || audioBufferMs,
       viewerDecodeMs,
       viewerDropped,
+      rttMs: viewerRttMs,
     });
     bytes = 0;
     statsAt = now;
@@ -751,9 +754,17 @@ export async function attachWebrtcViewer(options: {
     const decodeStarted = typeof performance !== "undefined" ? performance.now() : Date.now();
     if (!shouldSkipVideoDraw(pageHidden || readBackgrounded())) {
       const canvas = canvasForMonitor(monitorIndex);
-      canvas.width = frame.displayWidth || frame.codedWidth;
-      canvas.height = frame.displayHeight || frame.codedHeight;
-      canvas.getContext("2d")?.drawImage(frame, 0, 0);
+      const nextWidth = frame.displayWidth || frame.codedWidth;
+      const nextHeight = frame.displayHeight || frame.codedHeight;
+      if (canvas.width !== nextWidth) canvas.width = nextWidth;
+      if (canvas.height !== nextHeight) canvas.height = nextHeight;
+      const ctx = canvas.getContext("2d");
+      if (ctx) {
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = "high";
+        ctx.drawImage(frame, 0, 0);
+      }
+      canvas.dispatchEvent(new Event("dhd-frame"));
       if (pipSink && monitorIndex === 0) {
         try {
           pipSink.write(frame.clone());
@@ -1213,6 +1224,20 @@ export async function attachWebrtcViewer(options: {
       viewerFps: lastFps,
       droppedPreKey,
     });
+    if (!audioReportAt || Date.now() - audioReportAt >= 10000) {
+      audioReportAt = Date.now();
+      const audio = readViewerAudioCounters();
+      sendControl({
+        type: "viewer-stats",
+        rttMs: viewerRttMs,
+        audioBufferMs: Math.round(audio.bufferDepthMs),
+        audioUnderruns: audio.underruns,
+        audioConcealMs: Math.round(audio.concealmentMs ?? 0),
+        audioResyncs: audio.resyncs ?? 0,
+        packetLoss: viewerDropped,
+        audioReport: true,
+      });
+    }
     emitStats();
     if (!live) return;
     const now = Date.now();

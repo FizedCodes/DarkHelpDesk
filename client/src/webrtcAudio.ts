@@ -489,11 +489,16 @@ class DhdPcmJitterProcessor extends AudioWorkletProcessor {
     this.primed = false;
     this.holdL = 0;
     this.holdR = 0;
-    this.targetMs = 220;
+    this.targetMs = 60;
     this.jitterMs = 0;
     this.lastArrival = 0;
     this.underruns = 0;
     this.concealedGaps = 0;
+    this.concealMs = 0;
+    this.resyncs = 0;
+    this.playedSamples = 0;
+    this.lastPlayed = 0;
+    this.stuckSince = 0;
     this.reportAt = 0;
     this.maxSamples = Math.round(sampleRate * 0.3) * 2;
     this.port.onmessage = (event) => {
@@ -504,6 +509,8 @@ class DhdPcmJitterProcessor extends AudioWorkletProcessor {
         this.primed = false;
         this.holdL = 0;
         this.holdR = 0;
+        this.concealMs = 0;
+        this.stuckSince = 0;
         return;
       }
       const chunk = event.data;
@@ -511,8 +518,9 @@ class DhdPcmJitterProcessor extends AudioWorkletProcessor {
       if (this.lastArrival > 0) {
         const delta = Math.max(0, now - this.lastArrival);
         this.jitterMs = this.jitterMs * 0.8 + Math.abs(delta - 20) * 0.2;
-        const next = Math.max(200, Math.min(300, 200 + this.jitterMs));
-        this.targetMs = this.targetMs * 0.7 + next * 0.3;
+        const stressed = this.jitterMs > 18;
+        const next = stressed ? Math.max(80, Math.min(300, 80 + this.jitterMs)) : Math.max(40, Math.min(80, 40 + this.jitterMs));
+        this.targetMs = this.targetMs * 0.85 + next * 0.15;
       }
       this.lastArrival = now;
       this.queue.push(chunk);
@@ -531,10 +539,18 @@ class DhdPcmJitterProcessor extends AudioWorkletProcessor {
     if (!frame || frame.length < 2) {
       this.underruns += 1;
       this.concealedGaps += 1;
-      this.holdL *= 0.9;
-      this.holdR *= 0.9;
+      this.concealMs += 1000 / sampleRate;
+      if (this.concealMs >= 60) {
+        this.holdL = 0;
+        this.holdR = 0;
+      } else {
+        this.holdL *= 0.82;
+        this.holdR *= 0.82;
+      }
       return;
     }
+    this.concealMs = 0;
+    this.playedSamples += 2;
     this.holdL = frame[0] || 0;
     this.holdR = frame[1] || this.holdL;
     const rest = frame.subarray(2);
@@ -563,6 +579,24 @@ class DhdPcmJitterProcessor extends AudioWorkletProcessor {
       left[i] = this.holdL;
       right[i] = this.holdR;
     }
+    const now = currentTime * 1000;
+    if (this.playedSamples === this.lastPlayed && this.lastArrival > 0 && now - this.lastArrival < 200) {
+      if (!this.stuckSince) this.stuckSince = now;
+    } else {
+      this.stuckSince = 0;
+      this.lastPlayed = this.playedSamples;
+    }
+    if (this.concealMs > 500 || (this.stuckSince && now - this.stuckSince > 500)) {
+      this.queue = [];
+      this.queuedSamples = 0;
+      this.primed = false;
+      this.holdL = 0;
+      this.holdR = 0;
+      this.concealMs = 0;
+      this.stuckSince = 0;
+      this.resyncs += 1;
+      this.port.postMessage({ resync: true, underruns: this.underruns, concealedGaps: this.concealedGaps, bufferDepthMs: 0, resyncs: this.resyncs, concealmentMs: 0 });
+    }
     this.reportAt += left.length;
     if (this.reportAt >= sampleRate / 4) {
       this.reportAt = 0;
@@ -570,6 +604,8 @@ class DhdPcmJitterProcessor extends AudioWorkletProcessor {
         underruns: this.underruns,
         concealedGaps: this.concealedGaps,
         bufferDepthMs: this.fillMs(),
+        resyncs: this.resyncs,
+        concealmentMs: this.concealMs,
       });
     }
     return true;
@@ -760,6 +796,9 @@ export async function createWorkletPlayer(ctx: AudioContext, destination: AudioN
   node.port.onmessage = (event) => {
     const data = event.data as JitterCounters | null;
     if (data && typeof data.underruns === "number") viewerAudioCounters = data;
+    if (data && (data as { resync?: boolean }).resync) {
+      try { console.info("audio resync"); } catch { /* ignore */ }
+    }
   };
   node.connect(destination);
   const resampler = createPcmResamplerState();

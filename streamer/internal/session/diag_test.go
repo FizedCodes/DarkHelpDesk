@@ -53,6 +53,9 @@ func TestStreamerStageMsFeedsVerdict(t *testing.T) {
 	if got := StreamerStageMs(4, 3, 14); got != 21 {
 		t.Fatalf("stage sum=%v", got)
 	}
+	if got := SlowedByVerdict(SlowedByInput{StreamerMs: StreamerWorkMs(34, 30, 3, 4), ViewerFPS: 30, TargetFPS: 60}); got == "our streamer" {
+		t.Fatal("DXGI wait must not count as streamer work")
+	}
 	if got := SlowedByVerdict(SlowedByInput{StreamerMs: StreamerStageMs(4, 3, 14), ViewerFPS: 30, TargetFPS: 60}); got != "our streamer" {
 		t.Fatalf("real stage times must be able to produce our streamer, got %s", got)
 	}

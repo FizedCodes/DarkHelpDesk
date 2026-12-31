@@ -54,24 +54,101 @@ export function formatLiveStats(
     : "";
   const perMonitor = layout ? "" : formatMonitorFps(extra?.fpsByMonitor, extra?.monitorPaths, extra?.fpsCap, extra?.idle, extra?.activeMonitor);
   const overall = displayOverallFps(fps, extra?.fpsByMonitor);
-  const slowed = layout && extra?.slowBy
-    ? extra.slowBy === "idle" ? " · idle" : ` · slowed by ${extra.slowBy}`
-    : "";
+  const slowed = layout && extra?.slowBy === "idle" ? " · idle" : "";
   const base = `${overall} FPS${perMonitor} · ${mbps.toFixed(1)} Mbps · ${codec}${path}${capture}${version}${slowed}`;
-  if (
-    extra?.received == null &&
-    extra?.decoded == null &&
-    extra?.decodeErrors == null &&
-    extra?.gap == null &&
-    extra?.lagMs == null &&
-    extra?.decodeQueueSize == null
-  ) {
+  if (extra?.received == null && extra?.decoded == null) {
     return base;
   }
-  const gap = extra.gap ?? Math.max(0, (extra.received ?? 0) - (extra.decoded ?? 0));
-  const lagMs = extra.lagMs ?? 0;
-  const queue = extra.decodeQueueSize ?? 0;
-  return `${base} · rx ${extra.received ?? 0} · dec ${extra.decoded ?? 0} · err ${extra.decodeErrors ?? 0} · gap ${gap} · lag ${lagMs}ms · q ${queue}`;
+  return `${base} · rx ${extra.received ?? 0} · dec ${extra.decoded ?? 0}`;
+}
+
+export const PROBLEM_PILL_HOLD_MS = 2000;
+export const LAG_PILL_MS = 100;
+export const PING_PILL_MS = 150;
+
+export type ProblemPill = { id: string; label: string; title: string };
+
+export function viewerProblemPills(input: {
+  encodePath?: string;
+  monitorPaths?: Record<string, string>;
+  slowBy?: string;
+  decodeErrors?: number;
+  gap?: number;
+  lagMs?: number;
+  rttMs?: number;
+}): ProblemPill[] {
+  const pills: ProblemPill[] = [];
+  if (softwareEncodeInUse(input.encodePath, input.monitorPaths)) {
+    pills.push({
+      id: "sw",
+      label: "SW encoding",
+      title: "A display is using software H.264. This usually means the hardware encoder failed or the GPU path was unavailable.",
+    });
+  }
+  const slow = (input.slowBy ?? "").trim();
+  if (slow === "their network" || slow === "their CPU" || slow === "our streamer") {
+    pills.push({
+      id: "slow",
+      label: `Slowed by ${slow}`,
+      title: slow === "their network"
+        ? "Round-trip time or send delay is high. The remote link is usually the limit."
+        : slow === "their CPU"
+          ? "The remote CPU is busy and encoding fell back to software."
+          : "Capture, convert, or encode on the streamer is taking too long.",
+    });
+  }
+  if ((input.decodeErrors ?? 0) > 0) {
+    pills.push({
+      id: "errors",
+      label: `Errors ${input.decodeErrors}`,
+      title: "The viewer failed to decode some frames. A missing keyframe or a damaged packet is the usual cause.",
+    });
+  }
+  if ((input.gap ?? 0) > 0) {
+    pills.push({
+      id: "gaps",
+      label: `Frame gaps ${input.gap}`,
+      title: "Received frames are ahead of decoded frames. The viewer is behind the stream.",
+    });
+  }
+  if ((input.lagMs ?? 0) > LAG_PILL_MS) {
+    pills.push({
+      id: "lag",
+      label: `Lag ${Math.round(input.lagMs ?? 0)} ms`,
+      title: "Decoded video is more than about 100 ms behind. Network delay or a slow decoder is the usual cause.",
+    });
+  }
+  if ((input.rttMs ?? 0) > PING_PILL_MS) {
+    pills.push({
+      id: "ping",
+      label: `High ping ${Math.round(input.rttMs ?? 0)} ms`,
+      title: "Viewer ping is above about 150 ms. The path to the remote PC is slow.",
+    });
+  }
+  return pills;
+}
+
+export function holdProblemPills(
+  previous: ProblemPill[],
+  next: ProblemPill[],
+  clearedAt: Record<string, number>,
+  now: number,
+  holdMs = PROBLEM_PILL_HOLD_MS,
+): { pills: ProblemPill[]; clearedAt: Record<string, number> } {
+  const nextIds = new Set(next.map((pill) => pill.id));
+  const kept: ProblemPill[] = [...next];
+  const stamps = { ...clearedAt };
+  for (const pill of previous) {
+    if (nextIds.has(pill.id)) {
+      delete stamps[pill.id];
+      continue;
+    }
+    const since = stamps[pill.id] ?? now;
+    stamps[pill.id] = since;
+    if (now - since < holdMs) kept.push(pill);
+    else delete stamps[pill.id];
+  }
+  return { pills: kept, clearedAt: stamps };
 }
 
 export function adapterVendorLabel(vendor?: number | string | null): string {
@@ -123,11 +200,38 @@ export function singleMonitorStageSize(options: {
 
 export const BOTTOM_MARGIN_PRESET_PX = 190;
 export const BOTTOM_MARGIN_MAX_PX = 300;
+export const ZOOM_ENCODE_DEBOUNCE_MS = 300;
 
 export function clampBottomMargin(value: unknown): number {
   const n = Number(value);
   if (!Number.isFinite(n)) return 0;
   return Math.max(0, Math.min(BOTTOM_MARGIN_MAX_PX, Math.round(n)));
+}
+
+/** Extra page space so the player can scroll to the top and sit above the burned-in strip. */
+export function desktopScrollRoomPx(bottomMargin: number, viewportHeight: number): number {
+  const margin = clampBottomMargin(bottomMargin);
+  const view = Math.max(0, Math.round(viewportHeight) || 0);
+  return Math.max(margin, view > 0 ? view - margin : margin);
+}
+
+export function shouldRequestZoomEncode(options: { now: number; lastInputAt: number; debounceMs?: number }): boolean {
+  const debounce = options.debounceMs ?? ZOOM_ENCODE_DEBOUNCE_MS;
+  return options.now - options.lastInputAt >= debounce;
+}
+
+export function holdLastDecodedFrame(source: CanvasImageSource & { width: number; height: number }, hold: HTMLCanvasElement): boolean {
+  const width = Math.max(0, source.width || 0);
+  const height = Math.max(0, source.height || 0);
+  if (width < 1 || height < 1) return false;
+  if (hold.width !== width) hold.width = width;
+  if (hold.height !== height) hold.height = height;
+  const ctx = hold.getContext("2d");
+  if (!ctx) return false;
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(source, 0, 0, width, height);
+  return true;
 }
 
 export function formatMonitorTileLabel(options: {
@@ -169,8 +273,11 @@ export function formatMonitorTileTooltip(options: { encoder?: string; convertPat
 
 export function displayOverallFps(fps: number, fpsByMonitor?: Record<number, number>): number {
   const values = Object.values(fpsByMonitor ?? {}).filter((value) => Number.isFinite(value));
-  if (values.length === 0) return Math.max(0, Math.round(fps));
-  return Math.max(0, Math.round(Math.max(...values)));
+  const viewer = Math.max(0, Math.round(fps));
+  if (values.length === 0) return viewer;
+  const host = Math.max(0, Math.round(Math.max(...values)));
+  if (host === 0 && viewer > 0) return viewer;
+  return host;
 }
 
 export function formatMonitorFps(

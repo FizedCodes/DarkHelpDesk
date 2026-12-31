@@ -15,7 +15,8 @@ import { createReconnectController, VIEWER_REPLACED_MESSAGE, type ReconnectContr
 import { remoteDesktopProgressDetail } from "../webrtcTransport";
 import { closeDesktopAudio, desktopAudioState, subscribeDesktopAudioState, unlockDesktopAudio } from "../desktopAudio";
 import { primaryMonitorId, shouldShowUnmutePrompt } from "../desktopInput";
-import { BOTTOM_MARGIN_PRESET_PX, MIXER_SLIDER_DEBOUNCE_MS, STREAMER_UPDATE_NOTICE, VIEWER_CANVAS_CLASS, activeMonitorTileClass, canRefreshDisplays, clampBottomMargin, formatLiveStats, formatMonitorDisplayName, formatMonitorTileLabel, formatMonitorTileTooltip, holdMixerControls, isTypingTarget, liveViewerStatusLabel, mixerControlHeld, mixerDeltaMessages, mixerSliderOnlyChange, monitorPickerVisible, nativeCanvasHidden, readClickToTrack, sideBySideLayoutVisible, streamerNeedsUpdate, vncLiveStats, vncSingleMonitorNote, webrtcViewerUsesCrop, writeClickToTrack } from "../desktopUi";
+import { BOTTOM_MARGIN_PRESET_PX, MIXER_SLIDER_DEBOUNCE_MS, STREAMER_UPDATE_NOTICE, VIEWER_CANVAS_CLASS, ZOOM_ENCODE_DEBOUNCE_MS, activeMonitorTileClass, canRefreshDisplays, clampBottomMargin, desktopScrollRoomPx, formatLiveStats, formatMonitorDisplayName, formatMonitorTileLabel, formatMonitorTileTooltip, holdLastDecodedFrame, holdMixerControls, holdProblemPills, isTypingTarget, liveViewerStatusLabel, mixerControlHeld, mixerDeltaMessages, mixerSliderOnlyChange, monitorPickerVisible, nativeCanvasHidden, readClickToTrack, sideBySideLayoutVisible, singleMonitorStageSize, streamerNeedsUpdate, viewerProblemPills, vncLiveStats, vncSingleMonitorNote, webrtcViewerUsesCrop, writeClickToTrack, type ProblemPill } from "../desktopUi";
+import { clampZoom } from "../desktopView";
 import { featureFlags, readFeatureFlagsFromSearch } from "../featureFlags";
 import {
   chooseFollowIndex,
@@ -163,6 +164,7 @@ export function DesktopPage({
     monitorStats?: Record<string, { fps?: number; bitrateKbps?: number; idle?: boolean; encoder?: string; convertPath?: string; fallbackReason?: string }>;
     slowBy?: string;
     viewerLayout?: boolean;
+    rttMs?: number;
   } | null>(null);
   const [hostActiveMonitor, setHostActiveMonitor] = useState<number | null>(null);
   const [labStreamerHash, setLabStreamerHash] = useState<string | null>(null);
@@ -192,8 +194,18 @@ export function DesktopPage({
   const [viewZoomed, setViewZoomed] = useState(false);
   const [splitRatio, setSplitRatio] = useState(SPLIT_DEFAULT);
   const [fitMode, setFitMode] = useState<FitMode>("window");
-  const [bottomMargin, setBottomMargin] = useState(0);
+  const [bottomMargin, setBottomMargin] = useState(BOTTOM_MARGIN_PRESET_PX);
+  const [viewportHeight, setViewportHeight] = useState(() => (typeof window === "undefined" ? 800 : window.innerHeight));
+  const [viewerZoom, setViewerZoom] = useState(1);
+  const [stageBox, setStageBox] = useState({ width: 0, height: 0 });
+  const [videoSize, setVideoSize] = useState({ width: 0, height: 0 });
+  const [problemPills, setProblemPills] = useState<ProblemPill[]>([]);
+  const problemClearRef = useRef<Record<string, number>>({});
+  const pageRef = useRef<HTMLDivElement>(null);
   const zoomKeyAtRef = useRef(0);
+  const zoomEncodeTimer = useRef<number | null>(null);
+  const holdFrameRef = useRef<HTMLCanvasElement>(null);
+  const holdUntilFrameRef = useRef(false);
   const [splitResetVisible, setSplitResetVisible] = useState(false);
   const splitDragRef = useRef(false);
   const splitHoldTimer = useRef<number | null>(null);
@@ -328,6 +340,7 @@ export function DesktopPage({
       const data = await api<{ monitors: MonitorBounds[]; source?: string }>(`/api/hosts/${selected.id}/vnc/monitors`);
       if (hostEpochRef.current !== epoch) return;
       applyMonitorList(data.monitors, { live: liveRef.current, fromStreamer: data.source === "streamer" });
+      if (liveRef.current) webrtcRef.current?.send({ type: "refresh-displays" });
     } catch {
       // Keep the last known layout if the lightweight query fails.
     } finally {
@@ -1261,12 +1274,34 @@ export function DesktopPage({
   const frozen = status === "Disconnected";
   const live = status === "Live";
   const selectedMonitorIndex = monitor === "all" ? null : monitors.findIndex((row) => row.id === monitor);
+  const holdVisibleFrame = () => {
+    const source = canvasRef.current;
+    const hold = holdFrameRef.current;
+    if (!source || !hold) return;
+    if (holdLastDecodedFrame(source, hold)) {
+      holdUntilFrameRef.current = true;
+      hold.style.display = "block";
+    }
+  };
+  const releaseHeldFrame = () => {
+    holdUntilFrameRef.current = false;
+    if (holdFrameRef.current) holdFrameRef.current.style.display = "none";
+  };
   const requestZoomKeyframe = (monitorIndex?: number | null) => {
-    const now = Date.now();
-    if (now - zoomKeyAtRef.current < 1200) return;
-    zoomKeyAtRef.current = now;
-    if (monitorIndex == null || monitorIndex < 0) return;
-    webrtcRef.current?.send({ type: "keyframe", monitorIndex, reason: "zoom" });
+    const target = monitorIndex == null && monitors.length === 1 ? 0 : monitorIndex;
+    if (target == null || target < 0) return;
+    const monitorIndexToSend = target;
+    zoomKeyAtRef.current = Date.now();
+    if (zoomEncodeTimer.current != null) window.clearTimeout(zoomEncodeTimer.current);
+    zoomEncodeTimer.current = window.setTimeout(() => {
+      zoomEncodeTimer.current = null;
+      webrtcRef.current?.send({ type: "keyframe", monitorIndex: monitorIndexToSend, reason: "zoom" });
+    }, ZOOM_ENCODE_DEBOUNCE_MS);
+  };
+  const bumpViewerZoom = (direction: 1 | -1) => {
+    holdVisibleFrame();
+    setViewerZoom((prev) => clampZoom(prev + direction * 0.25));
+    requestZoomKeyframe(selectedMonitorIndex);
   };
   const monitorButtonLabel = (item: MonitorBounds, index: number) =>
     formatMonitorDisplayName({
@@ -1316,6 +1351,70 @@ export function DesktopPage({
   }, [priorityMode, monitor, layout, monitors, viewZoomed, followIndex, hostActiveMonitor, selectedMonitorIndex]);
 
   useEffect(() => {
+    const onResize = () => {
+      setViewportHeight(window.innerHeight);
+      holdVisibleFrame();
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  useEffect(() => {
+    holdVisibleFrame();
+  }, [mixerOpen, wideViewport]);
+
+  useEffect(() => {
+    const node = pageRef.current;
+    const measure = () => {
+      const style = node ? getComputedStyle(node) : null;
+      const pad = style ? (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0) : 0;
+      const width = Math.max(1, (node?.clientWidth || window.innerWidth) - pad);
+      setStageBox({ width, height: window.innerHeight });
+    };
+    measure();
+    const observer = typeof ResizeObserver === "undefined" || !node ? null : new ResizeObserver(measure);
+    if (node && observer) observer.observe(node);
+    window.addEventListener("resize", measure);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [mixerOpen, wideViewport]);
+
+  useEffect(() => {
+    const next = viewerProblemPills({
+      encodePath: liveStats?.encodePath,
+      monitorPaths: liveStats?.monitorPaths,
+      slowBy: liveStats?.slowBy,
+      decodeErrors: liveStats?.decodeErrors,
+      gap: liveStats?.gap,
+      lagMs: liveStats?.lagMs,
+      rttMs: liveStats?.rttMs ?? selected?.status?.latencyMs ?? 0,
+    });
+    const held = holdProblemPills(problemPills, next, problemClearRef.current, Date.now());
+    problemClearRef.current = held.clearedAt;
+    const same = held.pills.length === problemPills.length && held.pills.every((pill, index) => pill.id === problemPills[index]?.id && pill.label === problemPills[index]?.label);
+    if (!same) setProblemPills(held.pills);
+    const timer = window.setTimeout(() => {
+      const later = holdProblemPills(held.pills, next, problemClearRef.current, Date.now());
+      problemClearRef.current = later.clearedAt;
+      setProblemPills(later.pills);
+    }, 2000);
+    return () => window.clearTimeout(timer);
+  }, [liveStats, selected?.status?.latencyMs]);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const onFrame = () => {
+      releaseHeldFrame();
+      if (canvas.width > 1 && canvas.height > 1) setVideoSize({ width: canvas.width, height: canvas.height });
+    };
+    canvas.addEventListener("dhd-frame", onFrame);
+    return () => canvas.removeEventListener("dhd-frame", onFrame);
+  }, [engine, live]);
+
+  useEffect(() => {
     if (status !== "Live") return;
     webrtcRef.current?.send({ type: "priority", priorityMonitor: resolvedPriority.send, priorityMode });
   }, [status, resolvedPriority.send]);
@@ -1337,7 +1436,7 @@ export function DesktopPage({
   const hideNativeCanvas = nativeCanvasHidden({ sideBySide: sideBySide || nativeTiles, showPreview });
 
   return (
-    <div className={`desktop-page flex flex-col ${mobile ? "h-full min-h-0 gap-2" : `gap-2 ${popout || theaterMode ? "h-full" : "desktop-page-scroll"}`} ${mixerOpen && wideViewport && !mobile ? "rd-mixer-docked" : ""} ${fitMode === "width" || bottomMargin > 0 || monitor !== "all" ? "fit-width" : "fit-window"}`}>
+    <div ref={pageRef} className={`desktop-page flex flex-col ${mobile ? "h-full min-h-0 gap-2" : `gap-2 desktop-page-scroll rd-player-first fit-width ${popout || theaterMode ? "h-full" : ""}`} ${mixerOpen && wideViewport && !mobile ? "rd-mixer-docked" : ""}`}>
       {theaterMode || mobile ? null : (
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
@@ -1591,6 +1690,9 @@ export function DesktopPage({
             })}
           </span>
           {(live || status === "Stalled") && liveStats ? <span className={`status-pill ${catchingUp ? "status-pill-catching" : "status-pill-live"}`}>{formatLiveStats(liveStats.fps, liveStats.mbps, liveStats.codec ?? "JPEG", liveStats)}</span> : null}
+          {(live || status === "Stalled") ? problemPills.map((pill) => (
+            <span key={pill.id} className="status-pill status-pill-problem" title={pill.title}>{pill.label}</span>
+          )) : null}
           {streamerNeedsUpdate(labStreamerHash, liveStats?.streamerHash) ? <span className="text-xs text-[var(--muted)]">{STREAMER_UPDATE_NOTICE}</span> : null}
           {(streamerLocked ?? device?.locked) || device?.lidClosed || device?.displayOff || captureWarning ? (
             <span className="text-xs text-[var(--muted)]">
@@ -1854,12 +1956,22 @@ export function DesktopPage({
       ) : null}
       <div
         ref={stageRef}
-        className={`panel desktop-stage relative flex min-h-0 flex-1 flex-col overflow-hidden ${theaterMode || mobile ? "" : fitMode === "width" || (selectedMonitor && monitor !== "all") ? "desktop-stage-fit-width" : "desktop-stage-fit-window"} ${live ? "desktop-live" : "desktop-preview"}`}
+        className={`panel desktop-stage relative flex min-h-0 flex-1 flex-col overflow-hidden ${theaterMode || mobile ? "" : fitMode === "window" ? "desktop-stage-fit-window desktop-stage-fit-width" : "desktop-stage-fit-width"} ${live ? "desktop-live" : "desktop-preview"}`}
         style={
-          !mobile && !theaterMode && selectedMonitor && monitor !== "all"
-            ? { aspectRatio: `${selectedMonitor.width} / ${selectedMonitor.height}`, width: "100%", height: "auto", maxWidth: "100%" }
-            : !mobile && !theaterMode && fitMode === "width"
-              ? { aspectRatio: String(combinedMonitorAspect(orderedMonitors)), width: "100%", height: "auto" }
+          !mobile && !theaterMode && (monitor !== "all" || orderedMonitors.length <= 1)
+            ? (() => {
+                const videoWidth = videoSize.width || selectedMonitor?.width || orderedMonitors[0]?.width || 16;
+                const videoHeight = videoSize.height || selectedMonitor?.height || orderedMonitors[0]?.height || 9;
+                const fitted = singleMonitorStageSize({
+                  videoWidth,
+                  videoHeight,
+                  boxWidth: stageBox.width || 1280,
+                  boxHeight: stageBox.height || viewportHeight,
+                });
+                return { width: fitted.width, height: fitted.height, maxWidth: "100%", aspectRatio: `${videoWidth} / ${videoHeight}`, marginLeft: "auto", marginRight: "auto" };
+              })()
+            : !mobile && !theaterMode
+              ? { aspectRatio: String(combinedMonitorAspect(orderedMonitors) || 16 / 9), width: "100%", height: "auto" }
               : undefined
         }
         onClick={() => {
@@ -1955,8 +2067,11 @@ export function DesktopPage({
                   <ZoomViewport
                     enabled={viewOnly}
                     className="h-full w-full"
+                    zoomLevel={viewerZoom}
                     onZoomChange={(zoom) => {
+                      holdVisibleFrame();
                       tileZoomRef.current[item.id] = zoom;
+                      setViewerZoom(zoom);
                       setViewZoomed(Object.values(tileZoomRef.current).some((value) => value > 1));
                       requestZoomKeyframe(monitors.findIndex((row) => row.id === item.id));
                     }}
@@ -2115,6 +2230,7 @@ export function DesktopPage({
                         convertPath: liveStats?.monitorStats?.[String(monitors.findIndex((row) => row.id === item.id))]?.convertPath,
                         fallbackReason: liveStats?.monitorStats?.[String(monitors.findIndex((row) => row.id === item.id))]?.fallbackReason,
                       })}
+                      {problemPills.length > 0 ? <span className="desktop-monitor-tile-problem" title={problemPills.map((pill) => pill.title).join(" ")}>{problemPills[0]?.label}</span> : null}
                     </div>
                   ) : null}
                   {featureFlags().viewerPriority && outlineMonitor === monitors.findIndex((row) => row.id === item.id) ? (
@@ -2137,8 +2253,11 @@ export function DesktopPage({
                   <ZoomViewport
                     enabled={viewOnly}
                     className="h-full w-full"
+                    zoomLevel={viewerZoom}
                     onZoomChange={(zoom) => {
+                      holdVisibleFrame();
                       tileZoomRef.current[item.id] = zoom;
+                      setViewerZoom(zoom);
                       setViewZoomed(Object.values(tileZoomRef.current).some((value) => value > 1));
                       requestZoomKeyframe(monitors.findIndex((row) => row.id === item.id));
                     }}
@@ -2157,8 +2276,11 @@ export function DesktopPage({
           <ZoomViewport
             enabled={viewOnly}
             className="h-full w-full"
+            zoomLevel={viewerZoom}
             onZoomChange={(zoom) => {
+              holdVisibleFrame();
               tileZoomRef.current.main = zoom;
+              setViewerZoom(zoom);
               setViewZoomed(Object.values(tileZoomRef.current).some((value) => value > 1));
               requestZoomKeyframe(selectedMonitorIndex);
             }}
@@ -2184,6 +2306,7 @@ export function DesktopPage({
               playsInline
               aria-hidden="true"
             />
+            <canvas ref={holdFrameRef} className="desktop-hold-frame" style={{ display: "none" }} aria-hidden="true" />
           </ZoomViewport>
         </div>
         {frozen ? (
@@ -2192,7 +2315,36 @@ export function DesktopPage({
           </div>
         ) : null}
       </div>
-      {bottomMargin > 0 ? <div className="desktop-bottom-margin" style={{ height: bottomMargin }} aria-hidden="true" /> : null}
+      {!mobile ? (
+        <div className="desktop-zoom-bar">
+          <button className="btn text-xs" type="button" onClick={() => bumpViewerZoom(-1)}>
+            Zoom out
+          </button>
+          <button className="btn text-xs" type="button" onClick={() => bumpViewerZoom(1)}>
+            Zoom in
+          </button>
+          <button
+            className="btn text-xs"
+            type="button"
+            onClick={() => {
+              holdVisibleFrame();
+              setViewerZoom(1);
+              requestZoomKeyframe(selectedMonitorIndex);
+            }}
+          >
+            Reset zoom
+          </button>
+        </div>
+      ) : null}
+      {!mobile ? (
+        <div
+          className="desktop-scroll-room desktop-bottom-margin"
+          style={{ height: desktopScrollRoomPx(bottomMargin, viewportHeight) }}
+          aria-hidden="true"
+        />
+      ) : bottomMargin > 0 ? (
+        <div className="desktop-bottom-margin" style={{ height: bottomMargin }} aria-hidden="true" />
+      ) : null}
       {sideBySide && !mobile ? (
         <p className="text-xs text-[var(--muted)]">
           Side-by-side keeps every monitor visible without the Windows stagger. Switch back to Native layout for pixel-accurate placement, or pick a single display.
@@ -2265,11 +2417,6 @@ function MonitorTile({
 
   useEffect(() => {
     if (engine === "webrtc") {
-      const tile = canvasRef.current;
-      if (tile) {
-        if (tile.width !== monitor.width) tile.width = monitor.width;
-        if (tile.height !== monitor.height) tile.height = monitor.height;
-      }
       return;
     }
     let frame = 0;
@@ -2301,7 +2448,7 @@ function MonitorTile({
     };
     frame = window.requestAnimationFrame(draw);
     return () => window.cancelAnimationFrame(frame);
-  }, [canvas, engine, monitor, source, virtual]);
+  }, [canvas, engine, monitor.id, monitor.width, monitor.height, monitor.x, monitor.y, source, virtual.minX, virtual.minY, virtual.maxX, virtual.maxY]);
 
   return <canvas ref={canvasRef} data-monitor-tile="1" data-monitor-id={monitor.id} className="desktop-viewer-canvas h-full w-full object-contain" />;
 }

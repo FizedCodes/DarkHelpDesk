@@ -205,6 +205,6 @@ describe("live H.264, 48 kHz audio, outputs, and canvas alignment", () => {
     expect(webrtcViewerUsesCrop("webrtc")).toBe(false);
     expect(webrtcViewerUsesCrop("vnc")).toBe(false);
     expect(VIEWER_CANVAS_CLASS).toContain("object-contain");
-    expect(VIEWER_CANVAS_CLASS).toContain("max-h-full");
+    expect(VIEWER_CANVAS_CLASS).toContain("w-full");
   });
 });

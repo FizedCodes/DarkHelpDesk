@@ -6,11 +6,13 @@ export function ZoomViewport({
   className,
   children,
   onZoomChange,
+  zoomLevel,
 }: {
   enabled: boolean;
   className?: string;
   children: ReactNode;
   onZoomChange?: (zoom: number) => void;
+  zoomLevel?: number;
 }) {
   const rootRef = useRef<HTMLDivElement>(null);
   const panRef = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
@@ -24,6 +26,11 @@ export function ZoomViewport({
   useEffect(() => {
     if (!enabled) setView(resetZoomPan());
   }, [enabled]);
+
+  useEffect(() => {
+    if (zoomLevel == null) return;
+    setView((prev) => (prev.zoom === zoomLevel ? prev : { ...prev, zoom: zoomLevel, panX: zoomLevel <= 1 ? 0 : prev.panX, panY: zoomLevel <= 1 ? 0 : prev.panY }));
+  }, [zoomLevel]);
 
   useEffect(() => {
     if (lastZoom.current !== view.zoom) {

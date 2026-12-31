@@ -61,8 +61,8 @@ func TestLogRotatesWhenSizeCapExceeded(t *testing.T) {
 	Init()
 	t.Cleanup(Close)
 
-	chunk := strings.Repeat("x", 64*1024)
-	for i := 0; i < 40; i++ {
+	chunk := strings.Repeat("x", 256*1024)
+	for i := 0; i < 48; i++ {
 		Printf("%s", chunk)
 	}
 	info, err := os.Stat(Path())

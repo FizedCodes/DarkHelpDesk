@@ -409,6 +409,30 @@ func (f *SampleFIFO) EnableConceal(on bool) {
 // bounded queue instead of building a multi-second replay.
 const SampleFIFOMaxSamples = 13 * CanonicalChunkFrames * CanonicalChannels
 
+// CorrectDesktopDrift drops or holds a few frames so a fast loopback clock cannot
+// grow the FIFO. It returns the estimated drift in parts per million.
+func (f *SampleFIFO) CorrectDesktopDrift(targetSamples int) float64 {
+	if f == nil || targetSamples <= 0 {
+		return 0
+	}
+	extra := len(f.buf) - targetSamples
+	ppm := float64(extra) / float64(targetSamples) * 1_000_000
+	if extra > CanonicalChannels*2 {
+		drop := extra / 8
+		drop -= drop % CanonicalChannels
+		if drop < CanonicalChannels {
+			drop = CanonicalChannels
+		}
+		if drop > extra {
+			drop = extra - extra%CanonicalChannels
+		}
+		if drop > 0 && drop < len(f.buf) {
+			f.buf = append([]int16(nil), f.buf[drop:]...)
+		}
+	}
+	return ppm
+}
+
 func (f *SampleFIFO) Push(samples []int16) {
 	if len(samples) == 0 {
 		return

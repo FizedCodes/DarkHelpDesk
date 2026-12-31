@@ -99,6 +99,7 @@ type Server struct {
 	lastHostAt         time.Time
 	lastCaptureNs      int64
 	captureNs          map[int]int64
+	captureWaitNs      map[int]int64
 	viewerPriorityMode string
 	viewerRTTMs        float64
 	viewerDecodeMs     float64
@@ -547,9 +548,16 @@ func (s *Server) handleMessage(writer *packetWriter, msg protocol.Message) {
 		s.viewerDropped = msg.ViewerDropped
 		s.viewerFPS = msg.ViewerFPS
 		s.mu.Unlock()
+		if msg.AudioReport {
+			diag.Printf("viewer audio bufferMs=%d underruns=%d concealMs=%d resyncs=%d rtt=%.0f loss=%d", msg.AudioBufferMs, msg.AudioUnderruns, msg.AudioConcealMs, msg.AudioResyncs, msg.RTTMs, msg.PacketLoss)
+		}
 	case "processes":
 		body, _ := json.Marshal(hoststats.SampleProcesses())
 		writer.sendJSON(protocol.Message{Type: "processes", Body: string(body)})
+	case "refresh-displays":
+		if refresher, ok := s.cap.(interface{ RefreshDuplication() }); ok {
+			refresher.RefreshDuplication()
+		}
 	case "keyframe":
 		if msg.MonitorIndex != nil {
 			s.requestMonitorKeyframeReason(*msg.MonitorIndex, msg.Reason)
@@ -712,6 +720,7 @@ func (s *Server) pumpMediaSerial(writer *packetWriter, done <-chan struct{}) {
 				for _, item := range frames {
 					atomic.AddUint64(&s.counterFor(item.Index).captured, 1)
 					s.noteMonitorCaptureNs(item.Index, captureNs)
+					s.noteMonitorCaptureWait(item.Index, item.Frame.WaitNs)
 					s.noteMonitorCapture(item)
 				}
 				s.logCounters()
@@ -2079,6 +2088,22 @@ func (s *Server) noteCaptureNs(captureNs int64) {
 	s.mu.Unlock()
 }
 
+func (s *Server) noteMonitorCaptureWait(index int, waitNs int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.captureWaitNs == nil {
+		s.captureWaitNs = map[int]int64{}
+	}
+	s.captureWaitNs[index] = waitNs
+}
+
+func (s *Server) monitorCaptureWaitNs(index int) int64 {
+	if s.captureWaitNs == nil {
+		return 0
+	}
+	return s.captureWaitNs[index]
+}
+
 func (s *Server) noteMonitorCaptureNs(index int, captureNs int64) {
 	s.mu.Lock()
 	if s.captureNs == nil {
@@ -2128,7 +2153,8 @@ func (s *Server) noteMonitorSentStats(index, bytes int, encodeNs, convertNs, sha
 		Encoded:    true,
 		Sent:       true,
 		Bytes:      bytes,
-		CaptureNs:  captureNs,
+		CaptureNs:     captureNs,
+		CaptureWaitNs: s.monitorCaptureWaitNs(index),
 		ConvertNs:  convertNs,
 		ShareNs:    shareNs,
 		EncodeNs:   encodeNs,
@@ -2223,7 +2249,7 @@ func (s *Server) attachDiag(msg *protocol.Message) {
 		if snap.Idle {
 			continue
 		}
-		streamerMs += StreamerStageMs(snap.CaptureMs, snap.ConvertMs, snap.EncodeMs)
+		streamerMs += StreamerWorkMs(snap.CaptureMs, snap.CaptureWaitMs, snap.ConvertMs, snap.EncodeMs)
 		activeStages++
 	}
 	if activeStages > 0 {

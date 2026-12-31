@@ -9,7 +9,8 @@ const diagWindow = 3 * time.Second
 
 // StageSample is one captured/encoded/sent observation for a monitor.
 type StageSample struct {
-	CaptureNs  int64
+	CaptureNs     int64
+	CaptureWaitNs int64
 	ConvertNs  int64
 	ShareNs    int64
 	EncodeNs   int64
@@ -51,7 +52,8 @@ func (r *rollingStage) trim(now time.Time) {
 
 // StageWindow is the 2–5 s diagnostic summary for one monitor.
 type StageWindow struct {
-	CaptureMs   float64 `json:"captureMs"`
+	CaptureMs     float64 `json:"captureMs"`
+	CaptureWaitMs float64 `json:"captureWaitMs,omitempty"`
 	ConvertMs   float64 `json:"convertMs"`
 	ShareMs     float64 `json:"shareMs"`
 	ConvertPath string  `json:"convertPath"`
@@ -75,12 +77,13 @@ func (r *rollingStage) snapshot(now time.Time) StageWindow {
 		out.Idle = true
 		return out
 	}
-	var capture, convert, share, encode, wait []float64
+	var capture, captureWait, convert, share, encode, wait []float64
 	var bytes int
 	for _, sample := range r.samples {
 		if sample.Captured {
 			out.Captured++
 			capture = append(capture, float64(sample.CaptureNs)/1e6)
+			captureWait = append(captureWait, float64(sample.CaptureWaitNs)/1e6)
 		}
 		if sample.Encoded {
 			out.Encoded++
@@ -108,6 +111,7 @@ func (r *rollingStage) snapshot(now time.Time) StageWindow {
 	}
 	if out.Captured > 0 {
 		out.CaptureMs = medianMs(capture)
+		out.CaptureWaitMs = medianMs(captureWait)
 	}
 	if out.Encoded > 0 {
 		out.ConvertMs = medianMs(convert)
@@ -162,6 +166,19 @@ func StreamerStageMs(captureMs, convertMs, encodeMs float64) float64 {
 	return captureMs + convertMs + encodeMs
 }
 
+// StreamerWorkMs is the streamer verdict input after DXGI wait time is removed.
+func StreamerWorkMs(captureMs, waitMs, convertMs, encodeMs float64) float64 {
+	active := captureMs
+	if waitMs > 0 {
+		if waitMs >= active {
+			active = 0
+		} else {
+			active -= waitMs
+		}
+	}
+	return StreamerStageMs(active, convertMs, encodeMs)
+}
+
 func medianMs(values []float64) float64 {
 	if len(values) == 0 {
 		return 0
@@ -197,7 +214,7 @@ func VerdictForMonitors(snaps []StageWindow, in SlowedByInput) string {
 			continue
 		}
 		active++
-		streamer += StreamerStageMs(snap.CaptureMs, snap.ConvertMs, snap.EncodeMs)
+		streamer += StreamerWorkMs(snap.CaptureMs, snap.CaptureWaitMs, snap.ConvertMs, snap.EncodeMs)
 		wait += snap.SendWaitMs
 	}
 	if active == 0 {

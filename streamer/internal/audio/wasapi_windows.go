@@ -1094,6 +1094,10 @@ func (c *wasapiCapturer) drainCaptureLocked() {
 		} else {
 			c.loopFIFO.Push(DecodeToCanonical(desktop, c.loopFormat))
 		}
+		ppm := c.loopFIFO.CorrectDesktopDrift(CanonicalChunkFrames * CanonicalChannels * 4)
+		if ppm > 2000 || ppm < -2000 {
+			diag.Printf("desktop drift ppm=%.0f fifo=%d overflow=%d", ppm, c.loopFIFO.Len(), c.loopFIFO.Overflows)
+		}
 	}
 	if c.captureMicOn && c.micOpen {
 		micRaw, flags, err := readClient(c.micCapture, c.micFormat)

@@ -62,19 +62,19 @@ describe("streamer robustness bundle", () => {
       codec: "H.264",
       encodePath: "NVENC CPU",
       monitorPaths: { "0": "NVENC CPU", "1": "QSV CPU" },
-      streamerVersion: "1.24.7",
+      streamerVersion: "1.24.8",
       streamerHash: "abc123def456",
     });
     const line = formatLiveStats(snapshot.fps, snapshot.mbps, "H.264", { ...snapshot, viewerLayout: false });
     expect(line).toContain("58 FPS");
     expect(line).toContain("m0 58 FPS");
-    expect(line).toContain("1.24.7/abc123def456");
+    expect(line).toContain("1.24.8/abc123def456");
     expect(line).not.toContain("friend PC");
     const layout = formatLiveStats(snapshot.fps, snapshot.mbps, "H.264", { ...snapshot, viewerLayout: true, slowBy: "none" });
     expect(layout).toContain("58 FPS");
     expect(layout).not.toContain("m0 58 FPS");
     expect(layout).not.toContain("abc123def456");
-    expect(layout).toContain("slowed by none");
+    expect(layout).not.toContain("slowed by none");
   });
 
   it("keeps PR #19 ACCESS_LOST recreate, serial encode, and 60 FPS defaults", async () => {
@@ -93,7 +93,7 @@ describe("streamer robustness bundle", () => {
     expect(sessionSrc).toContain("writer.IsCongested()");
     expect(sessionSrc).toContain("targetKbps=");
     expect(sessionSrc).toContain("sentKbps=");
-    expect(version).toContain('Number = "1.24.7"');
+    expect(version).toContain('Number = "1.24.8"');
     expect(congestion).toContain("queued audio alone is not congestion");
     expect(nv12).toContain("return 60");
     expect(thread).toContain("call.setFPS");

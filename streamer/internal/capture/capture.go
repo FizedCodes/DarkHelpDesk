@@ -28,6 +28,21 @@ type Frame struct {
 	AdapterLUID   uint64
 	AdapterVendor uint32
 	GPU           GPUSurface
+	WaitNs        int64
+}
+
+// ActiveCaptureNs removes time spent waiting for the next DXGI frame.
+func ActiveCaptureNs(totalNs, waitNs int64) int64 {
+	if totalNs < 0 {
+		totalNs = 0
+	}
+	if waitNs <= 0 {
+		return totalNs
+	}
+	if waitNs >= totalNs {
+		return 0
+	}
+	return totalNs - waitNs
 }
 
 // MonitorFrame is one independently captured display.

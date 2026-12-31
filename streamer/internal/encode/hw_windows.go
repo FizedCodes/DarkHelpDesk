@@ -1392,7 +1392,7 @@ func coTaskMemFree(p uintptr) {
 
 func queryInterface(unk uintptr, iid *windows.GUID) (uintptr, error) {
 	var out uintptr
-	if hr := comCall(unk, 0, uintptr(unsafe.Pointer(iid)), uintptr(unsafe.Pointer(&out))); hr != 0 || out == 0 {
+	if hr := comCall(unk, 0, uintptr(unsafe.Pointer(iid)), uintptr(unsafe.Pointer(&out))); QueryInterfaceFailed(hr, out) {
 		return 0, fmt.Errorf("QueryInterface 0x%x", hr)
 	}
 	return out, nil

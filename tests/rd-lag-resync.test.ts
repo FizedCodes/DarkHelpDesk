@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { formatLiveStats, liveViewerStatusLabel } from "../client/src/desktopUi.js";
+import { formatLiveStats, liveViewerStatusLabel, viewerProblemPills } from "../client/src/desktopUi.js";
 import {
   DECODE_LAG_HOLD_MS,
   KEYFRAME_DEBOUNCE_MS,
@@ -115,10 +115,11 @@ describe("RD lag resync, visibility, stats, liveness, logs, and bezels", () => {
     expect(snapshot.gap).toBe(99);
     expect(snapshot.lagMs).toBe(99_000);
     expect(snapshot.decodeQueueSize).toBe(9);
-    expect(formatLiveStats(1, 0.3, "H.264", snapshot)).toContain("gap 99");
-    expect(formatLiveStats(1, 0.3, "H.264", snapshot)).toContain("lag 99000ms");
-    expect(formatLiveStats(1, 0.3, "H.264", snapshot)).toContain("q 9");
-    expect(formatLiveStats(12, 1.5, "H.264", { received: 10, decoded: 9, decodeErrors: 1 })).toContain("gap 1");
+    expect(formatLiveStats(1, 0.3, "H.264", snapshot)).toContain("rx 213377");
+    expect(formatLiveStats(1, 0.3, "H.264", snapshot)).not.toContain("gap 99");
+    expect(viewerProblemPills(snapshot).map((pill) => pill.label)).toContain("Frame gaps 99");
+    expect(viewerProblemPills({ ...snapshot, lagMs: 120 }).some((pill) => pill.label.startsWith("Lag "))).toBe(true);
+    expect(formatLiveStats(12, 1.5, "H.264", { received: 10, decoded: 9, decodeErrors: 1 })).toContain("rx 10");
   });
 
   it("does not treat a steady decode gap as healthy Live", () => {
