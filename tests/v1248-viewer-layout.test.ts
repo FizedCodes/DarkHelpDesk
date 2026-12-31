@@ -270,10 +270,10 @@ describe("v1.24.8 viewer layout, scroll room, and zoom hold", () => {
     expect(session).toContain("Date.now() - audioReportAt >= 10000");
   });
 
-  it("bumps the viewer to 1.24.10", async () => {
-    expect(APP_VERSION).toBe("1.24.10");
+  it("bumps the viewer to 1.24.11", async () => {
+    expect(APP_VERSION).toBe("1.24.11");
     const version = await readFile(path.join(root, "streamer/internal/version/version.go"), "utf8");
-    expect(version).toContain('Number = "1.24.10"');
+    expect(version).toContain('Number = "1.24.11"');
   });
 
   it("keeps the player under the viewport minus the bottom margin and the controls in two bars", async () => {
@@ -284,7 +284,7 @@ describe("v1.24.8 viewer layout, scroll room, and zoom hold", () => {
     expect(capped.height).toBeLessThanOrEqual(710);
     expect(capped.height).toBeGreaterThan(600);
     const topBar = page.slice(page.indexOf("className=\"rd-top-bar"), page.indexOf("{mobile && controlsOpen"));
-    for (const label of ["Refresh", "Zoom out", "Zoom in", "Zoom mode", "Fullscreen", "FPS", "Audio Mixer", "Fit", "Single", "Dual"]) {
+    for (const label of ["Refresh", "Zoom out", "Zoom in", "Zoom mode", "Fullscreen", "FPS", "Audio Mixer", "Theater", "Single", "Dual"]) {
       expect(topBar).toContain(label);
     }
     const remoteBar = page.slice(page.indexOf('className="rd-remote-bar'), page.indexOf('className="desktop-scroll-room'));

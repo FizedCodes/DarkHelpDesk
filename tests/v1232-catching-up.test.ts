@@ -95,6 +95,6 @@ describe("v1.23.2 catching-up resume loop", () => {
         lastForcedAt: 8_000,
       }).force,
     ).toBe(false);
-    expect(APP_VERSION).toBe("1.24.10");
+    expect(APP_VERSION).toBe("1.24.11");
   });
 });

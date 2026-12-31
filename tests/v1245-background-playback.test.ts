@@ -90,11 +90,11 @@ describe("v1.24.7 background playback", () => {
   });
 
   it("bumps the app and streamer to 1.24.7 and uses worker heartbeats", async () => {
-    expect(APP_VERSION).toBe("1.24.10");
+    expect(APP_VERSION).toBe("1.24.11");
     const version = await readFile(path.join(root, "streamer/internal/version/version.go"), "utf8");
     const session = await readFile(path.join(root, "client/src/webrtcSession.ts"), "utf8");
     const page = await readFile(path.join(root, "client/src/pages/DesktopPage.tsx"), "utf8");
-    expect(version).toContain('Number = "1.24.10"');
+    expect(version).toContain('Number = "1.24.11"');
     expect(session).toContain("startViewerHeartbeat");
     expect(session).toContain("channel.send(text)");
     expect(page).toContain("Speaker mute");

@@ -51,7 +51,7 @@ describe("independent per-monitor Remote Desktop streams", () => {
     expect(point).toEqual({ x: 2880, y: 540 });
   });
 
-  it("removes Sharp Text, constrains the viewer height, and keeps StageLoader outside the canvas", async () => {
+  it("removes Sharp Text, constrains the viewer height, and overlays StageLoader on the player", async () => {
     const page = await readFile(path.join(root, "client/src/pages/DesktopPage.tsx"), "utf8");
     const css = await readFile(path.join(root, "client/src/index.css"), "utf8");
     const session = await readFile(path.join(root, "client/src/webrtcSession.ts"), "utf8");
@@ -60,13 +60,13 @@ describe("independent per-monitor Remote Desktop streams", () => {
     expect(page).toContain("desktop-page-scroll");
     expect(page).toContain("desktop-stage-fit-window");
     expect(page).toContain("desktop-stage");
-    const loaderAt = page.indexOf("desktop-stage-loader");
+    const loaderAt = page.indexOf('className="desktop-stage-loader"');
     const stageAt = page.indexOf("ref={stageRef}");
     expect(loaderAt).toBeGreaterThan(0);
-    expect(stageAt).toBeGreaterThan(loaderAt);
+    expect(loaderAt).toBeGreaterThan(stageAt);
     expect(page.slice(stageAt, stageAt + 800)).not.toContain("StageLoader");
     expect(css).toContain(".desktop-stage-loader");
-    expect(css).not.toMatch(/\.desktop-stage-loader \{[^}]*position: absolute;/s);
+    expect(css).toMatch(/\.desktop-stage-loader \{[^}]*position: absolute;/s);
     expect(session).toContain("monitorDecoders");
     expect(session).toContain("canvasForMonitor");
     expect(session).toContain('data-monitor-id="${id}"');

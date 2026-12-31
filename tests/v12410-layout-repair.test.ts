@@ -28,7 +28,7 @@ function inOrder(slice: string, needles: string[]): void {
   }
 }
 
-describe("v1.24.10 Remote Desktop layout", () => {
+describe("v1.24.11 Remote Desktop layout", () => {
   it("puts each control in exactly one bar, in the agreed order", async () => {
     const page = await readPage();
     const topBar = between(page, 'className="rd-top-bar', "{mobile && controlsOpen");
@@ -39,13 +39,14 @@ describe("v1.24.10 Remote Desktop layout", () => {
       'label="Zoom mode"',
       'label="Zoom in"',
       'label="Zoom out"',
-      'label="Fit"',
+      'label="Theater"',
       'label="Fullscreen"',
       'aria-label="FPS"',
-      "`Display ${index + 1}`",
+      'aria-label="Display"',
       'label="Single"',
       'label="Dual"',
       'label="Audio Mixer"',
+      'label="More"',
     ]);
     inOrder(remoteBar, [
       'aria-label="Quality"',
@@ -64,15 +65,19 @@ describe("v1.24.10 Remote Desktop layout", () => {
     expect(remoteBar).not.toContain("Audio Mixer");
   });
 
-  it("drops the unlisted controls from the bars and has no More menu", async () => {
+  it("keeps the controls dropped in 1.24.10 in the More menu, and off the bars", async () => {
     const page = await readPage();
     const topBar = between(page, 'className="rd-top-bar', "{mobile && controlsOpen");
+    const menu = between(page, 'className={`rd-more-menu ', "{mobile && controlsOpen");
+    for (const item of ["Pop out", "Pop-out (PiP)", "Preview", "Reset zoom", "WebRTC", "VNC", "Priority: ", "Bottom margin", "2 in (190 px)"]) {
+      expect(menu, item).toContain(item);
+    }
+    expect(menu).toContain("max={BOTTOM_MARGIN_MAX_PX}");
     const remoteBar = between(page, 'className="rd-remote-bar', 'className="desktop-scroll-room');
     for (const removed of ["Bottom margin", "2 in", "Pop out", "Pop-out (PiP)", "Reset zoom", "Priority", "Preview"]) {
-      expect(topBar).not.toContain(removed);
       expect(remoteBar).not.toContain(removed);
     }
-    expect(page).not.toContain("More menu");
+    expect(topBar).not.toContain('label="Fit"');
   });
 
   it("moves the status and problem pills onto the player as a floating overlay", async () => {
@@ -91,7 +96,7 @@ describe("v1.24.10 Remote Desktop layout", () => {
   it("styles the bars as comfortable icon chips with a tighter size on narrow windows", async () => {
     const css = await readFile(path.join(root, "client/src/index.css"), "utf8");
     expect(css).toMatch(/\.rd-chip \{[^}]*height:\s*2\.25rem/s);
-    expect(css).toMatch(/@media \(max-width: 1500px\) \{[^}]*\.rd-chip \{[^}]*padding:\s*0 0\.45rem/s);
+    expect(css).toMatch(/@media \(max-width: 1500px\) \{[^}]*\.rd-chip \{[^}]*padding:\s*0 0\.4rem/s);
     expect(css).toMatch(/\.desktop-toolbar \.rd-chip,\s*\.desktop-toolbar \.rd-chip-field \.input \{[^}]*font-size:\s*0\.6875rem/s);
     expect(css).toMatch(/\.rd-stage-overlay \{[^}]*pointer-events:\s*none/s);
     expect(css).toMatch(/\.desktop-page\.rd-player-first > \.rd-top-bar \{[^}]*order:\s*-1/s);
@@ -100,14 +105,15 @@ describe("v1.24.10 Remote Desktop layout", () => {
 
   it("sizes each preview tile to its image, with no empty space above or below", async () => {
     const page = await readPage();
-    expect(page).toContain('className="absolute inset-0 z-10 flex items-start overflow-x-auto overflow-y-hidden"');
+    expect(page).toContain('className="absolute inset-0 z-10 flex items-stretch overflow-hidden"');
     expect(page).toContain('className="absolute inset-0 h-full w-full object-contain"');
-    expect(page).toContain("aspectRatio: `${item.width || 16} / ${item.height || 9}`");
+    expect(page).toContain("style={{ flex: `${(item.width || 16) / (item.height || 9)} 1 0` }}");
+    expect(page).toContain('className="relative h-full min-w-0 overflow-hidden bg-[#10161f]"');
   });
 
   it("shows only the selected display in the preview when one display is picked", async () => {
     const page = await readPage();
-    expect(page).toContain('const hidden = monitor !== "all" && all.some((row) => row.id === monitor) && item.id !== monitor;');
+    expect(page).toContain('const hidden = monitor !== "all" && previewTiles.some((row) => row.item.id === monitor) && item.id !== monitor;');
     expect(page).toContain("if (hidden) return null;");
   });
 
@@ -133,8 +139,8 @@ describe("v1.24.10 Remote Desktop layout", () => {
   it("removes the stage frame and the preview padding, gap and borders on the desktop tab", async () => {
     const page = await readFile(path.join(root, "client/src/pages/DesktopPage.tsx"), "utf8");
     expect(page).toContain('className={`${mobile ? "panel" : ""} desktop-stage relative');
-    expect(page).toContain('className="absolute inset-0 z-10 flex items-start overflow-x-auto overflow-y-hidden">');
-    expect(page).toContain('className="relative min-w-0 flex-1 self-start overflow-hidden bg-[#10161f]"');
+    expect(page).toContain('className="absolute inset-0 z-10 flex items-stretch overflow-hidden">');
+    expect(page).toContain('className="relative h-full min-w-0 overflow-hidden bg-[#10161f]"');
     expect(page).not.toContain('"relative min-w-[280px] flex-1 overflow-hidden rounded border border-[#3d4b61] bg-[#10161f]"');
     expect(page).toContain("setStageTop(Math.round(node.getBoundingClientRect().top + scrollOffsetAbove(node)));");
   });
@@ -156,9 +162,9 @@ describe("v1.24.10 Remote Desktop layout", () => {
     expect(size.width).toBeLessThan(1897);
   });
 
-  it("bumps the app and streamer to 1.24.10", async () => {
-    expect(APP_VERSION).toBe("1.24.10");
+  it("bumps the app and streamer to 1.24.11", async () => {
+    expect(APP_VERSION).toBe("1.24.11");
     const version = await readFile(path.join(root, "streamer/internal/version/version.go"), "utf8");
-    expect(version).toContain('Number = "1.24.10"');
+    expect(version).toContain('Number = "1.24.11"');
   });
 });
