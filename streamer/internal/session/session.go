@@ -833,7 +833,6 @@ func (s *Server) pumpMediaSerial(writer *packetWriter, done <-chan struct{}) {
 					width, height = mon.Frame.GPU.Width, mon.Frame.GPU.Height
 				}
 				encoder := s.encoderFor(mon.Index, forceJPEG)
-				encode.NoteCapture(encoder)
 				encode.SetGPUConvert(encoder, flags.Current().GPUConvert)
 				encode.SetZeroCopy(encoder, flags.Current().ZeroCopy && !s.monitorReadback(mon.Index))
 				if mon.Frame.AdapterLUID != 0 {
@@ -890,6 +889,7 @@ func (s *Server) pumpMediaSerial(writer *packetWriter, done <-chan struct{}) {
 					encoder.RequestKeyframe()
 					s.requestMonitorKeyframe(mon.Index)
 				}
+				encode.NoteCapture(encoder)
 				encodeStarted := time.Now()
 				needScale := width != srcW || height != srcH
 				encoded, err := encoder.Encode(width, height, bgra, quality)
@@ -1081,6 +1081,9 @@ func (s *Server) maybeResetKeyframeStall(index int, encoder encode.Encoder) {
 	if !waiting || since.IsZero() || time.Since(since) < 2*time.Second {
 		return
 	}
+	if encode.RecoveryBusy(encoder) {
+		return
+	}
 	diag.Printf("keyframe stall mon=%d reset encoder after 2s", index)
 	encode.ResetEncoder(encoder)
 	encoder.RequestKeyframe()
@@ -1100,7 +1103,7 @@ func (s *Server) monitorReadback(index int) bool {
 
 func (s *Server) noteEncodeFallback(index int, encoder encode.Encoder, gpu capture.GPUSurface, encoded encode.Encoded, err error) {
 	reason := encode.FallbackReason(encoder)
-	zeroCopyFailed := encode.ZeroCopyFailed(encoder) || (gpu.Valid() && err != nil)
+	zeroCopyFailed := encode.ZeroCopyFailed(encoder)
 	if reason != "" || zeroCopyFailed {
 		s.mu.Lock()
 		if s.fallbackReason == nil {
@@ -1113,7 +1116,8 @@ func (s *Server) noteEncodeFallback(index int, encoder encode.Encoder, gpu captu
 		}
 		s.mu.Unlock()
 	}
-	if gpu.Valid() && zeroCopyFailed {
+	path := encode.EncoderPath(encoder)
+	if gpu.Valid() && (zeroCopyFailed || path == "SW" || path == "JPEG") {
 		capture.SetMonitorZeroCopy(s.cap, index, false)
 		diag.Printf("zero-copy mon=%d fell back to readback: %v", index, err)
 		s.mu.Lock()

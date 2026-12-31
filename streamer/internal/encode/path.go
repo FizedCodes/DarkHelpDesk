@@ -92,6 +92,14 @@ func ResetEncoder(enc Encoder) {
 	}
 }
 
+// RecoveryBusy reports whether a watchdog or keyframe reset is already running.
+func RecoveryBusy(enc Encoder) bool {
+	if reporter, ok := enc.(interface{ RecoveryBusy() bool }); ok {
+		return reporter.RecoveryBusy()
+	}
+	return false
+}
+
 // ZeroCopyFailed reports whether this monitor already left the GPU zero-copy path.
 func ZeroCopyFailed(enc Encoder) bool {
 	if reporter, ok := enc.(interface{ ZeroCopyFailed() bool }); ok {

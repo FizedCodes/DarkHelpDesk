@@ -177,6 +177,12 @@ func (e *threadEncoder) ResetEncoder() {
 	}
 }
 
+func (e *threadEncoder) PrepareSoftware() {
+	if prep, ok := e.inner.(interface{ PrepareSoftware() }); ok {
+		prep.PrepareSoftware()
+	}
+}
+
 func (e *threadEncoder) EncodeCaptured(width, height int, bgra []byte, texture, device uintptr, quality int, needScale bool) (Encoded, error) {
 	reply := make(chan encodeResult, 1)
 	select {

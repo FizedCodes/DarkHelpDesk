@@ -81,6 +81,7 @@ type mfEncoder struct {
 	zeroCopyEnabled   bool
 	zeroCopyActive    bool
 	d3dOwned          bool
+	softwareOnly      bool
 }
 
 func (e *mfEncoder) SetLowData(lowData bool) {
@@ -236,7 +237,7 @@ func openSoftwareH264Encoder() (Encoder, error) {
 		if err := mfStartup(); err != nil {
 			return nil, err
 		}
-		enc := &mfEncoder{}
+		enc := &mfEncoder{softwareOnly: true}
 		transform, err := activateSoftwareH264()
 		if err != nil {
 			mfShutdown()
@@ -265,8 +266,9 @@ func (e *mfEncoder) openTransform() error {
 	var transform uintptr
 	var err error
 	hardware := false
-	if UseSoftwareH264(e.hwFailed) {
+	if e.softwareOnly || UseSoftwareH264(e.hwFailed) {
 		transform, err = activateSoftwareH264()
+		hardware = false
 	} else {
 		transform, err = e.activateHardwareH264()
 		hardware = err == nil
@@ -446,6 +448,32 @@ func (e *mfEncoder) ResetEncoder() {
 	e.forceKey = true
 	e.sps, e.pps = nil, nil
 	e.needInputTimeouts = 0
+	e.width, e.height = 0, 0
+	if e.softwareOnly || !e.hardware {
+		e.releaseD3D()
+		e.hardware = false
+	}
+}
+
+func (e *mfEncoder) PrepareSoftware() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.softwareOnly = true
+	e.hardware = false
+	e.zeroCopyEnabled = false
+	e.gpuConvertEnabled = false
+	e.releaseD3D()
+	if e.events != 0 {
+		release(e.events)
+		e.events = 0
+	}
+	if e.transform != 0 {
+		release(e.transform)
+		e.transform = 0
+	}
+	e.width, e.height = 0, 0
+	e.forceKey = true
+	e.sps, e.pps = nil, nil
 }
 
 func (e *mfEncoder) Codec() string { return "h264" }

@@ -123,15 +123,8 @@ func TestGPUConvert601BufferingDoesNotResetConsecutiveFailures(t *testing.T) {
 	if enc.fails < 1 {
 		t.Fatalf("buffering cleared the failure count: %+v fails=%d", out, enc.fails)
 	}
-	deadline := time.Now().Add(time.Second)
-	for time.Now().Before(deadline) && !enc.usingSoftware {
-		if _, err := enc.Encode(8, 8, bgra, 6); err != nil {
-			t.Fatal(err)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	if !enc.usingSoftware {
-		t.Fatalf("buffering after a hardware failure must reach software fallback within about 1s, fails=%d", enc.fails)
+	if enc.usingSoftware {
+		t.Fatal("one failure plus buffering must not cascade to software")
 	}
 }
 
@@ -162,10 +155,22 @@ func TestEncodeWatchdogStepsDownWhenCaptureAdvancesWithoutOutput(t *testing.T) {
 	if _, err := enc.Encode(8, 8, bgra, 6); err != nil {
 		t.Fatal(err)
 	}
-	enc.watchStarted = time.Now().Add(-1600 * time.Millisecond)
+	now := time.Now()
+	enc.clock = func() time.Time { return now }
+	enc.watchStarted = now.Add(-1600 * time.Millisecond)
+	enc.graceUntil = now.Add(-time.Millisecond)
 	enc.NoteCapture()
 	if !enc.Watchdog() {
-		t.Fatal("watchdog must fire when captured frames advance without encoded output for 1.5s")
+		t.Fatal("watchdog must fire when submitted frames advance without encoded output after grace")
+	}
+	if enc.usingSoftware {
+		t.Fatal("the first watchdog must reset the same level, not step down")
+	}
+	now = now.Add(1600 * time.Millisecond)
+	enc.graceUntil = now.Add(-time.Millisecond)
+	enc.NoteCapture()
+	if !enc.Watchdog() {
+		t.Fatal("a silent level after reset must be allowed to step down")
 	}
 	out, err := enc.Encode(8, 8, bgra, 6)
 	if err != nil {

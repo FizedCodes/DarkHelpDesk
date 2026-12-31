@@ -318,7 +318,6 @@ func (s *Server) encodeAndSendMonitor(writer *packetWriter, mon capture.MonitorF
 		needScale = low && width > encode.MonitorMaxWidth(low)
 	}
 	encoder := s.encoderFor(mon.Index, forceJPEG)
-	encode.NoteCapture(encoder)
 	encode.SetGPUConvert(encoder, flags.Current().GPUConvert)
 	encode.SetZeroCopy(encoder, flags.Current().ZeroCopy && !s.monitorReadback(mon.Index))
 	if mon.Frame.AdapterLUID != 0 {
@@ -374,6 +373,7 @@ func (s *Server) encodeAndSendMonitor(writer *packetWriter, mon capture.MonitorF
 		encoder.RequestKeyframe()
 		s.requestMonitorKeyframe(mon.Index)
 	}
+	encode.NoteCapture(encoder)
 	encodeStarted := time.Now()
 	encoded, err := encodeCaptured(encoder, width, height, bgra, mon.Frame.GPU, quality, needScale)
 	s.noteEncodeFallback(mon.Index, encoder, mon.Frame.GPU, encoded, err)

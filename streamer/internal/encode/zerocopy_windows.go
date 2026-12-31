@@ -15,8 +15,8 @@ import (
 func (e *mfEncoder) EncodeCaptured(width, height int, bgra []byte, texture, device uintptr, quality int, needScale bool) (Encoded, error) {
 	aware := e.transform != 0 && transformD3D11Aware(e.transform)
 	want := SelectZeroCopy(ZeroCopyInput{
-		FlagOn:         e.zeroCopyEnabled,
-		Hardware:       e.hardware,
+		FlagOn:         e.zeroCopyEnabled && !e.softwareOnly,
+		Hardware:       e.hardware && !e.softwareOnly,
 		D3D11Aware:     aware || e.transform == 0,
 		HaveGPUTexture: texture != 0 && device != 0,
 		NeedScale:      needScale,

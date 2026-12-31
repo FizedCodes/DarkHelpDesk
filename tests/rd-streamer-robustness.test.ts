@@ -25,13 +25,14 @@ describe("streamer robustness bundle", () => {
   it("walks the encoder fallback ladder and retries H.264 after JPEG", async () => {
     const ladder = await readFile(path.join(root, "streamer/internal/encode/ladder.go"), "utf8");
     const encode = await readFile(path.join(root, "streamer/internal/encode/encode.go"), "utf8");
+    const policy = await readFile(path.join(root, "streamer/internal/encode/fallback_policy.go"), "utf8");
     expect(ladder).toContain("RungMatchedHWCPU");
     expect(ladder).toContain("RungOtherHWCPU");
     expect(ladder).toContain("RungSoftware");
     expect(ladder).toContain("RungJPEG");
     expect(ladder).toContain("jpegRetryAfter     = 45 * time.Second");
     expect(encode).toContain("maybeRetryH264Locked");
-    expect(encode).toContain("falling back after");
+    expect(policy).toContain("software H.264 -> JPEG");
   });
 
   it("gives each monitor a bandwidth budget and caps JPEG fallback", async () => {
@@ -61,13 +62,13 @@ describe("streamer robustness bundle", () => {
       codec: "H.264",
       encodePath: "NVENC CPU",
       monitorPaths: { "0": "NVENC CPU", "1": "QSV CPU" },
-      streamerVersion: "1.24.1",
+      streamerVersion: "1.24.2",
       streamerHash: "abc123def456",
     });
     const line = formatLiveStats(snapshot.fps, snapshot.mbps, "H.264", { ...snapshot, viewerLayout: false });
     expect(line).toContain("58 FPS");
     expect(line).toContain("m0 58 FPS");
-    expect(line).toContain("1.24.1/abc123def456");
+    expect(line).toContain("1.24.2/abc123def456");
     expect(line).not.toContain("friend PC");
     const layout = formatLiveStats(snapshot.fps, snapshot.mbps, "H.264", { ...snapshot, viewerLayout: true, slowBy: "none" });
     expect(layout).toContain("58 FPS");
@@ -92,7 +93,7 @@ describe("streamer robustness bundle", () => {
     expect(sessionSrc).toContain("writer.IsCongested()");
     expect(sessionSrc).toContain("targetKbps=");
     expect(sessionSrc).toContain("sentKbps=");
-    expect(version).toContain('Number = "1.24.1"');
+    expect(version).toContain('Number = "1.24.2"');
     expect(congestion).toContain("queued audio alone is not congestion");
     expect(nv12).toContain("return 60");
     expect(thread).toContain("call.setFPS");

@@ -1,6 +1,9 @@
 package encode
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 type bufferingEncoder struct{}
 
@@ -91,7 +94,13 @@ func TestHardwareTimeoutFallsBackToSoftwareH264(t *testing.T) {
 }
 
 func TestTransientH264FailureDoesNotFlipToJPEG(t *testing.T) {
-	enc := &fallbackEncoder{hardware: failingEncoder{err: errString("ProcessInput 0x800401F0")}, software: jpegEncoder{}}
+	enc := &fallbackEncoder{
+		hardware:     failingEncoder{err: errString("ProcessInput 0x800401F0")},
+		softwareH264: failingEncoder{err: errString("software ProcessInput failed")},
+		software:     jpegEncoder{},
+	}
+	now := time.Now()
+	enc.clock = func() time.Time { return now }
 	bgra := make([]byte, 8*8*4)
 	out, err := enc.Encode(8, 8, bgra, 6)
 	if err != nil {
@@ -103,10 +112,14 @@ func TestTransientH264FailureDoesNotFlipToJPEG(t *testing.T) {
 	if enc.Reason() == "" {
 		t.Fatal("expected HRESULT reason to be recorded")
 	}
-	for i := 0; i < jpegFallbackAfter; i++ {
+	for i := 0; i < 8; i++ {
+		now = now.Add(2 * time.Second)
 		out, err = enc.Encode(8, 8, bgra, 6)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if enc.usingJPEG {
+			break
 		}
 	}
 	if !out.JPEG || enc.Codec() != "jpeg" {
@@ -155,12 +168,12 @@ func TestH264WidthStepDownAvoidsJPEG(t *testing.T) {
 }
 
 func TestJPEGFallbackResetsOnQualityChange(t *testing.T) {
-	hw := &recoveringEncoder{failsLeft: jpegFallbackAfter}
+	hw := &recoveringEncoder{failsLeft: 2}
 	enc := &fallbackEncoder{hardware: hw, software: jpegEncoder{}}
 	bgra := make([]byte, 8*8*4)
 	var out Encoded
 	var err error
-	for i := 0; i < jpegFallbackAfter; i++ {
+	for i := 0; i < 4; i++ {
 		out, err = enc.Encode(8, 8, bgra, 6)
 		if err != nil {
 			t.Fatal(err)
