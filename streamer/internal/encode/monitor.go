@@ -38,8 +38,11 @@ type MonitorActivity struct {
 }
 
 const (
-	activeBitrateShare = 0.80
-	idleBitrateShare   = 0.20
+	activeBitrateShare     = 0.80
+	idleBitrateShare       = 0.20
+	cursorActiveShare      = 0.70
+	cursorIdleKeepalive    = 0.08
+	cursorBusyInactiveRest = 0.30
 )
 
 // AllocateMonitorBitrateShares splits the Quality bitrate budget across monitors.
@@ -82,6 +85,74 @@ func AllocateMonitorBitrateShares(monitors []MonitorActivity) []float64 {
 			shares[i] = activeEach
 		} else {
 			shares[i] = idleEach
+		}
+	}
+	return shares
+}
+
+// AllocateCursorBitrateShares gives the cursor's monitor the larger share of the
+// quality total. Idle monitors keep only a keepalive slice. Single-monitor view
+// returns a full share for the selected display.
+func AllocateCursorBitrateShares(count, active int, idle []bool, allView bool) []float64 {
+	if count <= 0 {
+		return nil
+	}
+	shares := make([]float64, count)
+	if count == 1 || !allView {
+		for i := range shares {
+			shares[i] = 1
+		}
+		return shares
+	}
+	if active < 0 || active >= count {
+		active = 0
+	}
+	busyOthers := 0
+	idleOthers := 0
+	for i := 0; i < count; i++ {
+		if i == active {
+			continue
+		}
+		if i < len(idle) && idle[i] {
+			idleOthers++
+		} else {
+			busyOthers++
+		}
+	}
+	if busyOthers == 0 && idleOthers == 0 {
+		shares[active] = 1
+		return shares
+	}
+	idleEach := 0.0
+	if idleOthers > 0 {
+		idleEach = cursorIdleKeepalive
+		if idleEach*float64(idleOthers) > 0.20 {
+			idleEach = 0.20 / float64(idleOthers)
+		}
+	}
+	remain := 1 - idleEach*float64(idleOthers)
+	if busyOthers == 0 {
+		shares[active] = remain
+		for i := 0; i < count; i++ {
+			if i != active {
+				shares[i] = idleEach
+			}
+		}
+		return shares
+	}
+	activeShare := cursorActiveShare
+	if activeShare > remain {
+		activeShare = remain * 0.70
+	}
+	otherEach := (remain - activeShare) / float64(busyOthers)
+	for i := 0; i < count; i++ {
+		switch {
+		case i == active:
+			shares[i] = activeShare
+		case i < len(idle) && idle[i]:
+			shares[i] = idleEach
+		default:
+			shares[i] = otherEach
 		}
 	}
 	return shares

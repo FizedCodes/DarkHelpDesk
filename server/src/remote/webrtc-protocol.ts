@@ -60,6 +60,14 @@ export interface StreamerMessage {
   mics?: Array<{ id: string; name: string }>;
   outputs?: Array<{ id: string; name: string }>;
   monitors?: Array<{ id: string; name: string; x: number; y: number; width: number; height: number; primary: boolean }>;
+  encodePath?: string;
+  capturePath?: string;
+  streamerVersion?: string;
+  streamerHash?: string;
+  monitorPaths?: Record<string, string>;
+  activeMonitor?: number;
+  fpsCap?: Record<string, number>;
+  idle?: Record<string, boolean>;
 }
 
 export function encodePacket(kind: number, payload: Buffer): Buffer {

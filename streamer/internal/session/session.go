@@ -65,6 +65,13 @@ type Server struct {
 	monitorLUID  map[int]uint64
 	bytesWindow  map[int]uint64
 	targetKbps   map[int]int
+	activeTrack  *capture.ActiveMonitorTracker
+	hostActive   int
+	fpsCap       map[int]int
+	idleMon      map[int]bool
+	lastActive   int
+	lastFPSCap   string
+	lastIdle     string
 	mu           sync.Mutex
 	writeMu      sync.Mutex
 	running      bool
@@ -124,6 +131,10 @@ func New(opt Options) (*Server, error) {
 		monitorLUID: map[int]uint64{},
 		bytesWindow: map[int]uint64{},
 		targetKbps:  map[int]int{},
+		activeTrack: capture.NewActiveMonitorTracker(),
+		fpsCap:      map[int]int{},
+		idleMon:     map[int]bool{},
+		lastActive:  -1,
 		idleExit:    func() { os.Exit(0) },
 	}, nil
 }
@@ -252,7 +263,7 @@ func (s *Server) logCounters() {
 			s.bytesWindow[index] = 0
 		}
 		s.mu.Unlock()
-		diag.Printf("video mon=%d captured=%d encoded=%d sent=%d dropped=%d bytes=%d skipCongest=%d skipIdle=%d skipReplace=%d idleRefresh=%d targetKbps=%d sentKbps=%d", index, item.captured, item.encoded, item.sent, item.dropped, item.bytes, item.skipCongest, item.skipIdle, item.skipReplace, item.idleRefresh, target, sentKbps)
+		diag.Printf("video mon=%d captured=%d encoded=%d sent=%d dropped=%d bytes=%d skipCongest=%d skipIdle=%d skipReplace=%d idleRefresh=%d targetKbps=%d sentKbps=%d activeMonitor=%d fpsCap=%d idle=%v", index, item.captured, item.encoded, item.sent, item.dropped, item.bytes, item.skipCongest, item.skipIdle, item.skipReplace, item.idleRefresh, target, sentKbps, s.currentActiveMonitor(), s.monitorFPSCapValue(index), s.monitorIdleValue(index))
 	}
 }
 
@@ -304,6 +315,9 @@ func (s *Server) handleViewer(conn net.Conn, firstKind byte, firstPayload []byte
 		EncodePath:      s.EncodePath(),
 		CapturePath:     s.CapturePath(),
 		MonitorPaths:    s.monitorPathMap(),
+		ActiveMonitor:   s.activeMonitorPtr(),
+		FPSCap:          s.fpsCapMap(),
+		Idle:            s.idleMap(),
 	})
 	s.refreshMixer()
 	done := make(chan struct{})
@@ -574,6 +588,7 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 			}
 			frames, err := s.cap.CaptureMonitors(monitor)
 			if err == nil {
+				s.observeActiveMonitor(writer)
 				for _, item := range frames {
 					atomic.AddUint64(&s.counterFor(item.Index).captured, 1)
 					s.noteMonitorCapture(item)
@@ -653,16 +668,27 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 			forceJPEG := s.forceJPEG
 			s.mu.Unlock()
 			now := time.Now()
-			activity := make([]encode.MonitorActivity, len(item.frames))
+			allView := AllMonitorView(item.monitor)
+			activeIndex := s.currentActiveMonitor()
+			idleFlags := make([]bool, 0, len(item.frames))
+			indexPos := map[int]int{}
 			for i, mon := range item.frames {
 				pending := s.keyframePending(mon.Index) || s.monitorNeedsKeyframe(mon.Index)
 				dirty := mon.Frame.Dirty || s.monitorPendingDirty(mon.Index)
 				idle := s.monitorIdleRefreshDue(mon.Index, now)
 				encodeNow := capture.ShouldEncodeMonitorEx(dirty, s.monitorSent(mon.Index), pending, s.monitorPendingDirty(mon.Index), idle)
-				activity[i] = encode.MonitorActivity{Active: encodeNow && dirty}
-				s.setMonitorActive(mon.Index, activity[i].Active)
+				s.setMonitorActive(mon.Index, encodeNow && dirty)
+				s.setMonitorIdle(mon.Index, !dirty && s.monitorIdleNow(mon.Index))
+				s.setMonitorFPSCap(mon.Index, MonitorFPSCap(allView, mon.Index, activeIndex, item.fps, InactiveFPSCap))
+				idleFlags = append(idleFlags, !dirty && s.monitorIdleNow(mon.Index))
+				indexPos[mon.Index] = i
 			}
-			shares := encode.AllocateMonitorBitrateShares(activity)
+			activePos := 0
+			if pos, ok := indexPos[activeIndex]; ok {
+				activePos = pos
+			}
+			shares := encode.AllocateCursorBitrateShares(len(item.frames), activePos, idleFlags, allView)
+			s.publishActiveState(writer)
 			hybrid := false
 			seenLUID := map[uint64]bool{}
 			for _, mon := range item.frames {
@@ -685,6 +711,13 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 				idle := s.monitorIdleRefreshDue(mon.Index, now)
 				if !capture.ShouldEncodeMonitorEx(dirty, s.monitorSent(mon.Index), pending, s.monitorPendingDirty(mon.Index), idle) {
 					atomic.AddUint64(&s.counterFor(mon.Index).skipIdle, 1)
+					continue
+				}
+				fpsCap := MonitorFPSCap(allView, mon.Index, activeIndex, item.fps, InactiveFPSCap)
+				if s.monitorSent(mon.Index) && !pending && !s.monitorEncodeDue(mon.Index, now, fpsCap) {
+					if dirty || s.monitorPendingDirty(mon.Index) {
+						s.markMonitorPendingDirty(mon.Index)
+					}
 					continue
 				}
 				if congested && !pending && s.monitorSent(mon.Index) {
@@ -949,6 +982,177 @@ func (s *Server) monitorIdleRefreshDue(index int, now time.Time) bool {
 	return s.monitorStateLocked(index).idleRefreshDue(now)
 }
 
+func (s *Server) monitorEncodeDue(index int, now time.Time, fps int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.monitorStateLocked(index).encodeDue(now, fps)
+}
+
+func (s *Server) monitorIdleNow(index int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.monitorStateLocked(index).idleNow()
+}
+
+func (s *Server) currentActiveMonitor() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.hostActive
+}
+
+func (s *Server) observeActiveMonitor(writer *packetWriter) {
+	mons := s.cap.Monitors()
+	index, ok := capture.CursorMonitorIndex(mons)
+	if !ok {
+		index, ok = capture.ForegroundMonitorIndex(mons)
+	}
+	if !ok {
+		return
+	}
+	s.mu.Lock()
+	if s.activeTrack == nil {
+		s.activeTrack = capture.NewActiveMonitorTracker()
+	}
+	active, _ := s.activeTrack.Observe(index, time.Now())
+	s.hostActive = active
+	s.mu.Unlock()
+	s.publishActiveState(writer)
+}
+
+func (s *Server) setMonitorFPSCap(index, cap int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.fpsCap == nil {
+		s.fpsCap = map[int]int{}
+	}
+	s.fpsCap[index] = cap
+}
+
+func (s *Server) setMonitorIdle(index int, idle bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.idleMon == nil {
+		s.idleMon = map[int]bool{}
+	}
+	s.idleMon[index] = idle
+}
+
+func (s *Server) monitorFPSCapValue(index int) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.fpsCap == nil {
+		return 0
+	}
+	return s.fpsCap[index]
+}
+
+func (s *Server) monitorIdleValue(index int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.idleMon[index]
+}
+
+func (s *Server) activeMonitorPtr() *int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	value := s.hostActive
+	return &value
+}
+
+func (s *Server) fpsCapMap() map[string]int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := map[string]int{}
+	for index, cap := range s.fpsCap {
+		out[itoa(index)] = cap
+	}
+	return out
+}
+
+func (s *Server) idleMap() map[string]bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := map[string]bool{}
+	for index, idle := range s.idleMon {
+		out[itoa(index)] = idle
+	}
+	return out
+}
+
+func (s *Server) publishActiveState(writer *packetWriter) {
+	if writer == nil {
+		return
+	}
+	s.mu.Lock()
+	active := s.hostActive
+	fpsKey := fingerprintIntMap(s.fpsCap)
+	idleKey := fingerprintBoolMap(s.idleMon)
+	changed := active != s.lastActive || fpsKey != s.lastFPSCap || idleKey != s.lastIdle
+	if changed {
+		s.lastActive = active
+		s.lastFPSCap = fpsKey
+		s.lastIdle = idleKey
+	}
+	s.mu.Unlock()
+	if !changed {
+		return
+	}
+	writer.sendJSON(protocol.Message{
+		Type:          "active",
+		ActiveMonitor: s.activeMonitorPtr(),
+		FPSCap:        s.fpsCapMap(),
+		Idle:          s.idleMap(),
+	})
+}
+
+func fingerprintIntMap(values map[int]int) string {
+	if len(values) == 0 {
+		return ""
+	}
+	keys := make([]int, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	for i := 0; i < len(keys); i++ {
+		for j := i + 1; j < len(keys); j++ {
+			if keys[j] < keys[i] {
+				keys[i], keys[j] = keys[j], keys[i]
+			}
+		}
+	}
+	out := ""
+	for _, key := range keys {
+		out += itoa(key) + "=" + itoa(values[key]) + ";"
+	}
+	return out
+}
+
+func fingerprintBoolMap(values map[int]bool) string {
+	if len(values) == 0 {
+		return ""
+	}
+	keys := make([]int, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	for i := 0; i < len(keys); i++ {
+		for j := i + 1; j < len(keys); j++ {
+			if keys[j] < keys[i] {
+				keys[i], keys[j] = keys[j], keys[i]
+			}
+		}
+	}
+	out := ""
+	for _, key := range keys {
+		flag := "0"
+		if values[key] {
+			flag = "1"
+		}
+		out += itoa(key) + "=" + flag + ";"
+	}
+	return out
+}
+
 func (s *Server) monitorNeedsKeyframe(index int) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1059,7 +1263,7 @@ func (s *Server) pumpMixer(writer *packetWriter, done <-chan struct{}) {
 			}
 			s.mu.Unlock()
 			if changed {
-				writer.sendJSON(protocol.Message{Type: "codec", Codec: s.Codec(), Reason: reason, EncodePath: s.EncodePath(), CapturePath: s.CapturePath(), StreamerVersion: version.Number, StreamerHash: version.ShortHash(), MonitorPaths: s.monitorPathMap()})
+				writer.sendJSON(protocol.Message{Type: "codec", Codec: s.Codec(), Reason: reason, EncodePath: s.EncodePath(), CapturePath: s.CapturePath(), StreamerVersion: version.Number, StreamerHash: version.ShortHash(), MonitorPaths: s.monitorPathMap(), ActiveMonitor: s.activeMonitorPtr(), FPSCap: s.fpsCapMap(), Idle: s.idleMap()})
 			}
 		}
 	}

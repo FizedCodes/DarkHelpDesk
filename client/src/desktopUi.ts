@@ -38,6 +38,9 @@ export function formatLiveStats(
     monitorPaths?: Record<string, string>;
     streamerVersion?: string;
     streamerHash?: string;
+    activeMonitor?: number | null;
+    fpsCap?: Record<string, number>;
+    idle?: Record<string, boolean>;
   },
 ): string {
   const path = extra?.encodePath ? ` · ${extra.encodePath}` : "";
@@ -45,7 +48,7 @@ export function formatLiveStats(
   const version = extra?.streamerVersion || extra?.streamerHash
     ? ` · ${[extra.streamerVersion, extra.streamerHash].filter(Boolean).join("/")}`
     : "";
-  const perMonitor = formatMonitorFps(extra?.fpsByMonitor, extra?.monitorPaths);
+  const perMonitor = formatMonitorFps(extra?.fpsByMonitor, extra?.monitorPaths, extra?.fpsCap, extra?.idle, extra?.activeMonitor);
   const overall = displayOverallFps(fps, extra?.fpsByMonitor);
   const base = `${overall} FPS${perMonitor} · ${mbps.toFixed(1)} Mbps · ${codec}${path}${capture}${version}`;
   if (
@@ -70,12 +73,20 @@ export function displayOverallFps(fps: number, fpsByMonitor?: Record<number, num
   return Math.max(0, Math.round(Math.max(...values)));
 }
 
-export function formatMonitorFps(fpsByMonitor?: Record<number, number>, monitorPaths?: Record<string, string>): string {
+export function formatMonitorFps(
+  fpsByMonitor?: Record<number, number>,
+  monitorPaths?: Record<string, string>,
+  fpsCap?: Record<string, number>,
+  idle?: Record<string, boolean>,
+  activeMonitor?: number | null,
+): string {
   const indexes = new Set([
     ...Object.keys(fpsByMonitor ?? {}).map(Number),
     ...Object.keys(monitorPaths ?? {}).map(Number),
+    ...Object.keys(fpsCap ?? {}).map(Number),
+    ...Object.keys(idle ?? {}).map(Number),
   ]);
-  if (indexes.size <= 1 && Object.keys(monitorPaths ?? {}).length <= 1) {
+  if (indexes.size <= 1 && Object.keys(monitorPaths ?? {}).length <= 1 && Object.keys(fpsCap ?? {}).length <= 1) {
     const only = [...indexes][0];
     const path = only != null ? monitorPaths?.[String(only)] : undefined;
     if (!path || indexes.size <= 1) return "";
@@ -85,9 +96,28 @@ export function formatMonitorFps(fpsByMonitor?: Record<number, number>, monitorP
     .map((index) => {
       const rate = Math.max(0, Math.round(fpsByMonitor?.[index] ?? 0));
       const path = monitorPaths?.[String(index)];
-      return path ? `m${index} ${rate} FPS ${path}` : `m${index} ${rate} FPS`;
+      const cap = fpsCap?.[String(index)];
+      const state = activeMonitor === index ? "active" : idle?.[String(index)] ? "idle" : "";
+      const bits = [`m${index}`, `${rate} FPS`];
+      if (cap != null) bits.push(`cap ${cap}`);
+      if (state) bits.push(state);
+      if (path) bits.push(path);
+      return bits.join(" ");
     });
   return parts.length > 0 ? ` (${parts.join(" · ")})` : "";
+}
+
+export const ACTIVE_MONITOR_TILE_CLASS = "desktop-monitor-tile-active";
+
+export function activeMonitorTileClass(options: {
+  allView: boolean;
+  tileId: string;
+  monitors: Array<{ id: string }>;
+  activeIndex: number | null | undefined;
+}): string {
+  if (!options.allView || options.activeIndex == null || options.activeIndex < 0) return "";
+  const active = options.monitors[options.activeIndex];
+  return active?.id === options.tileId ? ACTIVE_MONITOR_TILE_CLASS : "";
 }
 
 export const STREAMER_UPDATE_NOTICE = "Reconnect to update streamer";

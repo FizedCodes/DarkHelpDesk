@@ -38,3 +38,24 @@ func TestAllocateMonitorBitrateSharesPrefersActiveDisplay(t *testing.T) {
 		t.Fatalf("two active monitors should split evenly, got %v", equal)
 	}
 }
+
+func TestAllocateCursorBitrateSharesFollowsActiveMonitor(t *testing.T) {
+	busy := AllocateCursorBitrateShares(2, 0, []bool{false, false}, true)
+	if busy[0] < 0.65 || busy[0] > 0.75 {
+		t.Fatalf("active share=%v want ~70%%", busy[0])
+	}
+	if busy[1] < 0.25 || busy[1] > 0.35 {
+		t.Fatalf("busy inactive share=%v want ~30%%", busy[1])
+	}
+	idle := AllocateCursorBitrateShares(2, 1, []bool{true, false}, true)
+	if idle[1] < 0.85 {
+		t.Fatalf("active monitor should take unused idle budget, got %v", idle)
+	}
+	if idle[0] <= 0 || idle[0] > 0.12 {
+		t.Fatalf("idle monitor should keep only a keepalive share, got %v", idle[0])
+	}
+	single := AllocateCursorBitrateShares(2, 0, []bool{false, false}, false)
+	if single[0] != 1 || single[1] != 1 {
+		t.Fatalf("single-monitor view must not split bitrate, got %v", single)
+	}
+}

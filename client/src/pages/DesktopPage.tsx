@@ -15,7 +15,7 @@ import { createReconnectController, VIEWER_REPLACED_MESSAGE, type ReconnectContr
 import { remoteDesktopProgressDetail } from "../webrtcTransport";
 import { closeDesktopAudio, desktopAudioState, subscribeDesktopAudioState, unlockDesktopAudio } from "../desktopAudio";
 import { primaryMonitorId, shouldShowUnmutePrompt } from "../desktopInput";
-import { MIXER_SLIDER_DEBOUNCE_MS, STREAMER_UPDATE_NOTICE, VIEWER_CANVAS_CLASS, canRefreshDisplays, formatLiveStats, holdMixerControls, liveViewerStatusLabel, mixerControlHeld, mixerDeltaMessages, mixerSliderOnlyChange, monitorPickerVisible, nativeCanvasHidden, readClickToTrack, sideBySideLayoutVisible, streamerNeedsUpdate, vncLiveStats, vncSingleMonitorNote, webrtcViewerUsesCrop, writeClickToTrack } from "../desktopUi";
+import { MIXER_SLIDER_DEBOUNCE_MS, STREAMER_UPDATE_NOTICE, VIEWER_CANVAS_CLASS, activeMonitorTileClass, canRefreshDisplays, formatLiveStats, holdMixerControls, liveViewerStatusLabel, mixerControlHeld, mixerDeltaMessages, mixerSliderOnlyChange, monitorPickerVisible, nativeCanvasHidden, readClickToTrack, sideBySideLayoutVisible, streamerNeedsUpdate, vncLiveStats, vncSingleMonitorNote, webrtcViewerUsesCrop, writeClickToTrack } from "../desktopUi";
 import { decodeCatchingUp } from "../webrtcLiveness";
 import { withHostParam } from "../hostQuery";
 import {
@@ -134,7 +134,11 @@ export function DesktopPage({
     streamerVersion?: string;
     streamerHash?: string;
     monitorPaths?: Record<string, string>;
+    activeMonitor?: number | null;
+    fpsCap?: Record<string, number>;
+    idle?: Record<string, boolean>;
   } | null>(null);
+  const [hostActiveMonitor, setHostActiveMonitor] = useState<number | null>(null);
   const [labStreamerHash, setLabStreamerHash] = useState<string | null>(null);
   const [audioSuspended, setAudioSuspended] = useState(false);
   const [localMuted, setLocalMuted] = useState(false);
@@ -587,6 +591,7 @@ export function DesktopPage({
         if (payload.captureWarning) setCaptureWarning(payload.captureWarning);
         else if (payload.type === "status" && !payload.captureWarning) setCaptureWarning(null);
         if (payload.monitors && payload.monitors.length > 0) applyMonitorList(payload.monitors as MonitorBounds[], { live: true, fromStreamer: true });
+        if (typeof payload.activeMonitor === "number") setHostActiveMonitor(payload.activeMonitor);
       },
       onDisconnect: () => {
         if (replacedRef.current) return;
@@ -614,6 +619,7 @@ export function DesktopPage({
       onStats: (stats) => {
         if (!reconnectRef.current?.isCurrent(generation)) return;
         setLiveStats(stats);
+        if (typeof stats.activeMonitor === "number") setHostActiveMonitor(stats.activeMonitor);
       },
       quality: qualityRef.current,
       fps: fpsRef.current,
@@ -1690,7 +1696,7 @@ export function DesktopPage({
               return (
                 <div
                   key={item.id}
-                  className="desktop-stage-surface absolute overflow-hidden"
+                  className={`desktop-stage-surface absolute overflow-hidden ${activeMonitorTileClass({ allView: monitor === "all", tileId: item.id, monitors, activeIndex: hostActiveMonitor })}`}
                   style={{
                     left: `${((item.x - virtual.minX) / width) * 100}%`,
                     top: `${((item.y - virtual.minY) / height) * 100}%`,
@@ -1813,7 +1819,7 @@ export function DesktopPage({
                   </div>
                 ) : null}
                 <div
-                  className="desktop-monitor-tile relative min-w-0 flex-1 overflow-hidden rounded"
+                  className={`desktop-monitor-tile relative min-w-0 flex-1 overflow-hidden rounded ${activeMonitorTileClass({ allView: monitor === "all", tileId: item.id, monitors, activeIndex: hostActiveMonitor })}`}
                   style={{ aspectRatio: `${item.width} / ${item.height}` }}
                 >
                   <div className="absolute left-2 top-2 z-10 rounded bg-black/60 px-2 py-0.5 text-[10px]">

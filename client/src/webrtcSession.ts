@@ -94,7 +94,7 @@ export async function attachWebrtcViewer(options: {
   onDisconnect: () => void;
   onMixer: (payload: unknown) => void;
   onMixerError?: (message: string) => void;
-  onStatus?: (payload: { type?: string; locked?: boolean; captureWarning?: string; monitors?: DesktopMonitorRect[] }) => void;
+  onStatus?: (payload: { type?: string; locked?: boolean; captureWarning?: string; monitors?: DesktopMonitorRect[]; activeMonitor?: number; fpsCap?: Record<string, number>; idle?: Record<string, boolean> }) => void;
   onError: (message: string) => void;
   onTransport?: (mode: "webrtc" | "ws") => void;
   onStats?: (stats: {
@@ -114,6 +114,9 @@ export async function attachWebrtcViewer(options: {
     streamerVersion?: string;
     streamerHash?: string;
     monitorPaths?: Record<string, string>;
+    activeMonitor?: number | null;
+    fpsCap?: Record<string, number>;
+    idle?: Record<string, boolean>;
   }) => void;
   onStall?: () => void;
   onFrame?: () => void;
@@ -167,6 +170,9 @@ export async function attachWebrtcViewer(options: {
   let streamerVersion = "";
   let streamerHash = "";
   let monitorPaths: Record<string, string> = {};
+  let hostActiveMonitor: number | null = null;
+  let fpsCap: Record<string, number> = {};
+  let idleMonitors: Record<string, boolean> = {};
   let decoderFailed = !canUseWebCodecs();
   let decodeFailures = 0;
   const configCache = new Map<string, SelectedH264DecoderConfig | null>();
@@ -283,6 +289,9 @@ export async function attachWebrtcViewer(options: {
       streamerVersion,
       streamerHash,
       monitorPaths,
+      activeMonitor: hostActiveMonitor,
+      fpsCap,
+      idle: idleMonitors,
     });
     lastFps = snapshot.fps > 0 ? snapshot.fps : lastFps;
     const laggingNow = decodeCatchingUp({
@@ -367,7 +376,7 @@ export async function attachWebrtcViewer(options: {
     }, ICE_GRACE_MS);
   };
 
-  const handleJson = (payload: { type?: string; codec?: string; reason?: string; error?: string; locked?: boolean; captureWarning?: string; monitors?: DesktopMonitorRect[]; encodePath?: string; capturePath?: string; streamerVersion?: string; streamerHash?: string; monitorPaths?: Record<string, string> }) => {
+  const handleJson = (payload: { type?: string; codec?: string; reason?: string; error?: string; locked?: boolean; captureWarning?: string; monitors?: DesktopMonitorRect[]; encodePath?: string; capturePath?: string; streamerVersion?: string; streamerHash?: string; monitorPaths?: Record<string, string>; activeMonitor?: number; fpsCap?: Record<string, number>; idle?: Record<string, boolean> }) => {
     const kind = classifyWebrtcJson(payload);
     if (payload.monitors && payload.monitors.length > 0) {
       streamMonitors = payload.monitors;
@@ -377,7 +386,10 @@ export async function attachWebrtcViewer(options: {
     if (payload.monitorPaths) monitorPaths = payload.monitorPaths;
     if (payload.encodePath) encodePath = payload.encodePath;
     if (payload.capturePath) capturePath = payload.capturePath;
-    if (payload.type === "ready" || payload.type === "pong" || payload.type === "status" || payload.locked != null || payload.captureWarning) {
+    if (typeof payload.activeMonitor === "number") hostActiveMonitor = payload.activeMonitor;
+    if (payload.fpsCap) fpsCap = payload.fpsCap;
+    if (payload.idle) idleMonitors = payload.idle;
+    if (payload.type === "ready" || payload.type === "pong" || payload.type === "status" || payload.type === "active" || payload.locked != null || payload.captureWarning || typeof payload.activeMonitor === "number") {
       options.onStatus?.(payload);
     }
     if (kind === "mixer" || kind === "mixer-warning") {
@@ -681,7 +693,7 @@ export async function attachWebrtcViewer(options: {
     if (!frame) return;
     if (frame.kind === MediaKind.json) {
       try {
-        handleJson(JSON.parse(new TextDecoder().decode(frame.payload)) as { type?: string; codec?: string; reason?: string; error?: string; locked?: boolean; captureWarning?: string; monitors?: DesktopMonitorRect[]; encodePath?: string; capturePath?: string; streamerVersion?: string; streamerHash?: string; monitorPaths?: Record<string, string> });
+        handleJson(JSON.parse(new TextDecoder().decode(frame.payload)) as { type?: string; codec?: string; reason?: string; error?: string; locked?: boolean; captureWarning?: string; monitors?: DesktopMonitorRect[]; encodePath?: string; capturePath?: string; streamerVersion?: string; streamerHash?: string; monitorPaths?: Record<string, string>; activeMonitor?: number; fpsCap?: Record<string, number>; idle?: Record<string, boolean> });
       } catch {
         // Ignore malformed mixer payloads.
       }
@@ -787,7 +799,7 @@ export async function attachWebrtcViewer(options: {
   channel.onmessage = (msg) => {
     if (typeof msg.data === "string") {
       try {
-        handleJson(JSON.parse(msg.data) as { type?: string; codec?: string; reason?: string; error?: string; locked?: boolean; captureWarning?: string; monitors?: DesktopMonitorRect[]; encodePath?: string; capturePath?: string; streamerVersion?: string; streamerHash?: string; monitorPaths?: Record<string, string> });
+        handleJson(JSON.parse(msg.data) as { type?: string; codec?: string; reason?: string; error?: string; locked?: boolean; captureWarning?: string; monitors?: DesktopMonitorRect[]; encodePath?: string; capturePath?: string; streamerVersion?: string; streamerHash?: string; monitorPaths?: Record<string, string>; activeMonitor?: number; fpsCap?: Record<string, number>; idle?: Record<string, boolean> });
       } catch {
         // ignore
       }

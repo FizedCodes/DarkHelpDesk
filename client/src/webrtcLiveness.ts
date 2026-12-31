@@ -149,6 +149,9 @@ export function statsSnapshot(options: {
   streamerVersion?: string;
   streamerHash?: string;
   monitorPaths?: Record<string, string>;
+  activeMonitor?: number | null;
+  fpsCap?: Record<string, number>;
+  idle?: Record<string, boolean>;
 }): {
   fps: number;
   mbps: number;
@@ -166,6 +169,9 @@ export function statsSnapshot(options: {
   streamerVersion?: string;
   streamerHash?: string;
   monitorPaths?: Record<string, string>;
+  activeMonitor?: number | null;
+  fpsCap?: Record<string, number>;
+  idle?: Record<string, boolean>;
 } {
   const elapsed = Math.max(0.001, options.elapsedMs / 1000);
   const fpsByMonitor: Record<number, number> = {};
@@ -196,6 +202,9 @@ export function statsSnapshot(options: {
     streamerVersion: options.streamerVersion,
     streamerHash: options.streamerHash,
     monitorPaths: options.monitorPaths,
+    activeMonitor: options.activeMonitor,
+    fpsCap: options.fpsCap,
+    idle: options.idle,
   };
 }
 

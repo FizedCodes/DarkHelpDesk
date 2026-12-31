@@ -49,10 +49,10 @@ describe("remote CPU reduction bundle", () => {
     expect(hw).not.toContain("recreateHardware");
   });
 
-  it("keeps PR #19 idle refresh at 1s and 60 FPS acquire timeouts", async () => {
+  it("keeps idle keepalive at 2s and 60 FPS acquire timeouts", async () => {
     const send = await readFile(path.join(root, "streamer/internal/session/monitor_send.go"), "utf8");
     const timeout = await readFile(path.join(root, "streamer/internal/capture/timeout.go"), "utf8");
-    expect(send).toContain("idleRefreshInterval = time.Second");
+    expect(send).toContain("idleRefreshInterval = 2 * time.Second");
     expect(timeout).toContain("AcquireTimeoutMS");
     expect(timeout).not.toContain("idleCaptureHz");
   });

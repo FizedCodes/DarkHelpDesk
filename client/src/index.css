@@ -653,6 +653,12 @@ select {
   border: 0;
 }
 
+.desktop-monitor-tile-active {
+  outline: 3px solid #22c55e;
+  box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.9), 0 0 14px rgba(34, 197, 94, 0.55);
+  transition: outline-color 150ms ease, box-shadow 150ms ease, outline-width 150ms ease;
+}
+
 .status-pill-catching {
   color: #f3dea6;
   background: #2f2817;

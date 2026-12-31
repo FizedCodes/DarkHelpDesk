@@ -3,7 +3,7 @@ package session
 import "time"
 
 const (
-	idleRefreshInterval = time.Second
+	idleRefreshInterval = 2 * time.Second
 	keyframeDebounce    = 750 * time.Millisecond
 	videoQueueLatency   = 150 * time.Millisecond
 	defaultFrameBudget  = 32 * 1024
@@ -44,6 +44,17 @@ func (s *monitorSendState) idleRefreshDue(now time.Time) bool {
 		return true
 	}
 	return now.Sub(s.lastSentAt) >= idleRefreshInterval
+}
+
+func (s *monitorSendState) encodeDue(now time.Time, fps int) bool {
+	if !s.everSent {
+		return true
+	}
+	return EncodeDue(s.lastSentAt, now, fps)
+}
+
+func (s *monitorSendState) idleNow() bool {
+	return s.everSent && !s.pendingDirty
 }
 
 func (s *monitorSendState) shouldEncode(dirty, keyframePending bool, now time.Time) bool {

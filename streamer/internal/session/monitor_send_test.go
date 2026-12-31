@@ -38,22 +38,46 @@ func TestSkippedDirtyChangeIsRetainedAndLaterEncoded(t *testing.T) {
 	}
 }
 
-func TestIdleRefreshEmittedOncePerSecond(t *testing.T) {
+func TestIdleRefreshEmittedOncePerTwoSeconds(t *testing.T) {
 	state := &monitorSendState{}
 	now := time.Now()
 	state.noteCapture(false, []byte{1, 2, 3, 4}, 1, 1)
 	state.noteSent(now, true)
 	if state.shouldEncode(false, false, now.Add(400*time.Millisecond)) {
-		t.Fatal("static monitor must stay idle before the 1s refresh")
+		t.Fatal("static monitor must stay idle before the 2s keepalive")
 	}
-	if !state.idleRefreshDue(now.Add(time.Second)) {
-		t.Fatal("idle refresh must be due after 1s")
+	if state.idleRefreshDue(now.Add(time.Second)) {
+		t.Fatal("idle keepalive must not fire at 1s")
 	}
-	if !state.shouldEncode(false, false, now.Add(time.Second)) {
+	if !state.idleRefreshDue(now.Add(2 * time.Second)) {
+		t.Fatal("idle refresh must be due after 2s")
+	}
+	if !state.shouldEncode(false, false, now.Add(2*time.Second)) {
 		t.Fatal("idle refresh must encode a lightweight update")
 	}
 	if !capture.ShouldEncodeMonitorEx(false, true, false, false, true) {
 		t.Fatal("idle refresh flag must encode")
+	}
+	if capture.ShouldEncodeMonitorEx(false, true, false, false, false) {
+		t.Fatal("a monitor with no DXGI change must send nothing between keepalives")
+	}
+}
+
+func TestLastDirtyChangeIsAlwaysDelivered(t *testing.T) {
+	state := &monitorSendState{}
+	now := time.Now()
+	state.noteCapture(true, []byte{1, 2, 3, 4}, 1, 1)
+	state.noteSent(now, true)
+	state.noteCapture(true, []byte{9, 9, 9, 9}, 1, 1)
+	state.noteSkip()
+	if !state.pendingDirty {
+		t.Fatal("the last change must stay pending after a skip")
+	}
+	if !state.shouldEncode(false, false, now.Add(10*time.Millisecond)) {
+		t.Fatal("motion stop must still deliver the last dirty frame")
+	}
+	if capture.ShouldEncodeMonitorEx(true, true, false, false, false) != true {
+		t.Fatal("a Windows-reported change must never be treated as idle")
 	}
 }
 
