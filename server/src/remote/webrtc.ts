@@ -132,17 +132,48 @@ export class WebrtcSessionManager {
     }
     const existing = [...this.sessions.values()].find((session) => session.hostId === host.id);
     if (existing) {
-      onStage?.("viewer", { label: "Reusing the live WebRTC session" });
-      return existing;
+      const stale = await this.runningStreamerMismatch(host, tools.binary);
+      if (stale) {
+        onStage?.("upload", { label: "Replacing the running streamer with the Lab binary" });
+        await this.stop(existing.id);
+      } else {
+        onStage?.("viewer", { label: "Reusing the live WebRTC session" });
+        return existing;
+      }
     }
     return this.starts.run(host.id, () => this.startOnce(host, tools.binary!, onStage, lowData));
+  }
+
+  async labBinaryHash(): Promise<string | null> {
+    const tools = await inspectWebrtcTools(this.toolsDir);
+    if (!tools.binary) return null;
+    const data = await fs.readFile(tools.binary);
+    return createHash("sha256").update(data).digest("hex");
+  }
+
+  private async runningStreamerMismatch(host: FriendHost, binary: string): Promise<boolean> {
+    try {
+      const resolved = await this.ssh.connect(host);
+      try {
+        const cached = await remoteCacheMatches(resolved.conn, binary);
+        return !cached;
+      } finally {
+        resolved.conn.end();
+      }
+    } catch {
+      return true;
+    }
   }
 
   private async startOnce(host: FriendHost, binary: string, onStage?: WebrtcStageReporter, lowData = false): Promise<WebrtcSession> {
     const existing = [...this.sessions.values()].find((session) => session.hostId === host.id);
     if (existing) {
-      onStage?.("viewer", { label: "Reusing the live WebRTC session" });
-      return existing;
+      const stale = await this.runningStreamerMismatch(host, binary);
+      if (!stale) {
+        onStage?.("viewer", { label: "Reusing the live WebRTC session" });
+        return existing;
+      }
+      await this.stop(existing.id);
     }
     onStage?.("connect");
     let lastError: unknown;

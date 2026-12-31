@@ -146,6 +146,9 @@ export function statsSnapshot(options: {
   catchingUp?: boolean;
   encodePath?: string;
   capturePath?: string;
+  streamerVersion?: string;
+  streamerHash?: string;
+  monitorPaths?: Record<string, string>;
 }): {
   fps: number;
   mbps: number;
@@ -160,6 +163,9 @@ export function statsSnapshot(options: {
   catchingUp?: boolean;
   encodePath?: string;
   capturePath?: string;
+  streamerVersion?: string;
+  streamerHash?: string;
+  monitorPaths?: Record<string, string>;
 } {
   const elapsed = Math.max(0.001, options.elapsedMs / 1000);
   const fpsByMonitor: Record<number, number> = {};
@@ -187,6 +193,9 @@ export function statsSnapshot(options: {
     catchingUp: options.catchingUp,
     encodePath: options.encodePath,
     capturePath: options.capturePath,
+    streamerVersion: options.streamerVersion,
+    streamerHash: options.streamerHash,
+    monitorPaths: options.monitorPaths,
   };
 }
 

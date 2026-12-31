@@ -130,6 +130,10 @@ func (e *threadEncoder) SetFPS(fps int) {
 	setEncoderFPS(e.inner, fps)
 }
 
+func (e *threadEncoder) SetBitrateScale(scale float64) {
+	SetBitrateScale(e.inner, scale)
+}
+
 func (e *threadEncoder) Codec() string {
 	if e.inner != nil {
 		return e.inner.Codec()

@@ -112,11 +112,11 @@ describe("remote CPU reduction bundle", () => {
       bytes: 40_000,
       elapsedMs: 1000,
       codec: "H.264",
-      encodePath: "NVENC GPU-convert",
+      encodePath: "NVENC GPU",
       capturePath: "dxgi-multi",
     });
-    expect(formatLiveStats(30, 1.2, "H.264", snapshot)).toContain("NVENC GPU-convert");
-    expect(formatLiveStats(30, 1.2, "H.264", { encodePath: "SW CPU-convert" })).toContain("SW CPU-convert");
+    expect(formatLiveStats(30, 1.2, "H.264", snapshot)).toContain("NVENC GPU");
+    expect(formatLiveStats(30, 1.2, "H.264", { encodePath: "SW" })).toContain("SW");
     expect(formatLiveStats(24.4, 3.26, "H.264")).toBe("24 FPS · 3.3 Mbps · H.264");
   });
 });

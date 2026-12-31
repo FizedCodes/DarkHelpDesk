@@ -24,7 +24,11 @@ func (e *mfEncoder) ensureD3DManager() error {
 	if e.dxgiManager != 0 && e.d3dDevice != 0 {
 		return nil
 	}
-	device, context, err := createD3D11DeviceOnAdapter(e.adapterLUID)
+	deviceLUID := EncoderDeviceLUID(e.captureLUID, e.encoderLUID)
+	if deviceLUID == 0 {
+		deviceLUID = e.adapterLUID
+	}
+	device, context, err := createD3D11DeviceOnAdapter(deviceLUID)
 	if err != nil {
 		return err
 	}

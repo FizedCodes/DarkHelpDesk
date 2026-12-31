@@ -15,26 +15,28 @@ func ConvertPathLabel(gpu bool) string {
 	return "CPU-convert"
 }
 
-// EncoderPathLabel builds the stats token, e.g. "NVENC GPU-convert".
+// EncoderPathLabel builds the stats token, e.g. "NVENC GPU".
 func EncoderPathLabel(hwName string, hardware, gpuConvert bool) string {
-	codec := "SW"
-	if hardware {
-		switch EncoderVendor(hwName) {
-		case encoderVendorNVENC:
-			codec = "NVENC"
-		case encoderVendorAMF:
-			codec = "AMF"
-		case encoderVendorQSV:
-			codec = "QSV"
-		default:
-			if strings.TrimSpace(hwName) != "" {
-				codec = "HW"
-			} else {
-				codec = "HW"
-			}
+	if !hardware {
+		return "SW"
+	}
+	codec := "HW"
+	switch EncoderVendor(hwName) {
+	case encoderVendorNVENC:
+		codec = "NVENC"
+	case encoderVendorAMF:
+		codec = "AMF"
+	case encoderVendorQSV:
+		codec = "QSV"
+	default:
+		if strings.TrimSpace(hwName) != "" {
+			codec = "HW"
 		}
 	}
-	return codec + " " + ConvertPathLabel(gpuConvert)
+	if gpuConvert {
+		return codec + " GPU"
+	}
+	return codec + " CPU"
 }
 
 // EncoderPath returns the active encoder path when the encoder reports one.
@@ -48,7 +50,7 @@ func EncoderPath(enc Encoder) string {
 		return ""
 	}
 	if enc.Codec() == "jpeg" {
-		return "JPEG CPU-convert"
+		return "JPEG"
 	}
 	return EncoderPathLabel("", false, false)
 }

@@ -77,6 +77,10 @@ type mfEncoder struct {
 	recovery          HWRecovery
 	selection         EncoderSelection
 	selectLogged      bool
+	encoderLUID       uint64
+	captureLUID       uint64
+	srcTex            uintptr
+	ladder            EncoderLadder
 }
 
 func (e *mfEncoder) SetLowData(lowData bool) {
@@ -128,11 +132,13 @@ func (e *mfEncoder) BindAdapter(luid uint64, vendorID uint32) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if luid == 0 {
+		diag.Printf("encoder bind skipped captureLUID=0x0 vendor=0x%x; keeping previous luid=%#x", vendorID, e.adapterLUID)
 		if vendorID != 0 && e.adapterVendor == 0 {
 			e.adapterVendor = vendorID
 		}
 		return
 	}
+	e.captureLUID = luid
 	if e.adapterLUID == luid {
 		if vendorID != 0 {
 			e.adapterVendor = vendorID
@@ -200,12 +206,8 @@ func openHardwareOnThread() (Encoder, error) {
 	if err := mfStartup(); err != nil {
 		return nil, err
 	}
-	enc := &mfEncoder{}
-	if err := enc.openTransform(); err != nil {
-		mfShutdown()
-		return nil, err
-	}
-	return enc, nil
+	// Transform activation waits until BindAdapter supplies the capture LUID.
+	return &mfEncoder{}, nil
 }
 
 func (e *mfEncoder) openTransform() error {
@@ -273,22 +275,34 @@ func (e *mfEncoder) Encode(width, height int, bgra []byte, quality int) (Encoded
 	}
 	bitrate := BitrateForQualityScaled(slider, e.lowData, width, scale)
 	qualityVsSpeed := QualityVsSpeed(slider)
-	if e.transform == 0 || e.width != width || e.height != height || e.bitrate != bitrate || e.qualityVsSpeed != qualityVsSpeed || e.configuredFPS != e.frameRate() {
+	if e.transform == 0 || e.width != width || e.height != height || e.qualityVsSpeed != qualityVsSpeed || e.configuredFPS != e.frameRate() {
 		if err := e.configure(width, height, bitrate, qualityVsSpeed); err != nil {
 			return Encoded{}, err
 		}
+	} else if e.bitrate != bitrate {
+		applyRateControl(e.transform, bitrate)
+		e.bitrate = bitrate
 	}
 	if !e.convertChosen {
 		e.chooseConvertPath(width, height)
 	}
+	if MustUseCPUConvert(e.captureLUID, e.encoderLUID, e.gpuConvert) {
+		if e.gpuConvert {
+			diag.Printf("convert=CPU-convert cross-adapter captureLUID=%#x encoderLUID=%#x", e.captureLUID, e.encoderLUID)
+		}
+		e.gpuConvert = false
+		e.ladder.NoteGPUReject()
+	}
 	var nv12Tex uintptr
 	if e.gpuConvert {
-		if tex, convErr := e.convertBGRAToNV12GPU(width, height, bgra, 0); convErr == nil {
+		src := e.srcTex
+		if tex, convErr := e.convertBGRAToNV12GPU(width, height, bgra, src); convErr == nil {
 			nv12Tex = tex
 		} else {
 			diag.Printf("convert=CPU-convert GPU convert failed once: %v", convErr)
 			e.gpuConvert = false
 			e.convertChosen = true
+			e.ladder.NoteGPUReject()
 		}
 	}
 	e.nv12Buf = nil
@@ -313,6 +327,7 @@ func (e *mfEncoder) Encode(width, height int, bgra []byte, quality int) (Encoded
 		diag.Printf("convert=CPU-convert DXGI sample rejected: %v", err)
 		e.gpuConvert = false
 		e.convertChosen = true
+		e.ladder.NoteGPUReject()
 		e.nv12Buf = BGRAToNV12Into(e.nv12Buf, width, height, bgra)
 		nv12 = e.nv12Buf
 		nv12Tex = 0
@@ -705,6 +720,10 @@ func (e *mfEncoder) chooseConvertPath(width, height int) {
 		diag.Printf("convert=CPU-convert chosen at encoder init")
 		return
 	}
+	if MustUseCPUConvert(e.captureLUID, e.encoderLUID, true) {
+		diag.Printf("convert=CPU-convert chosen at encoder init: captureLUID=%#x encoderLUID=%#x", e.captureLUID, e.encoderLUID)
+		return
+	}
 	if err := e.ensureGPUConverter(width, height); err != nil {
 		diag.Printf("convert=CPU-convert chosen at encoder init: %v", err)
 		return
@@ -763,18 +782,33 @@ func (e *mfEncoder) activateHardwareH264() (uintptr, error) {
 		found = append(found, opened{act: act, transform: transform, cand: cand})
 		cands = append(cands, cand)
 	}
+	if e.adapterLUID == 0 {
+		for _, item := range found {
+			release(item.transform)
+			release(item.act)
+		}
+		return 0, fmt.Errorf("hardware H.264 MFT refused: capture LUID is 0x0")
+	}
 	chosen, reason, ok := SelectHardwareEncoderOnce(&e.selection, cands, e.adapterLUID, e.adapterVendor)
 	if !ok {
 		for _, item := range found {
 			release(item.transform)
 			release(item.act)
 		}
-		return 0, fmt.Errorf("no hardware H.264 MFT")
+		return 0, fmt.Errorf("no adapter-matched hardware H.264 MFT")
+	}
+	if RejectCrossAdapterNVENC(chosen.Name, e.adapterVendor, e.adapterLUID, chosen.AdapterLUID) {
+		for _, item := range found {
+			release(item.transform)
+			release(item.act)
+		}
+		return 0, fmt.Errorf("refusing NVENC for captureLUID=%#x encoderLUID=%#x", e.adapterLUID, chosen.AdapterLUID)
 	}
 	if !e.selectLogged {
 		diag.Printf("encoder select name=%q captureLUID=%#x mftLUID=%#x reason=%s", chosen.Name, e.adapterLUID, chosen.AdapterLUID, reason)
 		e.selectLogged = true
 	}
+	e.encoderLUID = chosen.AdapterLUID
 	var transform uintptr
 	for _, item := range found {
 		if transform == 0 && item.cand.Name == chosen.Name && item.cand.AdapterLUID == chosen.AdapterLUID {
@@ -1272,9 +1306,24 @@ func (e *mfEncoder) EncodeGPU(frame GPUFrame, bgra []byte, quality int) (Encoded
 	if frame.AdapterLUID != 0 {
 		e.BindAdapter(frame.AdapterLUID, e.adapterVendor)
 	}
+	e.mu.Lock()
+	e.srcTex = 0
+	if GPUConvertAllowed(frame.AdapterLUID, e.encoderLUID) && frame.Texture != 0 && frame.Device != 0 {
+		e.srcTex = frame.Texture
+	} else if frame.Texture != 0 {
+		diag.Printf("convert=CPU-convert refusing GPU texture captureLUID=%#x encoderLUID=%#x", frame.AdapterLUID, e.encoderLUID)
+		e.gpuConvert = false
+		e.convertChosen = true
+		e.ladder.NoteGPUReject()
+	}
+	e.mu.Unlock()
 	width, height := frame.Width, frame.Height
 	if width <= 0 || height <= 0 {
 		width, height = e.width, e.height
 	}
-	return e.Encode(width, height, bgra, quality)
+	out, err := e.Encode(width, height, bgra, quality)
+	e.mu.Lock()
+	e.srcTex = 0
+	e.mu.Unlock()
+	return out, err
 }

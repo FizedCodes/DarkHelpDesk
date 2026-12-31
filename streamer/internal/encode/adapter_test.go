@@ -35,6 +35,15 @@ func TestSelectHardwareEncoderPrefersNVENCAmongMatchingAdapter(t *testing.T) {
 	}
 }
 
+func TestSelectHardwareEncoderRefusesCrossAdapterWhenLUIDKnown(t *testing.T) {
+	cands := []HWEncoderCandidate{
+		{Name: "NVIDIA H.264 Encoder MFT", AdapterLUID: 9},
+	}
+	if _, _, ok := SelectHardwareEncoder(cands, 1, 0x8086); ok {
+		t.Fatal("Intel capture LUID must not select NVENC")
+	}
+}
+
 func TestSelectHardwareEncoderFallsBackOnceWithoutLUID(t *testing.T) {
 	cands := []HWEncoderCandidate{
 		{Name: "NVIDIA H.264 Encoder MFT"},

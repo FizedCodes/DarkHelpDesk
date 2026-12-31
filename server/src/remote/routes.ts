@@ -138,7 +138,9 @@ export function registerRemoteRoutes(app: Express, ctx: AppContext, remote: Remo
 
   app.get("/api/webrtc/tools", async (_req, res, next) => {
     try {
-      res.json(await inspectWebrtcTools(ctx.env.webrtcToolsDir));
+      const tools = await inspectWebrtcTools(ctx.env.webrtcToolsDir);
+      const sha256 = tools.binary ? await remote.webrtc.labBinaryHash() : null;
+      res.json({ ...tools, sha256, shortHash: sha256 ? sha256.slice(0, 12) : null });
     } catch (err) {
       next(err);
     }

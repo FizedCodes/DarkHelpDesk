@@ -5,6 +5,7 @@ package capture
 import (
 	"fmt"
 	"runtime"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -45,6 +46,9 @@ type dxgiCapturer struct {
 	partial      bool
 	idle         bool
 	selected     string
+	mapped       bool
+	layout       []OutputRect
+	needKey      bool
 }
 
 type dxgiDevice struct {
@@ -91,6 +95,13 @@ type dxgiOutput struct {
 	adapterLUID   uint64
 	adapterVendor uint32
 	gpuTex        uintptr
+	gpuW          int
+	gpuH          int
+	recovery      CaptureRecovery
+	timeouts      int
+	lastHash      uint64
+	recovered     bool
+	rotation      int
 }
 
 func openPlatform() (Capturer, error) {
@@ -111,6 +122,7 @@ func (c *dxgiCapturer) Capture(monitorID string) (Frame, error) {
 		c.locked = true
 	}
 	mons := c.fallback.Monitors()
+	c.maybeReenumerateLocked()
 	now := time.Now()
 	needInit := c.lastInit.IsZero() || ((!c.ready || c.partial) && DXGIRetryDue(c.lastInit, now, len(mons), c.lastMonitors))
 	if needInit {
@@ -138,7 +150,9 @@ func (c *dxgiCapturer) Capture(monitorID string) (Frame, error) {
 		}
 		c.partial = true
 		c.lastInit = time.Now()
+		diag.Errorf("capture error monitor=%s: %v", monitorID, err)
 	}
+	diag.Printf("capture=gdi-fallback monitor=%s", monitorID)
 	return c.fallback.Capture(monitorID)
 }
 
@@ -150,6 +164,7 @@ func (c *dxgiCapturer) CaptureMonitors(monitorID string) ([]MonitorFrame, error)
 		c.locked = true
 	}
 	mons := c.fallback.Monitors()
+	c.maybeReenumerateLocked()
 	now := time.Now()
 	needInit := c.lastInit.IsZero() || ((!c.ready || c.partial) && DXGIRetryDue(c.lastInit, now, len(mons), c.lastMonitors))
 	if needInit {
@@ -177,7 +192,9 @@ func (c *dxgiCapturer) CaptureMonitors(monitorID string) ([]MonitorFrame, error)
 		}
 		c.partial = true
 		c.lastInit = time.Now()
+		diag.Errorf("capture error monitor=%s: %v", monitorID, err)
 	}
+	diag.Printf("capture=gdi-fallback monitor=%s", monitorID)
 	return c.fallback.CaptureMonitors(monitorID)
 }
 
@@ -215,11 +232,58 @@ func (c *dxgiCapturer) logMode(mode string, err error) {
 	switch mode {
 	case "dxgi-multi":
 		diag.Printf("capture=dxgi-multi outputs=%d adapters=%d", len(c.outputs), len(c.devices))
+		c.logAdapterMapLocked()
 	case "dxgi-partial":
 		diag.Printf("capture=dxgi-partial dxgi=%d gdi=%d adapters=%d", c.dxgiOutputCount(), len(c.outputs)-c.dxgiOutputCount(), len(c.devices))
+		c.logAdapterMapLocked()
 	default:
 		diag.Printf("capture=gdi-fallback reason=%v", err)
 	}
+}
+
+func (c *dxgiCapturer) logAdapterMapLocked() {
+	if c.mapped {
+		return
+	}
+	c.mapped = true
+	mons := c.fallback.Monitors()
+	for i := range c.outputs {
+		out := c.outputs[i]
+		id := monitorIDForRect(mons, out.x, out.y, out.width, out.height)
+		diag.Printf("capture map monitor=%s index=%d rect=%d,%d %dx%d luid=%#x vendor=0x%x gdi=%v", id, i, out.x, out.y, out.width, out.height, out.adapterLUID, out.adapterVendor, out.gdi)
+	}
+}
+
+func (c *dxgiCapturer) currentLayoutLocked() []OutputRect {
+	mons := c.fallback.Monitors()
+	out := make([]OutputRect, 0, len(mons))
+	for _, mon := range mons {
+		out = append(out, OutputRect{X: mon.X, Y: mon.Y, Width: mon.Width, Height: mon.Height})
+	}
+	return out
+}
+
+func (c *dxgiCapturer) maybeReenumerateLocked() {
+	layout := c.currentLayoutLocked()
+	if len(c.layout) > 0 && OutputsNeedReenumerate(c.layout, layout) {
+		diag.Printf("capture re-enumerate after desktop rect/resolution/rotation change outputs=%d", len(layout))
+		c.ready = false
+		c.partial = true
+		c.lastInit = time.Time{}
+		c.mapped = false
+		c.needKey = true
+	}
+	c.layout = layout
+}
+
+func (c *dxgiCapturer) Recovered() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.needKey {
+		c.needKey = false
+		return true
+	}
+	return false
 }
 
 func (c *dxgiCapturer) initLocked() error {
@@ -229,6 +293,7 @@ func (c *dxgiCapturer) initLocked() error {
 		}
 	}
 	c.releaseDXGI()
+	c.mapped = false
 	outputs, devices, err := duplicateOutputsOnAllAdapters()
 	if err != nil {
 		c.releaseDXGI()
@@ -394,32 +459,68 @@ func (c *dxgiCapturer) captureDXGIMonitors(monitorID string) ([]MonitorFrame, er
 			if err != nil {
 				return nil, err
 			}
-			out = append(out, MonitorFrame{ID: id, Index: index, Frame: Frame{Width: frame.Width, Height: frame.Height, BGRA: c.takeSnap(frame.BGRA), X: item.x, Y: item.y, Dirty: frame.Dirty, AdapterLUID: item.adapterLUID, AdapterVendor: item.adapterVendor}})
+			dirty := MonitorPixelsChanged(frame.Dirty, item.cache, frame.BGRA, frame.Width, frame.Height)
+			if len(frame.BGRA) > 0 {
+				item.cache = append(item.cache[:0], frame.BGRA...)
+			}
+			out = append(out, MonitorFrame{ID: id, Index: index, Frame: Frame{Width: frame.Width, Height: frame.Height, BGRA: c.takeSnap(frame.BGRA), X: item.x, Y: item.y, Dirty: dirty, AdapterLUID: item.adapterLUID, AdapterVendor: item.adapterVendor}})
 			continue
 		}
 		if err := c.refreshOutput(item, timeout); err != nil {
+			diag.Errorf("capture error monitor=%s index=%d: %v", id, index, err)
+			if IsDeviceRemoved(item.recovery.LastHRESULT) || (err != nil && (containsDeviceRemoved(err))) {
+				c.ready = false
+				c.lastInit = time.Time{}
+				c.needKey = true
+				diag.Errorf("capture recreate D3D device after removal monitor=%s", id)
+			}
 			frame, gdiErr := c.fallback.Capture(id)
 			if gdiErr != nil {
 				return nil, err
 			}
+			diag.Printf("capture=gdi-fallback monitor=%s index=%d after DXGI error: %v", id, index, err)
 			item.gdi = true
 			c.partial = true
-			out = append(out, MonitorFrame{ID: id, Index: index, Frame: Frame{Width: frame.Width, Height: frame.Height, BGRA: c.takeSnap(frame.BGRA), X: item.x, Y: item.y, Dirty: frame.Dirty, AdapterLUID: item.adapterLUID, AdapterVendor: item.adapterVendor}})
+			c.needKey = true
+			dirty := MonitorPixelsChanged(frame.Dirty, item.cache, frame.BGRA, frame.Width, frame.Height)
+			out = append(out, MonitorFrame{ID: id, Index: index, Frame: Frame{Width: frame.Width, Height: frame.Height, BGRA: c.takeSnap(frame.BGRA), X: item.x, Y: item.y, Dirty: dirty, AdapterLUID: item.adapterLUID, AdapterVendor: item.adapterVendor}})
 			continue
 		}
 		if !item.filled || len(item.cache) < item.width*item.height*4 {
 			return nil, fmt.Errorf("dxgi output cache empty")
 		}
+		dirty := MonitorPixelsChanged(item.fresh, nil, item.cache, item.width, item.height)
+		if item.lastHash != 0 {
+			dirty = item.fresh || item.lastHash != FrameHash(item.cache, item.width, item.height)
+		}
+		item.lastHash = FrameHash(item.cache, item.width, item.height)
+		if item.recovered {
+			dirty = true
+			item.recovered = false
+			c.needKey = true
+		}
+		gpuTex := item.gpuTex
+		if item.gdi {
+			gpuTex = 0
+		}
 		out = append(out, MonitorFrame{
 			ID:    id,
 			Index: index,
-			Frame: Frame{Width: item.width, Height: item.height, BGRA: c.takeSnap(item.cache), X: item.x, Y: item.y, Dirty: item.fresh, GPUTexture: item.gpuTex, GPUDevice: item.device, AdapterLUID: item.adapterLUID, AdapterVendor: item.adapterVendor},
+			Frame: Frame{Width: item.width, Height: item.height, BGRA: c.takeSnap(item.cache), X: item.x, Y: item.y, Dirty: dirty, GPUTexture: gpuTex, GPUDevice: item.device, AdapterLUID: item.adapterLUID, AdapterVendor: item.adapterVendor},
 		})
 	}
 	if len(out) == 0 {
 		return nil, fmt.Errorf("dxgi monitor %s not duplicated", monitorID)
 	}
 	return out, nil
+}
+
+func containsDeviceRemoved(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "device removed") || strings.Contains(msg, "0x887a0005") || strings.Contains(msg, "0x887a0007")
 }
 
 func monitorIDForRect(mons []protocol.Monitor, x, y, w, h int) string {
@@ -448,10 +549,22 @@ func (c *dxgiCapturer) takeSnap(src []byte) []byte {
 }
 
 func (c *dxgiCapturer) refreshOutput(out *dxgiOutput, timeout uintptr) error {
+	now := time.Now()
 	if out.dup == 0 {
+		if !out.recovery.Ready(now) {
+			if out.filled {
+				out.fresh = false
+				return nil
+			}
+			return fmt.Errorf("dxgi recovery backoff monitor=%d,%d", out.x, out.y)
+		}
 		if err := c.recreateDuplication(out); err != nil {
+			delay := out.recovery.NoteFailure(now, 0, err.Error())
+			diag.Errorf("capture recover DuplicateOutput monitor=%d,%d hr wait=%s: %v", out.x, out.y, delay, err)
 			return err
 		}
+		out.recovered = true
+		diag.Printf("capture recovered DuplicateOutput monitor=%d,%d", out.x, out.y)
 	}
 	var info dxgiOutduplFrameInfo
 	var resource uintptr
@@ -459,15 +572,35 @@ func (c *dxgiCapturer) refreshOutput(out *dxgiOutput, timeout uintptr) error {
 	code := uint32(hr)
 	if code == dxgiErrorWaitTimeout {
 		out.fresh = false
+		out.timeouts++
 		if !out.filled {
 			return fmt.Errorf("dxgi timeout with empty cache")
 		}
 		return nil
 	}
-	if code == dxgiErrorAccessLost {
+	out.timeouts = 0
+	if code == dxgiErrorAccessLost || IsDeviceRemoved(code) {
+		diag.Errorf("capture error monitor=%d,%d AcquireNextFrame hr=0x%x", out.x, out.y, code)
+		if IsDeviceRemoved(code) {
+			out.recovery.DeviceLost = true
+			c.needKey = true
+			return fmt.Errorf("device removed 0x%x", code)
+		}
+		if !out.recovery.Ready(now) {
+			out.fresh = false
+			if out.filled {
+				return nil
+			}
+			return fmt.Errorf("AcquireNextFrame ACCESS_LOST backoff")
+		}
 		if err := c.recreateDuplication(out); err != nil {
+			delay := out.recovery.NoteFailure(now, code, err.Error())
+			diag.Errorf("capture recover ACCESS_LOST monitor=%d,%d wait=%s: %v", out.x, out.y, delay, err)
 			return err
 		}
+		out.recovered = true
+		out.recovery.OnSuccess()
+		diag.Printf("capture recovered ACCESS_LOST monitor=%d,%d", out.x, out.y)
 		hr = comCall(out.dup, 8, timeout, uintptr(unsafe.Pointer(&info)), uintptr(unsafe.Pointer(&resource)))
 		code = uint32(hr)
 		if code == dxgiErrorWaitTimeout {
@@ -479,6 +612,7 @@ func (c *dxgiCapturer) refreshOutput(out *dxgiOutput, timeout uintptr) error {
 		}
 	}
 	if code != 0 || resource == 0 {
+		diag.Errorf("capture error monitor=%d,%d AcquireNextFrame hr=0x%x", out.x, out.y, code)
 		return fmt.Errorf("AcquireNextFrame 0x%x", code)
 	}
 	defer comCall(out.dup, 14)
@@ -496,7 +630,8 @@ func (c *dxgiCapturer) refreshOutput(out *dxgiOutput, timeout uintptr) error {
 	if width <= 0 || height <= 0 {
 		width, height = out.width, out.height
 	}
-	if out.staging == 0 || out.width != width || out.height != height {
+	sizeChanged := out.width != width || out.height != height
+	if out.staging == 0 || sizeChanged {
 		if out.staging != 0 {
 			release(out.staging)
 			out.staging = 0
@@ -506,10 +641,9 @@ func (c *dxgiCapturer) refreshOutput(out *dxgiOutput, timeout uintptr) error {
 			return err
 		}
 		out.staging = staging
-		out.width, out.height = width, height
 		out.cache = make([]byte, width*height*4)
 	}
-	if out.gpuTex == 0 || out.width != width || out.height != height {
+	if TextureNeedsRecreate(out.gpuTex != 0, out.gpuW, out.gpuH, width, height) {
 		if out.gpuTex != 0 {
 			release(out.gpuTex)
 			out.gpuTex = 0
@@ -517,8 +651,15 @@ func (c *dxgiCapturer) refreshOutput(out *dxgiOutput, timeout uintptr) error {
 		gpuTex, gpuErr := createDefaultBGRA(out.device, width, height)
 		if gpuErr == nil {
 			out.gpuTex = gpuTex
+			out.gpuW, out.gpuH = width, height
+			diag.Printf("capture recreate GPU texture monitor=%d,%d %dx%d", out.x, out.y, width, height)
 		}
 	}
+	if sizeChanged {
+		diag.Printf("capture size change monitor=%d,%d %dx%d -> %dx%d", out.x, out.y, out.width, out.height, width, height)
+		c.needKey = true
+	}
+	out.width, out.height = width, height
 	if out.gpuTex != 0 {
 		comCall(out.context, 47, out.gpuTex, tex)
 	}
@@ -542,6 +683,7 @@ func (c *dxgiCapturer) refreshOutput(out *dxgiOutput, timeout uintptr) error {
 	}
 	out.filled = true
 	out.fresh = true
+	out.recovery.OnSuccess()
 	return nil
 }
 
@@ -555,6 +697,7 @@ func (c *dxgiCapturer) recreateDuplication(out *dxgiOutput) error {
 	}
 	var dup uintptr
 	if hr := comCall(out.output1, 22, out.device, uintptr(unsafe.Pointer(&dup))); hr != 0 || dup == 0 {
+		diag.Errorf("capture error monitor=%d,%d DuplicateOutput hr=0x%x", out.x, out.y, uint32(hr))
 		return fmt.Errorf("DuplicateOutput 0x%x", hr)
 	}
 	out.dup = dup

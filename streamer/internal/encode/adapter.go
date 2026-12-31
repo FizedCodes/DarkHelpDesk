@@ -88,7 +88,10 @@ func SelectHardwareEncoder(cands []HWEncoderCandidate, captureLUID uint64, captu
 		reasonPrefix = "adapter vendor match"
 	}
 	if len(pool) == 0 {
-		// PR #19 fallback: first activatable hardware MFT, chosen once and cached by the caller.
+		if captureLUID != 0 || captureVendor != 0 {
+			return HWEncoderCandidate{}, "no adapter match; refuse cross-adapter hardware MFT", false
+		}
+		// Unknown capture adapter: first activatable hardware MFT, chosen once.
 		return cands[0], "no adapter match; fallback to first activatable hardware MFT", true
 	}
 	best := pool[0]

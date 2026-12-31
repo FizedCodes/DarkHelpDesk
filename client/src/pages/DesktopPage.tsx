@@ -15,7 +15,7 @@ import { createReconnectController, VIEWER_REPLACED_MESSAGE, type ReconnectContr
 import { remoteDesktopProgressDetail } from "../webrtcTransport";
 import { closeDesktopAudio, desktopAudioState, subscribeDesktopAudioState, unlockDesktopAudio } from "../desktopAudio";
 import { primaryMonitorId, shouldShowUnmutePrompt } from "../desktopInput";
-import { MIXER_SLIDER_DEBOUNCE_MS, VIEWER_CANVAS_CLASS, canRefreshDisplays, formatLiveStats, holdMixerControls, liveViewerStatusLabel, mixerControlHeld, mixerDeltaMessages, mixerSliderOnlyChange, monitorPickerVisible, nativeCanvasHidden, readClickToTrack, sideBySideLayoutVisible, vncLiveStats, vncSingleMonitorNote, webrtcViewerUsesCrop, writeClickToTrack } from "../desktopUi";
+import { MIXER_SLIDER_DEBOUNCE_MS, STREAMER_UPDATE_NOTICE, VIEWER_CANVAS_CLASS, canRefreshDisplays, formatLiveStats, holdMixerControls, liveViewerStatusLabel, mixerControlHeld, mixerDeltaMessages, mixerSliderOnlyChange, monitorPickerVisible, nativeCanvasHidden, readClickToTrack, sideBySideLayoutVisible, streamerNeedsUpdate, vncLiveStats, vncSingleMonitorNote, webrtcViewerUsesCrop, writeClickToTrack } from "../desktopUi";
 import { decodeCatchingUp } from "../webrtcLiveness";
 import { withHostParam } from "../hostQuery";
 import {
@@ -131,7 +131,11 @@ export function DesktopPage({
     catchingUp?: boolean;
     encodePath?: string;
     capturePath?: string;
+    streamerVersion?: string;
+    streamerHash?: string;
+    monitorPaths?: Record<string, string>;
   } | null>(null);
+  const [labStreamerHash, setLabStreamerHash] = useState<string | null>(null);
   const [audioSuspended, setAudioSuspended] = useState(false);
   const [localMuted, setLocalMuted] = useState(false);
   const [clipboardOpen, setClipboardOpen] = useState(false);
@@ -242,6 +246,12 @@ export function DesktopPage({
     return () => window.clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selected?.id, status, connecting]);
+
+  useEffect(() => {
+    void api<{ sha256?: string | null; shortHash?: string | null }>("/api/webrtc/tools")
+      .then((tools) => setLabStreamerHash(tools.shortHash ?? tools.sha256 ?? null))
+      .catch(() => setLabStreamerHash(null));
+  }, []);
 
   useEffect(() => {
     const onResize = () => setWideViewport(window.innerWidth >= 1024);
@@ -1281,6 +1291,7 @@ export function DesktopPage({
             })}
           </span>
           {liveStats ? <span className={`status-pill ${catchingUp ? "status-pill-catching" : "status-pill-live"}`}>{formatLiveStats(liveStats.fps, liveStats.mbps, liveStats.codec ?? "JPEG", liveStats)}</span> : null}
+          {streamerNeedsUpdate(labStreamerHash, liveStats?.streamerHash) ? <span className="text-xs text-[var(--muted)]">{STREAMER_UPDATE_NOTICE}</span> : null}
         </div>
       ) : null}
       {!mobile ? (
@@ -1418,6 +1429,7 @@ export function DesktopPage({
             })}
           </span>
           {(live || status === "Stalled") && liveStats ? <span className={`status-pill ${catchingUp ? "status-pill-catching" : "status-pill-live"}`}>{formatLiveStats(liveStats.fps, liveStats.mbps, liveStats.codec ?? "JPEG", liveStats)}</span> : null}
+          {streamerNeedsUpdate(labStreamerHash, liveStats?.streamerHash) ? <span className="text-xs text-[var(--muted)]">{STREAMER_UPDATE_NOTICE}</span> : null}
           {(streamerLocked ?? device?.locked) || device?.lidClosed || device?.displayOff || captureWarning ? (
             <span className="text-xs text-[var(--muted)]">
               {(streamerLocked ?? device?.locked) ? "This PC is locked. " : ""}

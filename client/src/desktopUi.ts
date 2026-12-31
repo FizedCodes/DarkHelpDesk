@@ -34,11 +34,20 @@ export function formatLiveStats(
     decodeQueueSize?: number;
     encodePath?: string;
     capturePath?: string;
+    fpsByMonitor?: Record<number, number>;
+    monitorPaths?: Record<string, string>;
+    streamerVersion?: string;
+    streamerHash?: string;
   },
 ): string {
   const path = extra?.encodePath ? ` · ${extra.encodePath}` : "";
   const capture = extra?.capturePath ? ` · ${extra.capturePath}` : "";
-  const base = `${Math.max(0, Math.round(fps))} FPS · ${mbps.toFixed(1)} Mbps · ${codec}${path}${capture}`;
+  const version = extra?.streamerVersion || extra?.streamerHash
+    ? ` · ${[extra.streamerVersion, extra.streamerHash].filter(Boolean).join("/")}`
+    : "";
+  const perMonitor = formatMonitorFps(extra?.fpsByMonitor, extra?.monitorPaths);
+  const overall = displayOverallFps(fps, extra?.fpsByMonitor);
+  const base = `${overall} FPS${perMonitor} · ${mbps.toFixed(1)} Mbps · ${codec}${path}${capture}${version}`;
   if (
     extra?.received == null &&
     extra?.decoded == null &&
@@ -53,6 +62,41 @@ export function formatLiveStats(
   const lagMs = extra.lagMs ?? 0;
   const queue = extra.decodeQueueSize ?? 0;
   return `${base} · rx ${extra.received ?? 0} · dec ${extra.decoded ?? 0} · err ${extra.decodeErrors ?? 0} · gap ${gap} · lag ${lagMs}ms · q ${queue}`;
+}
+
+export function displayOverallFps(fps: number, fpsByMonitor?: Record<number, number>): number {
+  const values = Object.values(fpsByMonitor ?? {}).filter((value) => Number.isFinite(value));
+  if (values.length === 0) return Math.max(0, Math.round(fps));
+  return Math.max(0, Math.round(Math.max(...values)));
+}
+
+export function formatMonitorFps(fpsByMonitor?: Record<number, number>, monitorPaths?: Record<string, string>): string {
+  const indexes = new Set([
+    ...Object.keys(fpsByMonitor ?? {}).map(Number),
+    ...Object.keys(monitorPaths ?? {}).map(Number),
+  ]);
+  if (indexes.size <= 1 && Object.keys(monitorPaths ?? {}).length <= 1) {
+    const only = [...indexes][0];
+    const path = only != null ? monitorPaths?.[String(only)] : undefined;
+    if (!path || indexes.size <= 1) return "";
+  }
+  const parts = [...indexes]
+    .sort((a, b) => a - b)
+    .map((index) => {
+      const rate = Math.max(0, Math.round(fpsByMonitor?.[index] ?? 0));
+      const path = monitorPaths?.[String(index)];
+      return path ? `m${index} ${rate} FPS ${path}` : `m${index} ${rate} FPS`;
+    });
+  return parts.length > 0 ? ` (${parts.join(" · ")})` : "";
+}
+
+export const STREAMER_UPDATE_NOTICE = "Reconnect to update streamer";
+
+export function streamerNeedsUpdate(labHash?: string | null, runningHash?: string | null): boolean {
+  if (!labHash || !runningHash) return false;
+  const lab = labHash.toLowerCase();
+  const running = runningHash.toLowerCase();
+  return lab !== running && !lab.startsWith(running) && !running.startsWith(lab);
 }
 
 export function liveViewerStatusLabel(options: {
