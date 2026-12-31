@@ -182,6 +182,17 @@ export function softwareEncodeInUse(encodePath?: string, monitorPaths?: Record<s
   return Object.values(monitorPaths ?? {}).some((path) => path === "SW" || path === "software" || path.startsWith("SW"));
 }
 
+export function playerFitSize(options: {
+  containerWidth: number;
+  availableHeight: number;
+  aspect: number;
+}): { width: number; height: number } {
+  const aspect = Number.isFinite(options.aspect) && options.aspect > 0 ? options.aspect : 16 / 9;
+  const fitWidth = Math.max(1, Math.min(options.containerWidth, options.availableHeight * aspect));
+  const width = Math.abs(aspect - 16 / 9) < 1e-6 ? Math.max(16, Math.floor(fitWidth / 16) * 16) : Math.max(1, Math.floor(fitWidth));
+  return { width, height: Math.max(1, Math.round(width / aspect)) };
+}
+
 export function singleMonitorStageSize(options: {
   videoWidth: number;
   videoHeight: number;

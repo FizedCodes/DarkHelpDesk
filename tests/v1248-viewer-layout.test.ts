@@ -14,6 +14,7 @@ import {
   holdLastDecodedFrame,
   holdProblemPills,
   shouldRequestZoomEncode,
+  playerFitSize,
   singleMonitorStageSize,
   stageAspectErrorPx,
   viewerProblemPills,
@@ -57,7 +58,7 @@ describe("v1.24.8 viewer layout, scroll room, and zoom hold", () => {
     const page = await readFile(path.join(root, "client/src/pages/DesktopPage.tsx"), "utf8");
     const css = await readFile(path.join(root, "client/src/index.css"), "utf8");
     expect(page).toContain("desktop-stage-single");
-    expect(page).toContain("singleMonitorStageSize");
+    expect(page).toContain("playerFitSize");
     expect(page).not.toContain("!mobile && !theaterMode && (monitor !== \"all\"");
     expect(page).toContain("marginLeft: \"auto\"");
     expect(css).toMatch(/\.desktop-page\.rd-player-first > \.desktop-stage\.desktop-stage-single \{[^}]*min-width:\s*0/s);
@@ -277,10 +278,9 @@ describe("v1.24.8 viewer layout, scroll room, and zoom hold", () => {
 
   it("keeps the player under the viewport minus the bottom margin and the controls in two bars", async () => {
     const page = await readFile(path.join(root, "client/src/pages/DesktopPage.tsx"), "utf8");
-    expect(page).toContain("const playerCapHeight = Math.max(160, (stageBox.height || viewportHeight) - clampBottomMargin(bottomMargin));");
-    expect(page).toContain("boxHeight: playerCapHeight");
-    expect(page).toContain("maxWidth: `${Math.round(playerCapHeight * aspect)}px`");
-    const capped = singleMonitorStageSize({ videoWidth: 1920, videoHeight: 1080, boxWidth: 1600, boxHeight: 900 - 190 });
+    expect(page).toContain("const playerAvailableHeight = Math.max(160, viewportHeight - viewBarHeight - clampBottomMargin(bottomMargin));");
+    expect(page).toContain("availableHeight: playerAvailableHeight");
+    const capped = playerFitSize({ containerWidth: 1600, availableHeight: 900 - 190, aspect: 16 / 9 });
     expect(capped.height).toBeLessThanOrEqual(710);
     expect(capped.height).toBeGreaterThan(600);
     const topBar = page.slice(page.indexOf("className=\"rd-top-bar"), page.indexOf("{mobile && controlsOpen"));

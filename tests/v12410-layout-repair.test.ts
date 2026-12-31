@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { APP_VERSION } from "../client/src/appVersion.js";
+import { playerFitSize } from "../client/src/desktopUi.js";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -56,7 +57,7 @@ describe("v1.24.10 Remote Desktop layout repair", () => {
   it("sizes each preview tile to its image, with no empty space above or below", async () => {
     const page = await readPage();
     const css = await readFile(path.join(root, "client/src/index.css"), "utf8");
-    expect(page).toContain('className="absolute inset-0 z-10 flex items-start gap-2 overflow-x-auto overflow-y-hidden p-2"');
+    expect(page).toContain('className="absolute inset-0 z-10 flex items-start overflow-x-auto overflow-y-hidden"');
     expect(page).toContain('className="absolute inset-0 h-full w-full object-contain"');
     expect(page).toContain("aspectRatio: `${item.width || 16} / ${item.height || 9}`");
     expect(css).toMatch(/\.desktop-page\.rd-player-first > \.rd-top-bar \{[^}]*order:\s*-1/s);
@@ -67,6 +68,34 @@ describe("v1.24.10 Remote Desktop layout repair", () => {
     const page = await readPage();
     expect(page).toContain('const hidden = monitor !== "all" && all.some((row) => row.id === monitor) && item.id !== monitor;');
     expect(page).toContain("if (hidden) return null;");
+  });
+
+  it("fits the single-display player as an exact 16:9 rectangle inside the available height", () => {
+    const wide = playerFitSize({ containerWidth: 1675, availableHeight: 1080 - 79 - 190, aspect: 16 / 9 });
+    expect(wide).toEqual({ width: 1440, height: 810 });
+    const narrow = playerFitSize({ containerWidth: 1028, availableHeight: 768 - 117 - 190, aspect: 16 / 9 });
+    expect(narrow).toEqual({ width: 816, height: 459 });
+    for (const [containerWidth, availableHeight] of [[1582, 811], [1000, 811], [640, 900], [1121, 461], [4000, 300]]) {
+      const size = playerFitSize({ containerWidth, availableHeight, aspect: 16 / 9 });
+      expect(size.width).toBeLessThanOrEqual(containerWidth);
+      expect(size.height).toBeLessThanOrEqual(availableHeight);
+      expect(size.width * 9).toBe(size.height * 16);
+    }
+  });
+
+  it("keeps the dual-view stage at the combined display aspect and inside the available height", () => {
+    const dual = playerFitSize({ containerWidth: 1675, availableHeight: 811, aspect: 3840 / 1080 });
+    expect(Math.abs(dual.width / dual.height - 3840 / 1080)).toBeLessThan(0.01);
+    expect(dual.height).toBeLessThanOrEqual(811);
+  });
+
+  it("removes the stage frame and the preview padding, gap and borders on the desktop tab", async () => {
+    const page = await readFile(path.join(root, "client/src/pages/DesktopPage.tsx"), "utf8");
+    expect(page).toContain('className={`${mobile ? "panel" : ""} desktop-stage relative');
+    expect(page).toContain('className="absolute inset-0 z-10 flex items-start overflow-x-auto overflow-y-hidden">');
+    expect(page).toContain('className="relative min-w-0 flex-1 self-start overflow-hidden bg-[#10161f]"');
+    expect(page).not.toContain('"relative min-w-[280px] flex-1 overflow-hidden rounded border border-[#3d4b61] bg-[#10161f]"');
+    expect(page).toContain("const measure = () => setViewBarHeight(node.offsetHeight);");
   });
 
   it("bumps the app and streamer to 1.24.10", async () => {

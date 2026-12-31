@@ -15,7 +15,7 @@ import { createReconnectController, VIEWER_REPLACED_MESSAGE, type ReconnectContr
 import { remoteDesktopProgressDetail } from "../webrtcTransport";
 import { closeDesktopAudio, desktopAudioState, subscribeDesktopAudioState, unlockDesktopAudio } from "../desktopAudio";
 import { primaryMonitorId, shouldShowUnmutePrompt } from "../desktopInput";
-import { BOTTOM_MARGIN_PRESET_PX, MIXER_SLIDER_DEBOUNCE_MS, PROBLEM_PILL_HOLD_MS, STREAMER_UPDATE_NOTICE, VIEWER_CANVAS_CLASS, ZOOM_ENCODE_DEBOUNCE_MS, activeMonitorTileClass, canRefreshDisplays, clampBottomMargin, desktopScrollRoomPx, formatLiveStats, formatMonitorDisplayName, formatMonitorTileLabel, formatMonitorTileTooltip, holdLastDecodedFrame, holdMixerControls, holdProblemPills, isTypingTarget, liveViewerStatusLabel, mixerControlHeld, mixerDeltaMessages, mixerSliderOnlyChange, monitorPickerVisible, nativeCanvasHidden, readClickToTrack, sideBySideLayoutVisible, singleMonitorStageSize, streamerNeedsUpdate, viewerProblemPills, vncLiveStats, vncSingleMonitorNote, webrtcViewerUsesCrop, writeClickToTrack, type ProblemPill } from "../desktopUi";
+import { BOTTOM_MARGIN_PRESET_PX, MIXER_SLIDER_DEBOUNCE_MS, PROBLEM_PILL_HOLD_MS, STREAMER_UPDATE_NOTICE, VIEWER_CANVAS_CLASS, ZOOM_ENCODE_DEBOUNCE_MS, activeMonitorTileClass, canRefreshDisplays, clampBottomMargin, desktopScrollRoomPx, formatLiveStats, formatMonitorDisplayName, formatMonitorTileLabel, formatMonitorTileTooltip, holdLastDecodedFrame, holdMixerControls, holdProblemPills, isTypingTarget, liveViewerStatusLabel, mixerControlHeld, mixerDeltaMessages, mixerSliderOnlyChange, monitorPickerVisible, nativeCanvasHidden, playerFitSize, readClickToTrack, sideBySideLayoutVisible, streamerNeedsUpdate, viewerProblemPills, vncLiveStats, vncSingleMonitorNote, webrtcViewerUsesCrop, writeClickToTrack, type ProblemPill } from "../desktopUi";
 import { clampZoom } from "../desktopView";
 import { featureFlags, readFeatureFlagsFromSearch } from "../featureFlags";
 import {
@@ -199,7 +199,9 @@ export function DesktopPage({
   const [viewportHeight, setViewportHeight] = useState(() => (typeof window === "undefined" ? 800 : window.innerHeight));
   const [viewerZoom, setViewerZoom] = useState(1);
   const [stageBox, setStageBox] = useState({ width: 0, height: 0 });
-  const playerCapHeight = Math.max(160, (stageBox.height || viewportHeight) - clampBottomMargin(bottomMargin));
+  const [viewBarHeight, setViewBarHeight] = useState(0);
+  const topBarRef = useRef<HTMLDivElement | null>(null);
+  const playerAvailableHeight = Math.max(160, viewportHeight - viewBarHeight - clampBottomMargin(bottomMargin));
   const [videoSize, setVideoSize] = useState({ width: 0, height: 0 });
   const [problemPills, setProblemPills] = useState<ProblemPill[]>([]);
   const problemClearRef = useRef<Record<string, number>>({});
@@ -1366,6 +1368,16 @@ export function DesktopPage({
   }, [mixerOpen, wideViewport]);
 
   useEffect(() => {
+    const node = topBarRef.current;
+    if (!node) return;
+    const measure = () => setViewBarHeight(node.offsetHeight);
+    measure();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    observer?.observe(node);
+    return () => observer?.disconnect();
+  }, [mobile]);
+
+  useEffect(() => {
     const node = pageRef.current;
     const measure = () => {
       const style = node ? getComputedStyle(node) : null;
@@ -1609,7 +1621,7 @@ export function DesktopPage({
           </button>
         </div>
       ) : (
-      <div className="rd-top-bar desktop-toolbar flex flex-wrap items-center gap-1.5">
+      <div ref={topBarRef} className="rd-top-bar desktop-toolbar flex flex-wrap items-center gap-1.5">
         {monitors.length > 0 ? (
           <button className={`monitor-box ${monitor === "all" ? "monitor-box-active" : ""}`} onClick={() => setMonitor("all")}>
             <div className="text-xs font-semibold">All</div>
@@ -1958,24 +1970,19 @@ export function DesktopPage({
       ) : null}
       <div
         ref={stageRef}
-        className={`panel desktop-stage relative flex min-h-0 flex-1 flex-col overflow-hidden ${mobile ? "" : fitMode === "window" ? "desktop-stage-fit-window desktop-stage-fit-width" : "desktop-stage-fit-width"} ${!mobile && (monitor !== "all" || orderedMonitors.length <= 1) ? "desktop-stage-single" : ""} ${live ? "desktop-live" : "desktop-preview"}`}
+        className={`${mobile ? "panel" : ""} desktop-stage relative flex min-h-0 flex-1 flex-col overflow-hidden ${mobile ? "" : fitMode === "window" ? "desktop-stage-fit-window desktop-stage-fit-width" : "desktop-stage-fit-width"} ${!mobile && (monitor !== "all" || orderedMonitors.length <= 1) ? "desktop-stage-single" : ""} ${live ? "desktop-live" : "desktop-preview"}`}
         style={
           !mobile && (monitor !== "all" || orderedMonitors.length <= 1)
             ? (() => {
                 const videoWidth = videoSize.width || selectedMonitor?.width || orderedMonitors[0]?.width || 16;
                 const videoHeight = videoSize.height || selectedMonitor?.height || orderedMonitors[0]?.height || 9;
-                const fitted = singleMonitorStageSize({
-                  videoWidth,
-                  videoHeight,
-                  boxWidth: stageBox.width || 1280,
-                  boxHeight: playerCapHeight,
-                });
-                return { width: fitted.width, height: fitted.height, maxWidth: "100%", aspectRatio: `${videoWidth} / ${videoHeight}`, marginLeft: "auto", marginRight: "auto" };
+                const fitted = playerFitSize({ containerWidth: stageBox.width || 1280, availableHeight: playerAvailableHeight, aspect: videoWidth / videoHeight });
+                return { width: fitted.width, height: fitted.height, marginLeft: "auto", marginRight: "auto" };
               })()
             : !mobile
               ? (() => {
-                  const aspect = combinedMonitorAspect(orderedMonitors) || 16 / 9;
-                  return { aspectRatio: String(aspect), width: "100%", maxWidth: `${Math.round(playerCapHeight * aspect)}px`, height: "auto", marginLeft: "auto", marginRight: "auto" };
+                  const fitted = playerFitSize({ containerWidth: stageBox.width || 1280, availableHeight: playerAvailableHeight, aspect: combinedMonitorAspect(orderedMonitors) || 16 / 9 });
+                  return { width: fitted.width, height: fitted.height, marginLeft: "auto", marginRight: "auto" };
                 })()
               : undefined
         }
@@ -1984,7 +1991,7 @@ export function DesktopPage({
         }}
       >
         {showPreview ? (
-          <div className="absolute inset-0 z-10 flex items-start gap-2 overflow-x-auto overflow-y-hidden p-2">
+          <div className="absolute inset-0 z-10 flex items-start overflow-x-auto overflow-y-hidden">
             {(previewMonitors.length > 0 ? previewMonitors : orderedMonitors).length > 0 ? (
               (previewMonitors.length > 0 ? previewMonitors : orderedMonitors).map((item, index, all) => {
                 const file = "file" in item ? (item as MonitorLayout).file : previewCache?.files[index];
@@ -1993,7 +2000,7 @@ export function DesktopPage({
                 return (
                   <div
                     key={item.id}
-                    className="relative min-w-[280px] flex-1 overflow-hidden rounded border border-[#3d4b61] bg-[#10161f]"
+                    className="relative min-w-0 flex-1 self-start overflow-hidden bg-[#10161f]"
                     style={{ aspectRatio: `${item.width || 16} / ${item.height || 9}` }}
                   >
                     <div className="absolute left-2 top-2 z-10 rounded bg-black/60 px-2 py-0.5 text-[10px]">
