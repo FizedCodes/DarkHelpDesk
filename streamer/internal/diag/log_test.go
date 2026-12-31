@@ -75,6 +75,18 @@ func TestLogRotatesWhenSizeCapExceeded(t *testing.T) {
 	if _, err := os.Stat(PrevPath()); err != nil {
 		t.Fatalf("expected rotated previous log: %v", err)
 	}
+	for i := 0; i < 160; i++ {
+		Printf("%s", chunk)
+	}
+	dir = filepath.Dir(Path())
+	for _, name := range []string{"dhd-webrtc.1.log", "dhd-webrtc.2.log", "dhd-webrtc.3.log", "dhd-webrtc.4.log"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			t.Fatalf("expected rotated log %s: %v", name, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "dhd-webrtc.5.log")); err == nil {
+		t.Fatal("rotation must keep only dhd-webrtc.log and .1 through .4")
+	}
 }
 
 func TestRecoverWritesPanicToLog(t *testing.T) {

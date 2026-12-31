@@ -203,6 +203,16 @@ func TestDesktopDriftCorrectionKeepsOverflowNearZero(t *testing.T) {
 	if fifo.Len() > target*2 {
 		t.Fatalf("fifo stayed too full: %d", fifo.Len())
 	}
+
+	var slow SampleFIFO
+	for tick := 0; tick < 80; tick++ {
+		slow.Push(make([]int16, CanonicalChunkFrames*CanonicalChannels-4))
+		slow.CorrectDesktopDrift(target)
+		_ = slow.TakeFrames(CanonicalChunkFrames)
+	}
+	if slow.Len() == 0 {
+		t.Fatal("slow clock insert left the fifo empty")
+	}
 }
 
 func TestSampleFIFODropsOldestPastCap(t *testing.T) {

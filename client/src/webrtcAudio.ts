@@ -500,6 +500,7 @@ class DhdPcmJitterProcessor extends AudioWorkletProcessor {
     this.lastPlayed = 0;
     this.stuckSince = 0;
     this.overflowMs = 0;
+    this.lastOverflowAt = 0;
     this.rttMs = 0;
     this.reportAt = 0;
     this.maxSamples = Math.round(sampleRate * 0.3) * 2;
@@ -514,6 +515,7 @@ class DhdPcmJitterProcessor extends AudioWorkletProcessor {
         this.concealMs = 0;
         this.stuckSince = 0;
         this.overflowMs = 0;
+        this.lastOverflowAt = 0;
         return;
       }
       if (typeof event.data.rttMs === "number") {
@@ -533,18 +535,27 @@ class DhdPcmJitterProcessor extends AudioWorkletProcessor {
       this.lastArrival = now;
       this.queue.push(chunk);
       this.queuedSamples += chunk.length;
+      let dropped = false;
       while (this.queuedSamples > this.maxSamples && this.queue.length > 1) {
-        const dropped = this.queue.shift();
-        this.queuedSamples -= dropped.length;
-        this.overflowMs += 20;
+        const oldest = this.queue.shift();
+        this.queuedSamples -= oldest.length;
+        dropped = true;
       }
-      if (this.queuedSamples <= this.maxSamples) this.overflowMs = 0;
+      if (dropped) {
+        const elapsed = this.lastOverflowAt > 0 ? Math.max(1, now - this.lastOverflowAt) : 20;
+        this.overflowMs += elapsed;
+        this.lastOverflowAt = now;
+      } else if (this.lastOverflowAt > 0 && now - this.lastOverflowAt > 250) {
+        this.overflowMs = 0;
+        this.lastOverflowAt = 0;
+      }
     };
   }
   fillMs() {
     return (this.queuedSamples / 2 / sampleRate) * 1000;
   }
   pull() {
+    while (this.queue.length && (!this.queue[0] || this.queue[0].length < 2)) this.queue.shift();
     const frame = this.queue[0];
     if (!frame || frame.length < 2) {
       this.underruns += 1;
@@ -604,6 +615,8 @@ class DhdPcmJitterProcessor extends AudioWorkletProcessor {
       this.holdR = 0;
       this.concealMs = 0;
       this.stuckSince = 0;
+      this.overflowMs = 0;
+      this.lastOverflowAt = 0;
       this.resyncs += 1;
       this.port.postMessage({ resync: true, underruns: this.underruns, concealedGaps: this.concealedGaps, bufferDepthMs: 0, resyncs: this.resyncs, concealmentMs: 0 });
     }

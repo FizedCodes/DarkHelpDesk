@@ -207,6 +207,79 @@ describe("v1.24.8 viewer layout, scroll room, and zoom hold", () => {
     expect(PCM_WORKLET_JITTER_SOURCE).toContain("this.overflowMs > 500");
     const audio = await readFile(path.join(root, "client/src/webrtcAudio.ts"), "utf8");
     expect(audio).toContain('console.info("audio resync")');
+
+    const overflowing = new AdaptiveJitterBuffer(48000, 80);
+    const chunk = new Float32Array(960);
+    chunk.fill(0.2);
+    for (let i = 0; i < 40; i += 1) overflowing.push(chunk, 1000 + i * 20);
+    expect(overflowing.resyncs).toBeGreaterThan(0);
+
+    const clock = { sampleRate: 48000, currentTime: 0 };
+    const processors: Record<string, new () => {
+      port: { onmessage: ((event: { data: unknown }) => void) | null; messages: unknown[]; postMessage: (msg: unknown) => void };
+      process: (inputs: unknown, outputs: Float32Array[][]) => boolean;
+      pull: () => void;
+      primed: boolean;
+      playedSamples: number;
+    }> = {};
+    class FakeProcessor {
+      port = {
+        onmessage: null as ((event: { data: unknown }) => void) | null,
+        messages: [] as unknown[],
+        postMessage(msg: unknown) {
+          this.messages.push(msg);
+        },
+      };
+    }
+    const load = new Function("clock", "AudioWorkletProcessor", "registerProcessor", `with (clock) { ${PCM_WORKLET_JITTER_SOURCE} }`);
+    load(clock, FakeProcessor, (name: string, cls: (typeof processors)[string]) => {
+      processors[name] = cls;
+    });
+    const Processor = processors["dhd-pcm-jitter"];
+    expect(Processor).toBeTruthy();
+    const worklet = new Processor!();
+    const packet = new Float32Array(960);
+    packet.fill(0.4);
+    for (let i = 0; i < 8; i += 1) {
+      clock.currentTime = i * 0.02;
+      worklet.port.onmessage?.({ data: packet });
+    }
+    const quantum = 128;
+    const played: number[] = [];
+    for (let step = 0; step < 30; step += 1) {
+      clock.currentTime = 0.16 + step * (quantum / 48000);
+      const left = new Float32Array(quantum);
+      const right = new Float32Array(quantum);
+      worklet.process([], [[left, right]]);
+      played.push(...left);
+    }
+    expect(played.some((sample) => sample !== 0)).toBe(true);
+    const concealed: number[] = [];
+    for (let step = 0; step < 40; step += 1) {
+      clock.currentTime = 0.24 + step * (quantum / 48000);
+      const left = new Float32Array(quantum);
+      const right = new Float32Array(quantum);
+      worklet.process([], [[left, right]]);
+      concealed.push(...left);
+    }
+    const silentFrom = Math.ceil(48000 * 0.06);
+    expect(concealed.slice(silentFrom).every((sample) => sample === 0)).toBe(true);
+    expect(concealed.slice(0, 200).some((sample) => Math.abs(sample) > 0 && Math.abs(sample) < 0.4)).toBe(true);
+
+    const stuck = new Processor!();
+    for (let i = 0; i < 8; i += 1) {
+      clock.currentTime = i * 0.02;
+      stuck.port.onmessage?.({ data: packet });
+    }
+    clock.currentTime = 0.2;
+    stuck.process([], [[new Float32Array(quantum), new Float32Array(quantum)]]);
+    stuck.pull = () => undefined;
+    for (let step = 0; step < 220; step += 1) {
+      clock.currentTime = 0.22 + step * 0.02;
+      stuck.port.onmessage?.({ data: packet });
+      stuck.process([], [[new Float32Array(quantum), new Float32Array(quantum)]]);
+    }
+    expect(stuck.port.messages.some((msg) => Boolean(msg && typeof msg === "object" && (msg as { resync?: boolean }).resync))).toBe(true);
   });
 
   it("bumps the viewer to 1.24.8", async () => {

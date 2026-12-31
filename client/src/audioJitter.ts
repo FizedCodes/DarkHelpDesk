@@ -59,6 +59,7 @@ export class AdaptiveJitterBuffer {
   maxMs: number;
   rttMs = 0;
   overflowMs = 0;
+  lastOverflowAt = 0;
 
   constructor(sampleRate = 48000, maxMs = JITTER_CAP_MS) {
     this.sampleRate = sampleRate;
@@ -90,13 +91,21 @@ export class AdaptiveJitterBuffer {
     this.queue.push(stereo);
     this.queuedSamples += stereo.length;
     const maxSamples = Math.round(this.sampleRate * (this.maxMs / 1000)) * 2;
+    let dropped = false;
     while (this.queuedSamples > maxSamples && this.queue.length > 1) {
-      const dropped = this.queue.shift();
-      if (!dropped) break;
-      this.queuedSamples -= dropped.length;
-      this.overflowMs += 20;
+      const oldest = this.queue.shift();
+      if (!oldest) break;
+      this.queuedSamples -= oldest.length;
+      dropped = true;
     }
-    if (this.queuedSamples <= Math.round(this.sampleRate * (this.maxMs / 1000)) * 2) this.overflowMs = 0;
+    if (dropped) {
+      const elapsed = this.lastOverflowAt > 0 ? Math.max(1, now - this.lastOverflowAt) : 20;
+      this.overflowMs += elapsed;
+      this.lastOverflowAt = now;
+    } else if (this.lastOverflowAt > 0 && now - this.lastOverflowAt > 250) {
+      this.overflowMs = 0;
+      this.lastOverflowAt = 0;
+    }
     if (shouldResyncAudio({ concealMs: 0, underrunMs: 0, overflowMs: this.overflowMs, playbackStuckMs: 0, packetsArriving: true })) {
       this.resync();
     }
@@ -144,6 +153,8 @@ export class AdaptiveJitterBuffer {
     this.holdL = 0;
     this.holdR = 0;
     this.concealMs = 0;
+    this.overflowMs = 0;
+    this.lastOverflowAt = 0;
     this.resyncs += 1;
   }
 }
