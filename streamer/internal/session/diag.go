@@ -1,6 +1,9 @@
 package session
 
-import "time"
+import (
+	"sort"
+	"time"
+)
 
 const diagWindow = 3 * time.Second
 
@@ -70,21 +73,21 @@ func (r *rollingStage) snapshot(now time.Time) StageWindow {
 		out.Idle = true
 		return out
 	}
-	var capture, convert, encode, wait float64
+	var capture, convert, encode, wait []float64
 	var bytes int
 	for _, sample := range r.samples {
 		if sample.Captured {
 			out.Captured++
-			capture += float64(sample.CaptureNs) / 1e6
+			capture = append(capture, float64(sample.CaptureNs)/1e6)
 		}
 		if sample.Encoded {
 			out.Encoded++
-			convert += float64(sample.ConvertNs) / 1e6
-			encode += float64(sample.EncodeNs) / 1e6
+			convert = append(convert, float64(sample.ConvertNs)/1e6)
+			encode = append(encode, float64(sample.EncodeNs)/1e6)
 		}
 		if sample.Sent {
 			out.Sent++
-			wait += float64(sample.SendWaitNs) / 1e6
+			wait = append(wait, float64(sample.SendWaitNs)/1e6)
 			bytes += sample.Bytes
 		}
 		if sample.Dropped {
@@ -101,14 +104,14 @@ func (r *rollingStage) snapshot(now time.Time) StageWindow {
 		}
 	}
 	if out.Captured > 0 {
-		out.CaptureMs = capture / float64(out.Captured)
+		out.CaptureMs = medianMs(capture)
 	}
 	if out.Encoded > 0 {
-		out.ConvertMs = convert / float64(out.Encoded)
-		out.EncodeMs = encode / float64(out.Encoded)
+		out.ConvertMs = medianMs(convert)
+		out.EncodeMs = medianMs(ignoreResetOutliers(encode))
 	}
 	if out.Sent > 0 {
-		out.SendWaitMs = wait / float64(out.Sent)
+		out.SendWaitMs = medianMs(wait)
 	}
 	elapsed := diagWindow.Seconds()
 	if elapsed <= 0 {
@@ -139,6 +142,7 @@ type SlowedByInput struct {
 	ViewerFPS      float64
 	TargetFPS      float64
 	SoftwareEncode bool
+	Idle           bool
 }
 
 func StreamerStageMs(captureMs, convertMs, encodeMs float64) float64 {
@@ -154,7 +158,57 @@ func StreamerStageMs(captureMs, convertMs, encodeMs float64) float64 {
 	return captureMs + convertMs + encodeMs
 }
 
+func medianMs(values []float64) float64 {
+	if len(values) == 0 {
+		return 0
+	}
+	sorted := append([]float64(nil), values...)
+	sort.Float64s(sorted)
+	mid := len(sorted) / 2
+	if len(sorted)%2 == 1 {
+		return sorted[mid]
+	}
+	return (sorted[mid-1] + sorted[mid]) / 2
+}
+
+func ignoreResetOutliers(values []float64) []float64 {
+	kept := make([]float64, 0, len(values))
+	for _, value := range values {
+		if value <= 40 {
+			kept = append(kept, value)
+		}
+	}
+	if len(kept) == 0 {
+		return values
+	}
+	return kept
+}
+
+// VerdictForMonitors excludes idle monitors and reports idle when nothing changed.
+func VerdictForMonitors(snaps []StageWindow, in SlowedByInput) string {
+	active := 0
+	var streamer, wait float64
+	for _, snap := range snaps {
+		if snap.Idle {
+			continue
+		}
+		active++
+		streamer += StreamerStageMs(snap.CaptureMs, snap.ConvertMs, snap.EncodeMs)
+		wait += snap.SendWaitMs
+	}
+	if active == 0 {
+		return "idle"
+	}
+	in.StreamerMs = streamer / float64(active)
+	in.SendWaitMs = wait / float64(active)
+	in.Idle = false
+	return SlowedByVerdict(in)
+}
+
 func SlowedByVerdict(in SlowedByInput) string {
+	if in.Idle {
+		return "idle"
+	}
 	target := in.TargetFPS
 	if target <= 0 {
 		target = 60

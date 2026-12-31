@@ -14,6 +14,8 @@ type HWEncoderCandidate struct {
 	Name        string
 	AdapterLUID uint64
 	VendorID    uint32
+	CLSID       string
+	Driver      string
 }
 
 // EncoderVendor classifies a hardware MFT by friendly name.

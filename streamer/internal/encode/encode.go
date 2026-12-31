@@ -106,57 +106,65 @@ const jpegFallbackAfter = 8
 const hardwareFallbackAfter = 2
 
 type fallbackEncoder struct {
-	mu              sync.Mutex
-	hardware        Encoder
-	softwareH264    Encoder
-	software        jpegEncoder
-	fails           int
-	reason          string
-	usingSoftware   bool
-	usingJPEG       bool
-	lowData         bool
-	fps             int
-	bitrateScale    float64
-	h264MaxWidth    int
-	scaleBuf        []byte
-	ladder          EncoderLadder
-	otherHW         Encoder
-	captureLUID     uint64
-	captureVendor   uint32
-	hwName          string
-	fallbackReason  string
-	lastOutputAt    time.Time
-	stallSince      time.Time
-	zeroCopyFailed  bool
-	gpuConvertOff   bool
-	needKeyframe    bool
-	pendingStepDown bool
-	capturedCount   uint64
-	encodedCount    uint64
-	watchStarted    time.Time
-	zeroCopyOn      bool
-	gpuConvertOn    bool
-	levelFails      []time.Time
-	resetAtLevel    bool
-	lastStepAt      time.Time
-	graceUntil      time.Time
-	stableSince     time.Time
-	stepUpTried     bool
-	stepUpBackoff   time.Time
-	recoveryBusy    bool
-	submittedCount  uint64
-	lastLoggedStep  string
-	clock           func() time.Time
-	stepUpPending   bool
-	outputProgress  uint64
-	progressAt      time.Time
-	lastKeyReset    time.Time
-	matchedHWFails  int
-	otherHWFails    int
-	matchedBanned   bool
-	otherBanned     bool
-	stepUpAttempts  int
-	stepUpStopped   bool
+	mu                   sync.Mutex
+	hardware             Encoder
+	softwareH264         Encoder
+	software             jpegEncoder
+	fails                int
+	reason               string
+	usingSoftware        bool
+	usingJPEG            bool
+	lowData              bool
+	fps                  int
+	bitrateScale         float64
+	h264MaxWidth         int
+	scaleBuf             []byte
+	ladder               EncoderLadder
+	otherHW              Encoder
+	captureLUID          uint64
+	captureVendor        uint32
+	hwName               string
+	fallbackReason       string
+	lastOutputAt         time.Time
+	stallSince           time.Time
+	zeroCopyFailed       bool
+	gpuConvertOff        bool
+	needKeyframe         bool
+	pendingStepDown      bool
+	capturedCount        uint64
+	encodedCount         uint64
+	watchStarted         time.Time
+	zeroCopyOn           bool
+	gpuConvertOn         bool
+	levelFails           []time.Time
+	resetAtLevel         bool
+	lastStepAt           time.Time
+	graceUntil           time.Time
+	stableSince          time.Time
+	stepUpTried          bool
+	stepUpBackoff        time.Time
+	recoveryBusy         bool
+	submittedCount       uint64
+	lastLoggedStep       string
+	clock                func() time.Time
+	stepUpPending        bool
+	outputProgress       uint64
+	progressAt           time.Time
+	lastKeyReset         time.Time
+	matchedHWFails       int
+	otherHWFails         int
+	matchedBanned        bool
+	otherBanned          bool
+	stepUpAttempts       int
+	stepUpStopped        bool
+	submittedSinceOutput uint64
+	cachedSPS            []byte
+	cachedPPS            []byte
+	cacheWidth           int
+	cacheHeight          int
+	startupSkipApplied   bool
+	persistedMatchedBan  bool
+	persistedOtherBan    bool
 }
 
 func (e *fallbackEncoder) SetLowData(lowData bool) {
@@ -219,9 +227,11 @@ func (e *fallbackEncoder) EncodeCaptured(width, height int, bgra []byte, texture
 	defer e.mu.Unlock()
 	e.maybeRetryH264Locked()
 	e.maybeStepUpLocked()
+	e.applyStartupBlacklistOnceLocked()
 	if e.zeroCopyFailed || e.usingSoftware || e.usingJPEG || !e.zeroCopyOn {
 		texture, device = 0, 0
 	}
+	e.noteFormatLocked(width, height)
 	encoder := e.activeH264()
 	if e.pendingStepDown && encoder != nil && len(bgra) > 0 {
 		return e.stepDownLocked(encoder, width, height, bgra, quality)
@@ -233,6 +243,7 @@ func (e *fallbackEncoder) EncodeCaptured(width, height int, bgra []byte, texture
 			out, err := captured.EncodeCaptured(width, height, bgra, texture, device, quality, needScale)
 			if err == nil && len(out.Bytes) > 0 && !out.Buffering {
 				e.noteOutputProgressLocked()
+				e.rememberParameterSetsLocked(encoder, out.Bytes)
 				out = e.repairKeyframeLocked(encoder, out)
 				if out.JPEG || !e.forceKeyPendingLocked() || packetHasCompleteIDR(out.Bytes) {
 					accepted, accErr := e.acceptOutputLocked(out)
@@ -347,7 +358,6 @@ func (e *fallbackEncoder) keyframeRequiredLocked(encoder Encoder) bool {
 	return e.needKeyframe
 }
 
-
 func (e *fallbackEncoder) ConvertPath() string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -387,6 +397,10 @@ func (e *fallbackEncoder) BindAdapter(luid uint64, vendor uint32) {
 	e.captureVendor = vendor
 	e.mu.Unlock()
 	BindAdapter(e.hardware, luid, vendor)
+	e.mu.Lock()
+	e.startupSkipApplied = false
+	e.refreshBlacklistLocked()
+	e.mu.Unlock()
 }
 
 func (e *fallbackEncoder) SetAllowOtherHW(allow bool) {
@@ -394,10 +408,13 @@ func (e *fallbackEncoder) SetAllowOtherHW(allow bool) {
 	e.ladder.AllowOtherHW = allow
 	needOpen := allow && e.otherHW == nil && e.captureLUID != 0
 	luid, vendor := e.captureLUID, e.captureVendor
-	e.mu.Unlock()
 	if !needOpen {
+		e.refreshBlacklistLocked()
+		e.applyStartupBlacklistOnceLocked()
+		e.mu.Unlock()
 		return
 	}
+	e.mu.Unlock()
 	enc, err := openOtherHardware(luid, vendor)
 	if err != nil {
 		return
@@ -408,6 +425,8 @@ func (e *fallbackEncoder) SetAllowOtherHW(allow bool) {
 	} else {
 		enc.Close()
 	}
+	e.refreshBlacklistLocked()
+	e.applyStartupBlacklistOnceLocked()
 	e.mu.Unlock()
 }
 
@@ -543,6 +562,7 @@ func (e *fallbackEncoder) Encode(width, height int, bgra []byte, quality int) (E
 	defer e.mu.Unlock()
 	e.maybeRetryH264Locked()
 	e.maybeStepUpLocked()
+	e.applyStartupBlacklistOnceLocked()
 	encoder := e.activeH264()
 	if encoder != nil && !e.usingJPEG {
 		return e.encodeH264Locked(encoder, width, height, bgra, quality, true)
@@ -556,6 +576,7 @@ func (e *fallbackEncoder) Encode(width, height int, bgra []byte, quality int) (E
 
 func (e *fallbackEncoder) encodeH264Locked(encoder Encoder, srcW, srcH int, src []byte, quality int, allowStepDown bool) (Encoded, error) {
 	width, height, bgra := e.capH264Frame(srcW, srcH, src)
+	e.noteFormatLocked(width, height)
 	setEncoderLowData(encoder, e.lowData)
 	if e.fps > 0 {
 		setEncoderFPS(encoder, e.fps)
@@ -575,6 +596,7 @@ func (e *fallbackEncoder) encodeH264Locked(encoder Encoder, srcW, srcH int, src 
 	}
 	if err == nil && len(out.Bytes) > 0 {
 		e.noteOutputProgressLocked()
+		e.rememberParameterSetsLocked(encoder, out.Bytes)
 		out = e.repairKeyframeLocked(encoder, out)
 		if !out.JPEG && e.keyframeRequiredLocked(encoder) && !packetHasCompleteIDR(out.Bytes) {
 			return e.noteMissingKeyframeLocked(encoder, width, height)
@@ -612,6 +634,7 @@ func (e *fallbackEncoder) NoteCapture() {
 	e.mu.Lock()
 	e.capturedCount++
 	e.submittedCount++
+	e.submittedSinceOutput++
 	if e.watchStarted.IsZero() {
 		e.watchStarted = e.now()
 	}
@@ -624,7 +647,7 @@ func (e *fallbackEncoder) NoteCapture() {
 func (e *fallbackEncoder) Watchdog() bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.submittedCount == 0 || e.usingJPEG || e.pendingStepDown {
+	if e.submittedSinceOutput == 0 || e.usingJPEG || e.pendingStepDown {
 		return false
 	}
 	now := e.now()

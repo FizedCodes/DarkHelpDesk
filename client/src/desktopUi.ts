@@ -53,7 +53,9 @@ export function formatLiveStats(
     : "";
   const perMonitor = layout ? "" : formatMonitorFps(extra?.fpsByMonitor, extra?.monitorPaths, extra?.fpsCap, extra?.idle, extra?.activeMonitor);
   const overall = displayOverallFps(fps, extra?.fpsByMonitor);
-  const slowed = layout && extra?.slowBy ? ` · slowed by ${extra.slowBy}` : "";
+  const slowed = layout && extra?.slowBy
+    ? extra.slowBy === "idle" ? " · idle" : ` · slowed by ${extra.slowBy}`
+    : "";
   const base = `${overall} FPS${perMonitor} · ${mbps.toFixed(1)} Mbps · ${codec}${path}${capture}${version}${slowed}`;
   if (
     extra?.received == null &&

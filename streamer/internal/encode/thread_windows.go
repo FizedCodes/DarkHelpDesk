@@ -184,6 +184,13 @@ func (e *threadEncoder) ParameterSets() ([]byte, []byte) {
 	return nil, nil
 }
 
+func (e *threadEncoder) Identity() EncoderIdentity {
+	if reporter, ok := e.inner.(interface{ Identity() EncoderIdentity }); ok {
+		return reporter.Identity()
+	}
+	return EncoderIdentity{}
+}
+
 func (e *threadEncoder) PrepareSoftware() {
 	if prep, ok := e.inner.(interface{ PrepareSoftware() }); ok {
 		prep.PrepareSoftware()

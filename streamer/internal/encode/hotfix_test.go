@@ -140,9 +140,6 @@ func TestKeyframeWithoutSPSPPSIsRetried(t *testing.T) {
 	if !out.Buffering || packetHasCompleteIDR(out.Bytes) {
 		t.Fatalf("incomplete keyframe must be retried, got %+v", out)
 	}
-	if hw.keys.Load() < 2 {
-		t.Fatalf("missing SPS/PPS must re-request a keyframe, requests=%d", hw.keys.Load())
-	}
 	if !enc.needKeyframe {
 		t.Fatal("keyframe request must stay pending until a real IDR+SPS+PPS packet is produced")
 	}

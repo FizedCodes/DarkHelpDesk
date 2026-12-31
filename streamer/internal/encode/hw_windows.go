@@ -82,6 +82,11 @@ type mfEncoder struct {
 	zeroCopyActive    bool
 	d3dOwned          bool
 	softwareOnly      bool
+	lastForceKey      time.Time
+	mftCLSID          string
+	driverVersion     string
+	lastFormatW       int
+	lastFormatH       int
 }
 
 func (e *mfEncoder) SetLowData(lowData bool) {
@@ -124,6 +129,11 @@ func (e *mfEncoder) BindAdapter(luid uint64, vendor uint32) {
 	}
 	e.captureLUID = luid
 	e.captureVendor = vendor
+	if e.allowOtherHW {
+		// Cross-adapter NVENC keeps its own device and MFT. Rebinding to the
+		// capture LUID would tear that setup down on every frame.
+		return
+	}
 	if e.transform != 0 && (e.encoderLUID == 0 || e.encoderLUID != luid) {
 		if e.events != 0 {
 			release(e.events)
@@ -419,7 +429,6 @@ func (e *mfEncoder) ResetEncoder() {
 		e.transform = 0
 	}
 	e.forceKey = true
-	e.sps, e.pps = nil, nil
 	e.needInputTimeouts = 0
 	e.width, e.height = 0, 0
 	if e.softwareOnly || !e.hardware {
@@ -446,14 +455,17 @@ func (e *mfEncoder) PrepareSoftware() {
 	}
 	e.width, e.height = 0, 0
 	e.forceKey = true
-	e.sps, e.pps = nil, nil
 }
 
 func (e *mfEncoder) Codec() string { return "h264" }
 
 func (e *mfEncoder) RequestKeyframe() {
 	e.mu.Lock()
-	e.forceKey = true
+	now := time.Now()
+	if e.lastForceKey.IsZero() || now.Sub(e.lastForceKey) >= 2*time.Second {
+		e.forceKey = true
+		e.lastForceKey = now
+	}
 	e.mu.Unlock()
 }
 
@@ -562,11 +574,14 @@ func (e *mfEncoder) configure(width, height, bitrate, qualityVsSpeed int) error 
 	}
 	e.fps = int(fps)
 	e.configuredFPS = int(fps)
+	if e.lastFormatW != 0 && (e.lastFormatW != width || e.lastFormatH != height) {
+		e.sps, e.pps = nil, nil
+		e.loggedSPS = false
+	}
+	e.lastFormatW, e.lastFormatH = width, height
 	e.width, e.height, e.bitrate, e.qualityVsSpeed, e.frames, e.sampleTime = width, height, bitrate, qualityVsSpeed, 0, 0
 	e.needInputTimeouts = 0
 	e.forceKey = true
-	e.sps, e.pps = nil, nil
-	e.loggedSPS = false
 	e.cacheSequenceHeader()
 	return nil
 }
@@ -786,8 +801,13 @@ func (e *mfEncoder) activateHardwareH264() (uintptr, error) {
 		if act == 0 {
 			continue
 		}
-		cand := HWEncoderCandidate{Name: activateFriendlyName(act), AdapterLUID: activateAdapterLUID(act)}
+		luid := activateAdapterLUID(act)
+		cand := HWEncoderCandidate{Name: activateFriendlyName(act), AdapterLUID: luid, CLSID: activateCLSID(act), Driver: adapterDriverVersion(luid)}
 		heldActs = append(heldActs, held{act: act, cand: cand})
+		if Blacklisted(cand.AdapterLUID, cand.CLSID, cand.Driver) {
+			diag.Printf("encoder skip blacklisted MFT name=%q luid=%#x clsid=%s", cand.Name, cand.AdapterLUID, cand.CLSID)
+			continue
+		}
 		cands = append(cands, cand)
 	}
 	releaseHeld := func() {
@@ -860,6 +880,8 @@ func (e *mfEncoder) activateHardwareH264() (uintptr, error) {
 		if e.encoderLUID == 0 {
 			e.encoderLUID = transformAdapterLUID(transform)
 		}
+		e.mftCLSID = activateCLSID(act)
+		e.driverVersion = adapterDriverVersion(e.encoderLUID)
 		return transform, true
 	}
 	if ok {
@@ -879,6 +901,9 @@ func (e *mfEncoder) activateHardwareH264() (uintptr, error) {
 		return 0, fmt.Errorf("other-adapter hardware H.264 activate failed")
 	}
 	for _, item := range heldActs {
+		if Blacklisted(item.cand.AdapterLUID, item.cand.CLSID, item.cand.Driver) {
+			continue
+		}
 		if transform, activated := tryActivate(item.act, item.cand.Name, item.cand.AdapterLUID); activated {
 			releaseHeld()
 			return transform, nil
@@ -1402,5 +1427,6 @@ var (
 	guidMFSaD3D11Aware               = guid(0x206b4fc8, 0xfcf9, 0x4c51, 0xaf, 0xe3, 0x97, 0x64, 0x36, 0x9e, 0x33, 0xa0)
 	guidMFTFriendlyName              = guid(0x314ffbae, 0x5b41, 0x4c95, 0x9c, 0x19, 0x4e, 0x7d, 0x58, 0x6f, 0xac, 0xe3)
 	guidMFTEnumAdapterLUID           = guid(0x1d39518c, 0xe220, 0x4da8, 0xa0, 0x7c, 0x39, 0xc1, 0x3c, 0x1c, 0x5d, 0x0e)
+	guidMFTTransformCLSID            = guid(0x6821c42b, 0x65a4, 0x4e82, 0x99, 0xbc, 0x9a, 0x88, 0x20, 0x5e, 0xcd, 0x0c)
 	guidMFMTMPEGSequenceHeader       = guid(0x3c036de7, 0x3ad0, 0x4c9e, 0x92, 0x16, 0xee, 0x6d, 0x6a, 0xc2, 0x1c, 0xb3)
 )

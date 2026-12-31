@@ -64,3 +64,26 @@ func TestStreamerStageMsFeedsVerdict(t *testing.T) {
 		t.Fatalf("stage window lost timings: %+v", snap)
 	}
 }
+
+func TestIdleVerdictShowsIdle(t *testing.T) {
+	got := VerdictForMonitors([]StageWindow{
+		{Idle: true, EncodeMs: 180, CaptureMs: 4, ConvertMs: 3},
+		{Idle: true, EncodeMs: 212, CaptureMs: 5, ConvertMs: 2},
+	}, SlowedByInput{StreamerMs: 200, ViewerFPS: 2, TargetFPS: 60})
+	if got != "idle" {
+		t.Fatalf("idle monitors must report idle, got %s", got)
+	}
+}
+
+func TestRollingMedianIgnoresResetOutliers(t *testing.T) {
+	var roll rollingStage
+	now := time.Unix(1_700_000_000, 0)
+	for i := 0; i < 5; i++ {
+		roll.add(now.Add(time.Duration(i)*time.Millisecond), StageSample{Captured: true, Encoded: true, Sent: true, EncodeNs: 8_000_000, CaptureNs: 2_000_000, ConvertNs: 1_000_000, Bytes: 1000})
+	}
+	roll.add(now.Add(10*time.Millisecond), StageSample{Captured: true, Encoded: true, Sent: true, EncodeNs: 180_000_000, CaptureNs: 2_000_000, ConvertNs: 1_000_000, Bytes: 1000})
+	snap := roll.snapshot(now.Add(20 * time.Millisecond))
+	if snap.EncodeMs > 15 {
+		t.Fatalf("reset outlier inflated encode median: %+v", snap)
+	}
+}

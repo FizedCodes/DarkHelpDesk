@@ -63,6 +63,7 @@ type Server struct {
 	activeMon          map[int]bool
 	sendState          map[int]*monitorSendState
 	lastKeyAt          map[int]time.Time
+	lastForceIDR       map[int]time.Time
 	counters           map[int]*monitorCounters
 	lastCountLog       time.Time
 	fairness           *FairnessController
@@ -155,6 +156,7 @@ func New(opt Options) (*Server, error) {
 		activeMon:         map[int]bool{},
 		sendState:         map[int]*monitorSendState{},
 		lastKeyAt:         map[int]time.Time{},
+		lastForceIDR:      map[int]time.Time{},
 		counters:          map[int]*monitorCounters{},
 		fairness:          NewFairnessController(750_000, time.Second),
 		lastJPEGAt:        map[int]time.Time{},
@@ -900,12 +902,8 @@ func (s *Server) pumpMediaSerial(writer *packetWriter, done <-chan struct{}) {
 					share = shares[i]
 				}
 				encode.SetBitrateScale(encoder, writer.BitrateScale()*share)
-				if pending {
-					encoder.RequestKeyframe()
-				}
 				s.maybeResetKeyframeStall(mon.Index, encoder)
 				if encode.Watchdog(encoder) {
-					encoder.RequestKeyframe()
 					s.requestMonitorKeyframe(mon.Index)
 				}
 				encode.NoteCapture(encoder)
@@ -925,8 +923,6 @@ func (s *Server) pumpMediaSerial(writer *packetWriter, done <-chan struct{}) {
 					continue
 				}
 				if !encoded.JPEG && (pending || s.monitorNeedsKeyframe(mon.Index)) && !encode.PacketHasCompleteIDR(encoded.Bytes) {
-					encoder.RequestKeyframe()
-					s.requestMonitorKeyframe(mon.Index)
 					atomic.AddUint64(&s.counterFor(mon.Index).dropped, 1)
 					continue
 				}
@@ -985,9 +981,6 @@ func (s *Server) pumpMediaSerial(writer *packetWriter, done <-chan struct{}) {
 				}
 				s.mu.Unlock()
 				s.markMonitorSentSeq(mon.Index, encoded.JPEG || encode.PacketHasCompleteIDR(encoded.Bytes), encodedSeq, encodedAt)
-				if s.monitorNeedsKeyframe(mon.Index) {
-					s.requestMonitorKeyframe(mon.Index)
-				}
 			}
 		}
 	}()
@@ -1038,28 +1031,21 @@ func (s *Server) requestMonitorKeyframeReason(index int, reason string) {
 	if s.keyWaitSince[index].IsZero() {
 		s.keyWaitSince[index] = now
 	}
-	stalled := reason == "wait-keyframe" && now.Sub(s.keyWaitSince[index]) >= 2*time.Second
+	forceIDR := reason == "wait-keyframe" && (s.lastForceIDR[index].IsZero() || now.Sub(s.lastForceIDR[index]) >= 2*time.Second)
 	allowed := keyframeRequestAllowed(s.lastKeyAt[index], now)
 	if allowed {
 		s.lastKeyAt[index] = now
 	}
+	if forceIDR {
+		if s.lastForceIDR == nil {
+			s.lastForceIDR = map[int]time.Time{}
+		}
+		s.lastForceIDR[index] = now
+	}
 	enc := s.enc
 	extra := s.encoders[index]
 	s.mu.Unlock()
-	if stalled {
-		target := extra
-		if target == nil && index <= 0 {
-			target = enc
-		}
-		if target != nil {
-			diag.Printf("keyframe stall mon=%d reset encoder after wait-keyframe", index)
-			encode.ResetEncoder(target)
-		}
-		s.mu.Lock()
-		s.keyWaitSince[index] = now
-		s.mu.Unlock()
-	}
-	if !allowed && !stalled {
+	if !forceIDR {
 		return
 	}
 	if index <= 0 && enc != nil {
@@ -1095,25 +1081,9 @@ func (s *Server) requestAllKeyframesReason(reason string) {
 }
 
 func (s *Server) maybeResetKeyframeStall(index int, encoder encode.Encoder) {
-	s.mu.Lock()
-	waiting := s.forceKeys[index] || (s.sendState[index] != nil && !s.sendState[index].keyframeSent)
-	since := s.keyWaitSince[index]
-	s.mu.Unlock()
-	if !waiting || since.IsZero() || time.Since(since) < 2*time.Second {
-		return
-	}
-	if encode.RecoveryBusy(encoder) {
-		return
-	}
-	diag.Printf("keyframe stall mon=%d reset encoder after 2s", index)
-	encode.ResetEncoder(encoder)
-	encoder.RequestKeyframe()
-	s.mu.Lock()
-	if s.keyWaitSince == nil {
-		s.keyWaitSince = map[int]time.Time{}
-	}
-	s.keyWaitSince[index] = time.Now()
-	s.mu.Unlock()
+	// Encoder resets and forced IDRs come only from a viewer wait-keyframe.
+	_ = index
+	_ = encoder
 }
 
 func (s *Server) monitorReadback(index int) bool {
@@ -1761,6 +1731,20 @@ func (s *Server) monitorPathMap() map[string]string {
 	return out
 }
 
+func parseMonitorKey(key string) (int, bool) {
+	n := 0
+	if key == "" {
+		return 0, false
+	}
+	for _, ch := range key {
+		if ch < '0' || ch > '9' {
+			return 0, false
+		}
+		n = n*10 + int(ch-'0')
+	}
+	return n, true
+}
+
 func itoa(n int) string {
 	if n == 0 {
 		return "0"
@@ -1933,16 +1917,16 @@ func (s *Server) noteMonitorSentStats(index, bytes int, encodeNs, convertNs int6
 		s.stages[index] = stage
 	}
 	stage.add(now, StageSample{
-		Encoded:   true,
-		Sent:      true,
-		Bytes:     bytes,
-		CaptureNs: captureNs,
-		ConvertNs: convertNs,
+		Encoded:    true,
+		Sent:       true,
+		Bytes:      bytes,
+		CaptureNs:  captureNs,
+		ConvertNs:  convertNs,
 		EncodeNs:   encodeNs,
 		SendWaitNs: sendNs,
 		Convert:    encode.EncoderConvertPath(encoder),
-		Encoder:   encode.TilePath(encoder),
-		Captured:  true,
+		Encoder:    encode.TilePath(encoder),
+		Captured:   true,
 	})
 }
 
@@ -2009,29 +1993,35 @@ func (s *Server) attachDiag(msg *protocol.Message) {
 	if viewerFPS <= 0 {
 		viewerFPS = sentFPS
 	}
-	streamerMs := 0.0
-	sendWaitMs := 0.0
-	stageCount := 0
-	for _, raw := range diagMap {
+	snaps := make([]StageWindow, 0, len(diagMap))
+	for key, raw := range diagMap {
 		snap, ok := raw.(StageWindow)
 		if !ok {
 			continue
 		}
-		streamerMs += snap.CaptureMs + snap.ConvertMs + snap.EncodeMs
-		sendWaitMs += snap.SendWaitMs
-		stageCount++
-	}
-	if stageCount > 0 {
-		streamerMs /= float64(stageCount)
-		sendWaitMs /= float64(stageCount)
+		if index, ok := parseMonitorKey(key); ok && s.idleMon[index] {
+			snap.Idle = true
+		}
+		snaps = append(snaps, snap)
 	}
 	rttMs := s.viewerRTTMs
 	decodeMs := s.viewerDecodeMs
 	dropped := s.viewerDropped
 	s.mu.Unlock()
-	verdict := SlowedByVerdict(SlowedByInput{
+	streamerMs := 0.0
+	activeStages := 0
+	for _, snap := range snaps {
+		if snap.Idle {
+			continue
+		}
+		streamerMs += StreamerStageMs(snap.CaptureMs, snap.ConvertMs, snap.EncodeMs)
+		activeStages++
+	}
+	if activeStages > 0 {
+		streamerMs /= float64(activeStages)
+	}
+	verdict := VerdictForMonitors(snaps, SlowedByInput{
 		RTTMs:          rttMs,
-		SendWaitMs:     sendWaitMs,
 		HostCPU:        cpu,
 		HostGPU:        gpu,
 		ViewerFPS:      viewerFPS,

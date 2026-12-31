@@ -39,6 +39,7 @@ func (e *fallbackEncoder) armLevelLocked() {
 	e.lastOutputAt = time.Time{}
 	e.progressAt = time.Time{}
 	e.outputProgress = 0
+	e.submittedSinceOutput = 0
 }
 
 func (e *fallbackEncoder) recentFailsLocked(now time.Time) int {
@@ -67,6 +68,14 @@ func (e *fallbackEncoder) resetSameLevelLocked(why string) {
 	e.needKeyframe = true
 	e.graceUntil = e.now().Add(levelGrace)
 	e.recoveryBusy = true
+	e.refreshBlacklistLocked()
+	if e.persistedMatchedBan && e.ladder.Rung == RungMatchedHWCPU {
+		diag.Printf("ladder skip blacklisted MFT on same-level reset: %s", why)
+		e.startupSkipApplied = false
+		e.applyStartupBlacklistLocked()
+		e.startupSkipApplied = true
+		return
+	}
 	enc := e.activeH264()
 	diag.Printf("ladder same-level reset: %s", why)
 	if enc == nil {
@@ -357,6 +366,7 @@ func (e *fallbackEncoder) noteStepUpResultLocked(ok bool) {
 func (e *fallbackEncoder) noteOutputProgressLocked() {
 	e.outputProgress++
 	e.progressAt = e.now()
+	e.submittedSinceOutput = 0
 }
 
 func (e *fallbackEncoder) noteHardwareFailureLocked() {
@@ -368,6 +378,8 @@ func (e *fallbackEncoder) noteHardwareFailureLocked() {
 		if e.otherHWFails >= hardwareBanAfter {
 			e.otherBanned = true
 			diag.Printf("ladder blacklist other-adapter hardware after %d failures", e.otherHWFails)
+			id := encoderIdentity(e.otherHW)
+			RememberBlacklist(id.LUID, id)
 		}
 		return
 	}
@@ -375,6 +387,7 @@ func (e *fallbackEncoder) noteHardwareFailureLocked() {
 	if e.matchedHWFails >= hardwareBanAfter {
 		e.matchedBanned = true
 		diag.Printf("ladder blacklist matched hardware after %d failures", e.matchedHWFails)
+		RememberBlacklist(e.captureLUID, encoderIdentity(e.hardware))
 	}
 }
 
@@ -387,6 +400,11 @@ func (e *fallbackEncoder) repairKeyframeLocked(encoder Encoder, out Encoded) Enc
 		return out
 	}
 	sps, pps := parameterSetsOf(encoder)
+	if len(sps) == 0 || len(pps) == 0 {
+		sps, pps = e.cachedSPS, e.cachedPPS
+	} else {
+		e.cachedSPS, e.cachedPPS = sps, pps
+	}
 	fixed := PrependAnnexBParameterSets(annex, sps, pps)
 	if !AnnexBHasIDRWithParameterSets(fixed) {
 		return out
@@ -411,17 +429,92 @@ func parameterSetsOf(encoder Encoder) ([]byte, []byte) {
 }
 
 func (e *fallbackEncoder) noteMissingKeyframeLocked(encoder Encoder, width, height int) (Encoded, error) {
+	// A delta while waiting for an IDR is not an encoder failure.
 	e.needKeyframe = true
-	if encoder != nil {
-		encoder.RequestKeyframe()
-	}
-	now := e.now()
-	if e.lastKeyReset.IsZero() || now.Sub(e.lastKeyReset) >= keyframeResetEvery {
-		e.lastKeyReset = now
-		e.resetSameLevelLocked("keyframe missing IDR+SPS+PPS")
-	}
-	diag.Errorf("keyframe missing IDR+SPS+PPS")
+	_ = encoder
 	return Encoded{Codec: "h264", Buffering: true, Width: width, Height: height}, nil
+}
+
+func (e *fallbackEncoder) rememberParameterSetsLocked(encoder Encoder, packet []byte) {
+	if sps, pps := AnnexBParameterSets(annexFromPacket(packet)); len(sps) > 0 && len(pps) > 0 {
+		e.cachedSPS, e.cachedPPS = sps, pps
+		return
+	}
+	if sps, pps := parameterSetsOf(encoder); len(sps) > 0 && len(pps) > 0 {
+		e.cachedSPS, e.cachedPPS = sps, pps
+	}
+}
+
+func (e *fallbackEncoder) noteFormatLocked(width, height int) {
+	if e.cacheWidth != 0 && (e.cacheWidth != width || e.cacheHeight != height) {
+		e.cachedSPS, e.cachedPPS = nil, nil
+	}
+	e.cacheWidth, e.cacheHeight = width, height
+}
+
+func (e *fallbackEncoder) refreshBlacklistLocked() {
+	id := encoderIdentity(e.hardware)
+	luid := e.captureLUID
+	if id.LUID != 0 {
+		luid = id.LUID
+	}
+	if Blacklisted(luid, id.CLSID, id.Driver) || (id.CLSID == "" && BlacklistedLUID(e.captureLUID, id.Driver)) {
+		e.matchedBanned = true
+		e.persistedMatchedBan = true
+	}
+	if e.otherHW != nil {
+		other := encoderIdentity(e.otherHW)
+		otherLUID := other.LUID
+		if Blacklisted(otherLUID, other.CLSID, other.Driver) {
+			e.otherBanned = true
+			e.persistedOtherBan = true
+		}
+	}
+}
+
+func (e *fallbackEncoder) applyStartupBlacklistOnceLocked() {
+	if e.startupSkipApplied {
+		return
+	}
+	e.refreshBlacklistLocked()
+	if e.persistedMatchedBan || e.persistedOtherBan {
+		e.applyStartupBlacklistLocked()
+	}
+	if e.captureLUID != 0 || e.persistedMatchedBan || e.persistedOtherBan {
+		e.startupSkipApplied = true
+	}
+}
+
+func (e *fallbackEncoder) applyStartupBlacklistLocked() {
+	if e.usingJPEG {
+		return
+	}
+	if e.persistedOtherBan && e.ladder.Rung == RungOtherHWCPU {
+		diag.Printf("ladder skip blacklisted other-adapter hardware")
+		e.ladder.NoteOtherHWFailure()
+		if e.softwareH264 != nil {
+			e.usingSoftware = true
+			prepareSoftwareEncoder(e.softwareH264)
+		}
+	}
+	if !e.persistedMatchedBan || e.ladder.Rung != RungMatchedHWCPU || e.usingSoftware {
+		return
+	}
+	diag.Printf("ladder skip blacklisted matched hardware luid=%#x", e.captureLUID)
+	e.ladder.NoteMatchedHWFailure()
+	e.zeroCopyFailed = true
+	e.gpuConvertOff = true
+	if e.ladder.AllowOtherHW && e.otherHW != nil && !e.otherBanned {
+		e.usingSoftware = false
+		return
+	}
+	if e.softwareH264 != nil {
+		if e.ladder.Rung == RungOtherHWCPU {
+			e.ladder.NoteOtherHWFailure()
+		}
+		e.usingSoftware = true
+		prepareSoftwareEncoder(e.softwareH264)
+	}
 }
 
 func prepareSoftwareEncoder(enc Encoder) {

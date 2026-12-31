@@ -371,12 +371,8 @@ func (s *Server) encodeAndSendMonitor(writer *packetWriter, mon capture.MonitorF
 	}
 	share := s.monitorBitrateShare(mon.Index, activeIndex, allView, backoff)
 	encode.SetBitrateScale(encoder, writer.BitrateScale()*share)
-	if pending {
-		encoder.RequestKeyframe()
-	}
 	s.maybeResetKeyframeStall(mon.Index, encoder)
 	if encode.Watchdog(encoder) {
-		encoder.RequestKeyframe()
 		s.requestMonitorKeyframe(mon.Index)
 	}
 	encode.NoteCapture(encoder)
@@ -392,8 +388,6 @@ func (s *Server) encodeAndSendMonitor(writer *packetWriter, mon capture.MonitorF
 		return
 	}
 	if !encoded.JPEG && (pending || s.monitorNeedsKeyframe(mon.Index)) && !encode.PacketHasCompleteIDR(encoded.Bytes) {
-		encoder.RequestKeyframe()
-		s.requestMonitorKeyframe(mon.Index)
 		atomic.AddUint64(&s.counterFor(mon.Index).dropped, 1)
 		return
 	}
@@ -457,9 +451,6 @@ func (s *Server) encodeAndSendMonitor(writer *packetWriter, mon capture.MonitorF
 	}
 	s.mu.Unlock()
 	s.markMonitorSentSeq(mon.Index, encoded.JPEG || encode.PacketHasCompleteIDR(encoded.Bytes), encodedSeq, encodedAt)
-	if s.monitorNeedsKeyframe(mon.Index) {
-		s.requestMonitorKeyframe(mon.Index)
-	}
 }
 
 func encodeCaptured(encoder encode.Encoder, width, height int, bgra []byte, gpu capture.GPUSurface, quality int, needScale bool) (encode.Encoded, error) {
