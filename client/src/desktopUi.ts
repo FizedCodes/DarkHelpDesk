@@ -41,16 +41,20 @@ export function formatLiveStats(
     activeMonitor?: number | null;
     fpsCap?: Record<string, number>;
     idle?: Record<string, boolean>;
+    slowBy?: string;
+    viewerLayout?: boolean;
   },
 ): string {
+  const layout = extra?.viewerLayout ?? true;
   const path = extra?.encodePath ? ` · ${extra.encodePath}` : "";
   const capture = extra?.capturePath ? ` · ${extra.capturePath}` : "";
-  const version = extra?.streamerVersion || extra?.streamerHash
+  const version = !layout && (extra?.streamerVersion || extra?.streamerHash)
     ? ` · ${[extra.streamerVersion, extra.streamerHash].filter(Boolean).join("/")}`
     : "";
-  const perMonitor = formatMonitorFps(extra?.fpsByMonitor, extra?.monitorPaths, extra?.fpsCap, extra?.idle, extra?.activeMonitor);
+  const perMonitor = layout ? "" : formatMonitorFps(extra?.fpsByMonitor, extra?.monitorPaths, extra?.fpsCap, extra?.idle, extra?.activeMonitor);
   const overall = displayOverallFps(fps, extra?.fpsByMonitor);
-  const base = `${overall} FPS${perMonitor} · ${mbps.toFixed(1)} Mbps · ${codec}${path}${capture}${version}`;
+  const slowed = layout && extra?.slowBy ? ` · slowed by ${extra.slowBy}` : "";
+  const base = `${overall} FPS${perMonitor} · ${mbps.toFixed(1)} Mbps · ${codec}${path}${capture}${version}${slowed}`;
   if (
     extra?.received == null &&
     extra?.decoded == null &&
@@ -65,6 +69,25 @@ export function formatLiveStats(
   const lagMs = extra.lagMs ?? 0;
   const queue = extra.decodeQueueSize ?? 0;
   return `${base} · rx ${extra.received ?? 0} · dec ${extra.decoded ?? 0} · err ${extra.decodeErrors ?? 0} · gap ${gap} · lag ${lagMs}ms · q ${queue}`;
+}
+
+export function formatMonitorTileLabel(options: {
+  index: number;
+  fps?: number;
+  cap?: number;
+  idle?: boolean;
+  active?: boolean;
+  bitrateKbps?: number;
+  encoder?: string;
+  convertPath?: string;
+}): string {
+  const bits = [`${Math.max(0, Math.round(options.fps ?? 0))} FPS`];
+  if (options.cap != null) bits.push(`cap ${options.cap}`);
+  bits.push(options.active ? "active" : options.idle ? "idle" : "live");
+  if (options.bitrateKbps != null) bits.push(`${Math.max(0, Math.round(options.bitrateKbps))} kbps`);
+  if (options.encoder) bits.push(options.encoder);
+  if (options.convertPath) bits.push(options.convertPath);
+  return bits.join(" · ");
 }
 
 export function displayOverallFps(fps: number, fpsByMonitor?: Record<number, number>): number {

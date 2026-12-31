@@ -10,6 +10,8 @@ const (
 	// ActiveMonitorHold is how long the cursor must stay on a new display
 	// before the active monitor switches. Crossing an edge must not flap.
 	ActiveMonitorHold = 300 * time.Millisecond
+	// ActiveMonitorDwell is the v1.23 hold so a passing mouse does not flip displays.
+	ActiveMonitorDwell = 500 * time.Millisecond
 )
 
 // ActiveMonitorTracker applies hysteresis to the cursor's monitor index.
@@ -24,6 +26,14 @@ type ActiveMonitorTracker struct {
 // NewActiveMonitorTracker starts with monitor 0 until the first observation.
 func NewActiveMonitorTracker() *ActiveMonitorTracker {
 	return &ActiveMonitorTracker{hold: ActiveMonitorHold, candidate: -1}
+}
+
+// NewActiveMonitorTrackerHold starts a tracker with an explicit dwell.
+func NewActiveMonitorTrackerHold(hold time.Duration) *ActiveMonitorTracker {
+	if hold <= 0 {
+		hold = ActiveMonitorHold
+	}
+	return &ActiveMonitorTracker{hold: hold, candidate: -1}
 }
 
 // Current is the hysteresis-stable active monitor index.
@@ -122,6 +132,22 @@ func ResolveCursorMonitor(cursorIndex int, cursorOK bool, last int) (int, bool) 
 		return last, false
 	}
 	return cursorIndex, true
+}
+
+// CursorLockedOrHidden reports relative-mouse / clipped-cursor games where
+// GetCursorPos is stale. hidden is true when CURSOR_SHOWING is unset. clipped
+// is true when the clip rect is smaller than the virtual desktop.
+func CursorLockedOrHidden(cursorShowing, clipped bool) bool {
+	return !cursorShowing || clipped
+}
+
+// ResolveActiveMonitor picks the foreground monitor when the cursor is hidden
+// or clipped, otherwise the cursor monitor. last is kept if both lookups fail.
+func ResolveActiveMonitor(cursorIndex int, cursorOK bool, foregroundIndex int, foregroundOK bool, lockedOrHidden bool, last int) (int, bool) {
+	if lockedOrHidden && foregroundOK && foregroundIndex >= 0 {
+		return foregroundIndex, true
+	}
+	return ResolveCursorMonitor(cursorIndex, cursorOK, last)
 }
 
 // MonitorIndexForRect maps a Win32 monitor rect onto our monitor list.

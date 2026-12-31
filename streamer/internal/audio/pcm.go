@@ -61,6 +61,42 @@ func DecodeToCanonical(raw []byte, format Format) []int16 {
 	return ResampleStereo(stereo, rate, CanonicalRate)
 }
 
+// DecodeToCanonicalStateful is DecodeToCanonical with a continuous resampler.
+func DecodeToCanonicalStateful(raw []byte, format Format, resampler *StereoResampler) []int16 {
+	if len(raw) == 0 {
+		return nil
+	}
+	channels := format.Channels
+	if channels < 1 {
+		channels = 1
+	}
+	rate := format.SampleRate
+	if rate < 1 {
+		rate = CanonicalRate
+	}
+	frames := len(raw) / format.BytesPerFrame()
+	if frames == 0 {
+		return nil
+	}
+	stereo := make([]int16, frames*2)
+	for i := 0; i < frames; i++ {
+		left := sampleAt(raw, format, i, 0)
+		right := left
+		if channels > 1 {
+			right = sampleAt(raw, format, i, 1)
+		}
+		stereo[i*2] = left
+		stereo[i*2+1] = right
+	}
+	if rate == CanonicalRate {
+		return stereo
+	}
+	if resampler == nil {
+		return ResampleStereo(stereo, rate, CanonicalRate)
+	}
+	return resampler.Push(stereo, rate, CanonicalRate)
+}
+
 func sampleAt(raw []byte, format Format, frame, channel int) int16 {
 	channels := format.Channels
 	if channels < 1 {
@@ -104,6 +140,70 @@ func sampleAt(raw []byte, format Format, frame, channel int) int16 {
 		v := int32(uint32(raw[offset]) | uint32(raw[offset+1])<<8 | uint32(raw[offset+2])<<16 | uint32(raw[offset+3])<<24)
 		return int16(v >> 16)
 	}
+}
+
+// StereoResampler keeps leftover frames so packet-boundary resample stays continuous.
+type StereoResampler struct {
+	pending []int16
+	phase   float64
+	from    int
+	to      int
+}
+
+func (r *StereoResampler) Reset() {
+	if r == nil {
+		return
+	}
+	r.pending = r.pending[:0]
+	r.phase = 0
+	r.from = 0
+	r.to = 0
+}
+
+// Push resamples one capture packet without dropping the interpolation remainder.
+func (r *StereoResampler) Push(in []int16, fromRate, toRate int) []int16 {
+	if r == nil {
+		return ResampleStereo(in, fromRate, toRate)
+	}
+	if fromRate <= 0 || toRate <= 0 || len(in) < 2 {
+		return nil
+	}
+	if r.from != 0 && (r.from != fromRate || r.to != toRate) {
+		r.Reset()
+	}
+	r.from, r.to = fromRate, toRate
+	if fromRate == toRate {
+		return append([]int16(nil), in...)
+	}
+	merged := append(append([]int16(nil), r.pending...), in...)
+	inFrames := len(merged) / 2
+	if inFrames < 2 {
+		r.pending = merged
+		return nil
+	}
+	ratio := float64(fromRate) / float64(toRate)
+	out := make([]int16, 0, int(float64(len(in)/2)*float64(toRate)/float64(fromRate))+4)
+	for r.phase+1 < float64(inFrames) {
+		i0 := int(r.phase)
+		i1 := i0 + 1
+		frac := r.phase - float64(i0)
+		for ch := 0; ch < 2; ch++ {
+			a := float64(merged[i0*2+ch])
+			b := float64(merged[i1*2+ch])
+			out = append(out, int16(a+(b-a)*frac))
+		}
+		r.phase += ratio
+	}
+	consumed := int(r.phase)
+	if consumed > inFrames-1 {
+		consumed = inFrames - 1
+	}
+	if consumed < 0 {
+		consumed = 0
+	}
+	r.pending = append([]int16(nil), merged[consumed*2:]...)
+	r.phase -= float64(consumed)
+	return out
 }
 
 // ResampleStereo linearly resamples interleaved stereo int16 audio.
@@ -288,7 +388,20 @@ type CapturePacket struct {
 
 // SampleFIFO holds canonical 48 kHz stereo samples between capture ticks.
 type SampleFIFO struct {
-	buf []int16
+	buf       []int16
+	holdL     int16
+	holdR     int16
+	conceal   bool
+	Underruns int
+	Concealed int
+}
+
+// EnableConceal holds the last sample and fades instead of zero-filling underruns.
+func (f *SampleFIFO) EnableConceal(on bool) {
+	if f == nil {
+		return
+	}
+	f.conceal = on
 }
 
 // SampleFIFOMaxSamples is ~80 ms of 48 kHz stereo. Capture stalls must drop
@@ -317,12 +430,40 @@ func (f *SampleFIFO) TakeFrames(frames int) []int16 {
 	need := frames * CanonicalChannels
 	out := make([]int16, need)
 	n := copy(out, f.buf)
+	if n > 0 {
+		f.holdL = out[n-2]
+		if n >= 2 {
+			f.holdR = out[n-1]
+		} else {
+			f.holdR = f.holdL
+		}
+	}
 	if n >= len(f.buf) {
 		f.buf = f.buf[:0]
+		if n < need {
+			f.Underruns++
+			if f.conceal {
+				f.concealTail(out, n)
+			}
+		}
 		return out
 	}
 	f.buf = append([]int16(nil), f.buf[n:]...)
 	return out
+}
+
+func (f *SampleFIFO) concealTail(out []int16, filled int) {
+	f.Concealed++
+	holdL := f.holdL
+	holdR := f.holdR
+	for i := filled; i+1 < len(out); i += 2 {
+		holdL = int16(float64(holdL) * 0.92)
+		holdR = int16(float64(holdR) * 0.92)
+		out[i] = holdL
+		out[i+1] = holdR
+	}
+	f.holdL = holdL
+	f.holdR = holdR
 }
 
 // DrainCapturePackets concatenates every queued WASAPI packet, zeroing SILENT buffers.

@@ -8,6 +8,8 @@ import { LogDrawer } from "./LogDrawer";
 import { useRelay } from "./RelayContext";
 import { useSilent } from "./SilentContext";
 import { readSidebarCollapsed, writeSidebarCollapsed } from "../desktopUi";
+import { APP_VERSION } from "../appVersion";
+import { featureFlags } from "../featureFlags";
 import { DesktopPage } from "../pages/DesktopPage";
 import { DesktopMiniPlayer } from "./DesktopMiniPlayer";
 import { useDesktopSession } from "./DesktopSessionContext";
@@ -124,6 +126,14 @@ function DesktopLayout({
         <div className="px-5 py-4 md:py-5">
           <div className="text-xs uppercase tracking-[0.22em] text-[var(--accent)]">Lab Panel</div>
           <div className="mt-1 text-xl font-semibold">DarkHelpDesk</div>
+          {featureFlags().viewerLayout ? (
+            <div
+              className="mt-0.5 text-[11px] text-[var(--muted)]"
+              title={snapshot.streamerHash ? `Streamer ${snapshot.streamerVersion ?? APP_VERSION}/${snapshot.streamerHash}` : `DarkHelpDesk ${APP_VERSION}`}
+            >
+              {APP_VERSION}
+            </div>
+          ) : null}
           <div className="mt-1 text-xs text-[var(--muted)]">ZeroTier SSH fleet</div>
         </div>
         <nav className="flex gap-1 overflow-x-auto px-3 pb-3 md:min-h-0 md:flex-1 md:flex-col md:space-y-1 md:overflow-y-auto">

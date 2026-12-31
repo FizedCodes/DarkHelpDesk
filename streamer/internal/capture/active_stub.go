@@ -17,8 +17,17 @@ func CursorMonitorIndexOnOutputs(mons []protocol.Monitor, handles []uintptr) (in
 	return 0, false
 }
 
-// ForegroundMonitorIndex is unused; active tracking follows the cursor only.
+// ForegroundMonitorIndex is unavailable off Windows.
 func ForegroundMonitorIndex(mons []protocol.Monitor) (int, bool) {
 	_ = mons
 	return 0, false
 }
+
+func ForegroundMonitorIndexOnOutputs(mons []protocol.Monitor, handles []uintptr) (int, bool) {
+	_ = mons
+	_ = handles
+	return 0, false
+}
+
+// CursorLockedOrHiddenNow is false off Windows.
+func CursorLockedOrHiddenNow() bool { return false }

@@ -30,6 +30,7 @@ export interface ReconnectControllerOptions {
   onStalled: () => void;
   onExhausted: () => void;
   onLive?: () => void;
+  unlimited?: boolean;
 }
 
 export interface ReconnectController {
@@ -152,7 +153,7 @@ export function createReconnectController(options: ReconnectControllerOptions): 
       generationLive = false;
       cancelHealthy();
       if (reason === "session-gone") needFresh = true;
-      if (attempts >= maxAttempts) {
+      if (!options.unlimited && attempts >= maxAttempts) {
         cancelPending();
         closeViewer();
         options.onExhausted();

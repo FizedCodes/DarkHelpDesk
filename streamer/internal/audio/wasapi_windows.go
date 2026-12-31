@@ -11,6 +11,7 @@ import (
 	"unsafe"
 
 	"darkhelpdesk/streamer/internal/diag"
+	"darkhelpdesk/streamer/internal/flags"
 	"darkhelpdesk/streamer/internal/mixer"
 	"darkhelpdesk/streamer/internal/winptr"
 	"github.com/go-ole/go-ole"
@@ -49,6 +50,10 @@ type wasapiCapturer struct {
 	lastMeterAt    int64
 	micDetect      MicDetectState
 	autoMicLock    bool
+	loopResampler  StereoResampler
+	micResampler   StereoResampler
+	limiter        *Limiter
+	lastAttach     map[int]string
 }
 
 type silentCapturer struct{}
@@ -217,10 +222,11 @@ func (c *wasapiCapturer) openActiveEndpointMix() ([]*loopClient, error) {
 }
 
 type loopClient struct {
-	client  *wca.IAudioClient
-	capture *wca.IAudioCaptureClient
-	format  Format
-	fifo    SampleFIFO
+	client    *wca.IAudioClient
+	capture   *wca.IAudioCaptureClient
+	format    Format
+	fifo      SampleFIFO
+	resampler StereoResampler
 }
 
 func (c *wasapiCapturer) openLoopbackOn(deviceID string) error {
@@ -577,7 +583,34 @@ func (c *wasapiCapturer) listSessions() ([]mixer.Session, error) {
 		}
 		all = append(all, sessions...)
 	}
+	if flags.Current().MixerSessions {
+		return groupListedSessions(all), nil
+	}
 	return mixer.DedupSessions(all), nil
+}
+
+func groupListedSessions(sessions []mixer.Session) []mixer.Session {
+	nodes := make([]mixer.SessionNode, 0, len(sessions))
+	procs := mixer.SnapshotProcesses()
+	for _, session := range sessions {
+		parent := 0
+		if proc, ok := procs[session.PID]; ok {
+			parent = proc.ParentPID
+			if session.Exe == "" {
+				session.Exe = proc.Exe
+			}
+		}
+		nodes = append(nodes, mixer.SessionNode{
+			PID:       session.PID,
+			ParentPID: parent,
+			Name:      session.Name,
+			Volume:    session.Volume,
+			Muted:     session.Muted,
+			Output:    session.Output,
+			Exe:       session.Exe,
+		})
+	}
+	return mixer.GroupSessionsByApp(nodes, procs)
 }
 
 func (c *wasapiCapturer) sessionsOn(deviceID, outputName string) ([]mixer.Session, error) {
@@ -640,7 +673,10 @@ func (c *wasapiCapturer) sessionsOn(deviceID, outputName string) ([]mixer.Sessio
 		}
 		sessionPID := mixer.SessionPID(int(pid), name)
 		if !mixer.HiddenMixerProcess(int(pid), image, selfPID, systemSounds) && sessionPID != 0 {
+			var instance string
+			_ = ctl2.GetSessionInstanceIdentifier(&instance)
 			out = append(out, mixer.Session{PID: sessionPID, Name: name, Volume: volume, Muted: muted, Output: outputName, Exe: image})
+			_ = instance
 		}
 		ctl2.Release()
 		ctl.Release()
@@ -683,32 +719,50 @@ func (c *wasapiCapturer) SetApp(pid int, volume int, muted bool) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	var firstErr error
+	matched := 0
 	for _, output := range c.listOutputs() {
-		if err := c.setAppOn(output.ID, pid, volume, muted); err != nil && firstErr == nil {
+		n, err := c.setAppOn(output.ID, pid, volume, muted)
+		matched += n
+		if err != nil && firstErr == nil {
 			firstErr = err
 		}
+	}
+	if flags.Current().MixerSessions && matched == 0 {
+		if firstErr != nil {
+			return firstErr
+		}
+		return fmt.Errorf("couldn't attach")
 	}
 	return firstErr
 }
 
-func (c *wasapiCapturer) setAppOn(deviceID string, pid int, volume int, muted bool) error {
+func (c *wasapiCapturer) setAppOn(deviceID string, pid int, volume int, muted bool) (int, error) {
 	device, err := c.findRenderDevice(deviceID)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer device.Release()
 	var manager *wca.IAudioSessionManager2
 	if err := device.Activate(wca.IID_IAudioSessionManager2, wca.CLSCTX_ALL, nil, &manager); err != nil {
-		return err
+		return 0, err
 	}
 	defer manager.Release()
 	var enum *wca.IAudioSessionEnumerator
 	if err := manager.GetSessionEnumerator(&enum); err != nil {
-		return err
+		return 0, err
 	}
 	defer enum.Release()
 	var count int
 	_ = enum.GetCount(&count)
+	matched := 0
+	procs := mixer.SnapshotProcesses()
+	row := mixer.Session{PID: pid}
+	for _, session := range c.mixerSessionsHint() {
+		if session.PID == pid {
+			row = session
+			break
+		}
+	}
 	for i := 0; i < count; i++ {
 		var ctl *wca.IAudioSessionControl
 		if err := enum.GetSession(i, &ctl); err != nil {
@@ -723,27 +777,38 @@ func (c *wasapiCapturer) setAppOn(deviceID string, pid int, volume int, muted bo
 		var got uint32
 		_ = ctl2.GetProcessId(&got)
 		image := processImageName(got)
-		if image == "" {
-			var instance string
-			if err := ctl2.GetSessionInstanceIdentifier(&instance); err == nil {
-				image = mixer.ProcessImageFromSessionInstance(instance)
-			}
+		var instance string
+		if err := ctl2.GetSessionInstanceIdentifier(&instance); err == nil && image == "" {
+			image = mixer.ProcessImageFromSessionInstance(instance)
 		}
 		var display string
 		_ = ctl.GetDisplayName(&display)
 		name := mixer.FriendlyProcessName(image, display, int(got))
-		if mixer.SessionPID(int(got), name) == pid || int(got) == pid {
+		match := mixer.SessionPID(int(got), name) == pid || int(got) == pid
+		if flags.Current().MixerSessions {
+			match = match || mixer.SessionMatchesGroup(row, int(got), image, instance, procs)
+		}
+		if match {
 			if volRaw, err := queryIface(&ctl.IUnknown, wca.IID_ISimpleAudioVolume); err == nil {
 				vol := (*wca.ISimpleAudioVolume)(winptr.FromUintptr(volRaw))
 				_ = vol.SetMasterVolume(float32(volume)/100, nil)
 				_ = vol.SetMute(muted, nil)
 				vol.Release()
+				matched++
 			}
 		}
 		ctl2.Release()
 		ctl.Release()
 	}
-	return nil
+	return matched, nil
+}
+
+func (c *wasapiCapturer) mixerSessionsHint() []mixer.Session {
+	sessions, err := c.listSessions()
+	if err != nil {
+		return nil
+	}
+	return sessions
 }
 
 func (c *wasapiCapturer) DetectedMic() string {
@@ -807,7 +872,12 @@ func (c *wasapiCapturer) ReadPCM(captureMic bool, micDevice string, micVolume in
 			if err != nil && len(raw) == 0 {
 				raw = nil
 			}
-			item.fifo.Push(DecodeToCanonical(raw, item.format))
+			item.fifo.EnableConceal(flags.Current().AudioJitter)
+			if flags.Current().AudioJitter {
+				item.fifo.Push(DecodeToCanonicalStateful(raw, item.format, &item.resampler))
+			} else {
+				item.fifo.Push(DecodeToCanonical(raw, item.format))
+			}
 			parts = append(parts, item.fifo.TakeFrames(CanonicalChunkFrames))
 		}
 		canonical = ApplyDesktopGain(MixCanonical(parts...), master, muted)
@@ -816,7 +886,12 @@ func (c *wasapiCapturer) ReadPCM(captureMic bool, micDevice string, micVolume in
 		if err != nil && len(desktop) == 0 {
 			desktop = nil
 		}
-		c.loopFIFO.Push(DecodeToCanonical(desktop, c.loopFormat))
+		c.loopFIFO.EnableConceal(flags.Current().AudioJitter)
+		if flags.Current().AudioJitter {
+			c.loopFIFO.Push(DecodeToCanonicalStateful(desktop, c.loopFormat, &c.loopResampler))
+		} else {
+			c.loopFIFO.Push(DecodeToCanonical(desktop, c.loopFormat))
+		}
 		canonical = ApplyDesktopGain(c.loopFIFO.TakeFrames(CanonicalChunkFrames), master, muted)
 	}
 	if c.voice == nil {
@@ -841,7 +916,12 @@ func (c *wasapiCapturer) ReadPCM(captureMic bool, micDevice string, micVolume in
 	if err != nil && len(micRaw) == 0 {
 		micRaw = nil
 	}
-	c.micFIFO.Push(DecodeToCanonical(micRaw, c.micFormat))
+	c.micFIFO.EnableConceal(flags.Current().AudioJitter)
+	if flags.Current().AudioJitter {
+		c.micFIFO.Push(DecodeToCanonicalStateful(micRaw, c.micFormat, &c.micResampler))
+	} else {
+		c.micFIFO.Push(DecodeToCanonical(micRaw, c.micFormat))
+	}
 	mic := c.micFIFO.TakeFrames(CanonicalChunkFrames)
 	if c.isolator == nil {
 		c.isolator = NewVoiceIsolator()
@@ -1036,6 +1116,27 @@ func (c *wasapiCapturer) endpointPeak(deviceID string) (float32, error) {
 		return 0, err
 	}
 	return peak, nil
+}
+
+func (c *wasapiCapturer) AudioCounters() (int, int, int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	underruns := c.loopFIFO.Underruns + c.micFIFO.Underruns
+	concealed := c.loopFIFO.Concealed + c.micFIFO.Concealed
+	buffered := c.loopFIFO.Len() + c.micFIFO.Len()
+	for _, item := range c.autoMix {
+		if item == nil {
+			continue
+		}
+		underruns += item.fifo.Underruns
+		concealed += item.fifo.Concealed
+		buffered += item.fifo.Len()
+	}
+	bufferMs := 0
+	if CanonicalRate > 0 {
+		bufferMs = buffered / CanonicalChannels * 1000 / CanonicalRate
+	}
+	return underruns, concealed, bufferMs
 }
 
 func (c *wasapiCapturer) Close() {

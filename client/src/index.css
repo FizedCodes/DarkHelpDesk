@@ -653,6 +653,11 @@ select {
   border: 0;
 }
 
+.desktop-monitor-tile-stats {
+  color: #d7deea;
+  letter-spacing: 0.01em;
+}
+
 .desktop-monitor-tile-active {
   outline: 3px solid #22c55e;
   box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.9), 0 0 14px rgba(34, 197, 94, 0.55);

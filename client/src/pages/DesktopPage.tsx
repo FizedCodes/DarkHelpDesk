@@ -15,7 +15,8 @@ import { createReconnectController, VIEWER_REPLACED_MESSAGE, type ReconnectContr
 import { remoteDesktopProgressDetail } from "../webrtcTransport";
 import { closeDesktopAudio, desktopAudioState, subscribeDesktopAudioState, unlockDesktopAudio } from "../desktopAudio";
 import { primaryMonitorId, shouldShowUnmutePrompt } from "../desktopInput";
-import { MIXER_SLIDER_DEBOUNCE_MS, STREAMER_UPDATE_NOTICE, VIEWER_CANVAS_CLASS, activeMonitorTileClass, canRefreshDisplays, formatLiveStats, holdMixerControls, liveViewerStatusLabel, mixerControlHeld, mixerDeltaMessages, mixerSliderOnlyChange, monitorPickerVisible, nativeCanvasHidden, readClickToTrack, sideBySideLayoutVisible, streamerNeedsUpdate, vncLiveStats, vncSingleMonitorNote, webrtcViewerUsesCrop, writeClickToTrack } from "../desktopUi";
+import { MIXER_SLIDER_DEBOUNCE_MS, STREAMER_UPDATE_NOTICE, VIEWER_CANVAS_CLASS, activeMonitorTileClass, canRefreshDisplays, formatLiveStats, formatMonitorTileLabel, holdMixerControls, liveViewerStatusLabel, mixerControlHeld, mixerDeltaMessages, mixerSliderOnlyChange, monitorPickerVisible, nativeCanvasHidden, readClickToTrack, sideBySideLayoutVisible, streamerNeedsUpdate, vncLiveStats, vncSingleMonitorNote, webrtcViewerUsesCrop, writeClickToTrack } from "../desktopUi";
+import { featureFlags } from "../featureFlags";
 import { decodeCatchingUp } from "../webrtcLiveness";
 import { withHostParam } from "../hostQuery";
 import {
@@ -137,6 +138,9 @@ export function DesktopPage({
     activeMonitor?: number | null;
     fpsCap?: Record<string, number>;
     idle?: Record<string, boolean>;
+    monitorStats?: Record<string, { fps?: number; bitrateKbps?: number; idle?: boolean; encoder?: string; convertPath?: string }>;
+    slowBy?: string;
+    viewerLayout?: boolean;
   } | null>(null);
   const [hostActiveMonitor, setHostActiveMonitor] = useState<number | null>(null);
   const [labStreamerHash, setLabStreamerHash] = useState<string | null>(null);
@@ -618,7 +622,7 @@ export function DesktopPage({
       },
       onStats: (stats) => {
         if (!reconnectRef.current?.isCurrent(generation)) return;
-        setLiveStats(stats);
+        setLiveStats({ ...stats, viewerLayout: featureFlags().viewerLayout });
         if (typeof stats.activeMonitor === "number") setHostActiveMonitor(stats.activeMonitor);
       },
       quality: qualityRef.current,
@@ -751,6 +755,7 @@ export function DesktopPage({
         setStatus("Stalled");
       },
       onExhausted: () => exhaustReconnect(),
+      unlimited: featureFlags().hiddenTab,
     });
     return reconnectRef.current;
   };
@@ -1102,6 +1107,8 @@ export function DesktopPage({
         live: status === "Live" || status === "Stalled",
         hostId: selected?.id ?? null,
         hostName: selected?.name ?? "Remote PC",
+        streamerHash: liveStats?.streamerHash ?? null,
+        streamerVersion: liveStats?.streamerVersion ?? null,
         canvas: canvasRef.current,
         monitors: sortMonitorsByPhysical(monitors),
         monitor,
@@ -1127,7 +1134,7 @@ export function DesktopPage({
         },
       },
     );
-  }, [persist, status, selected?.id, selected?.name, monitors, monitor, mixer, localMuted, viewOnly, engine, layout]);
+  }, [persist, status, selected?.id, selected?.name, monitors, monitor, mixer, localMuted, viewOnly, engine, layout, liveStats?.streamerHash, liveStats?.streamerVersion]);
 
   const loadPreview = async () => {
     if (!selected) return;
@@ -1826,6 +1833,22 @@ export function DesktopPage({
                     {catchingUp ? "Catching up / resyncing" : live ? `Live ${engine === "webrtc" ? "WebRTC" : "VNC"} Connected` : status === "Stalled" ? "Stalled · Reconnecting..." : "Disconnected — last frame"} · {item.width}×{item.height}
                     {item.primary ? " · Primary" : ""}
                   </div>
+                  {featureFlags().viewerLayout && monitor === "all" ? (
+                    <div className="desktop-monitor-tile-stats absolute right-2 top-2 z-10 rounded bg-black/60 px-2 py-0.5 text-[10px]">
+                      {formatMonitorTileLabel({
+                        index: monitors.findIndex((row) => row.id === item.id),
+                        fps: liveStats?.monitorStats?.[String(monitors.findIndex((row) => row.id === item.id))]?.fps
+                          ?? liveStats?.fpsByMonitor?.[monitors.findIndex((row) => row.id === item.id)],
+                        cap: liveStats?.fpsCap?.[String(monitors.findIndex((row) => row.id === item.id))],
+                        idle: liveStats?.idle?.[String(monitors.findIndex((row) => row.id === item.id))],
+                        active: hostActiveMonitor === monitors.findIndex((row) => row.id === item.id),
+                        bitrateKbps: liveStats?.monitorStats?.[String(monitors.findIndex((row) => row.id === item.id))]?.bitrateKbps,
+                        encoder: liveStats?.monitorStats?.[String(monitors.findIndex((row) => row.id === item.id))]?.encoder
+                          ?? liveStats?.monitorPaths?.[String(monitors.findIndex((row) => row.id === item.id))],
+                        convertPath: liveStats?.monitorStats?.[String(monitors.findIndex((row) => row.id === item.id))]?.convertPath,
+                      })}
+                    </div>
+                  ) : null}
                   <ZoomViewport
                     enabled={viewOnly}
                     className="h-full w-full"

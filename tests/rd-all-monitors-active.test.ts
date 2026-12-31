@@ -43,6 +43,7 @@ describe("all-monitors active display", () => {
       fpsCap: { "0": 60, "1": 30 },
       idle: { "0": false, "1": true },
       activeMonitor: 0,
+      viewerLayout: false,
     })).toContain("cap 60 active");
   });
 

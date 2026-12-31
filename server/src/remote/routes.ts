@@ -140,7 +140,8 @@ export function registerRemoteRoutes(app: Express, ctx: AppContext, remote: Remo
     try {
       const tools = await inspectWebrtcTools(ctx.env.webrtcToolsDir);
       const sha256 = tools.binary ? await remote.webrtc.labBinaryHash() : null;
-      res.json({ ...tools, sha256, shortHash: sha256 ? sha256.slice(0, 12) : null });
+      const { readFeatureFlags } = await import("./feature-flags.js");
+      res.json({ ...tools, sha256, shortHash: sha256 ? sha256.slice(0, 12) : null, featureFlags: readFeatureFlags() });
     } catch (err) {
       next(err);
     }

@@ -73,6 +73,11 @@ type mfEncoder struct {
 	captureVendor     uint32
 	encoderLUID       uint64
 	allowOtherHW      bool
+	gpu               *gpuConverter
+	convert           *ConvertHysteresis
+	convertPath       ConvertPath
+	lastConvertNs     int64
+	gpuConvertEnabled bool
 }
 
 func (e *mfEncoder) SetLowData(lowData bool) {
@@ -125,6 +130,22 @@ func (e *mfEncoder) BindAdapter(luid uint64, vendor uint32) {
 		e.releaseD3D()
 		e.width, e.height, e.bitrate = 0, 0, 0
 	}
+}
+
+func (e *mfEncoder) ConvertPath() string {
+	if e.convertPath == ConvertGPU {
+		return "GPU"
+	}
+	return "CPU"
+}
+
+func (e *mfEncoder) SetGPUConvert(enabled bool) {
+	e.mu.Lock()
+	e.gpuConvertEnabled = enabled
+	if !enabled {
+		e.convertPath = ConvertCPU
+	}
+	e.mu.Unlock()
 }
 
 func (e *mfEncoder) Path() string {
@@ -292,7 +313,34 @@ func (e *mfEncoder) Encode(width, height int, bgra []byte, quality int) (Encoded
 		e.bitrateReadback = applyRateControl(e.transform, bitrate)
 		e.bitrate = bitrate
 	}
-	e.nv12Buf = BGRAToNV12Into(e.nv12Buf, width, height, bgra)
+	convertStart := time.Now()
+	if e.gpuConvertEnabled && e.hardware {
+		if e.convert == nil {
+			e.convert = NewConvertHysteresis(gpuConvertAvailable())
+		}
+		path := e.convert.Observe(time.Now(), e.lastConvertNs, 0, false)
+		e.convertPath = path
+		if path == ConvertGPU {
+			nv12, convErr := e.convertBGRAToNV12GPU(width, height, bgra)
+			e.lastConvertNs = time.Since(convertStart).Nanoseconds()
+			if convErr != nil {
+				diag.Printf("convert=CPU-convert GPU convert failed: %v", convErr)
+				e.convert.Observe(time.Now(), e.lastConvertNs, 3, true)
+				e.convertPath = ConvertCPU
+				e.nv12Buf = BGRAToNV12Into(e.nv12Buf, width, height, bgra)
+			} else {
+				e.nv12Buf = nv12
+			}
+		} else {
+			e.nv12Buf = BGRAToNV12Into(e.nv12Buf, width, height, bgra)
+			e.lastConvertNs = time.Since(convertStart).Nanoseconds()
+			e.convertPath = ConvertCPU
+		}
+	} else {
+		e.nv12Buf = BGRAToNV12Into(e.nv12Buf, width, height, bgra)
+		e.convertPath = ConvertCPU
+		e.lastConvertNs = time.Since(convertStart).Nanoseconds()
+	}
 	nv12 := e.nv12Buf
 	if len(nv12) == 0 {
 		return Encoded{}, fmt.Errorf("nv12 conversion failed")
@@ -308,6 +356,14 @@ func (e *mfEncoder) Encode(width, height int, bgra []byte, quality int) (Encoded
 	}
 	annex, err := e.encodeNV12(nv12, key)
 	if err != nil && e.hardware && e.async && isNeedInputTimeout(err) {
+		if e.gpuConvertEnabled && e.convertPath == ConvertGPU {
+			// Event 601 drops this frame and never rebuilds the encoder.
+			if e.convert != nil {
+				e.convert.NoteNeedInputTimeout()
+			}
+			e.forceKey = key
+			return Encoded{Codec: "h264", Buffering: true, Width: width, Height: height}, nil
+		}
 		e.needInputTimeouts++
 		if e.needInputTimeouts >= 2 {
 			if switchErr := e.switchToSoftware(width, height, bitrate, qualityVsSpeed); switchErr != nil {
@@ -375,6 +431,10 @@ func (e *mfEncoder) Close() {
 	if e.transform != 0 {
 		release(e.transform)
 		e.transform = 0
+	}
+	if e.gpu != nil {
+		e.gpu.release()
+		e.gpu = nil
 	}
 	e.releaseD3D()
 	mfShutdown()

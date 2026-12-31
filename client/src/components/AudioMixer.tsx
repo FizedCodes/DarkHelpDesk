@@ -12,6 +12,7 @@ export interface MixerSession {
   hidePid?: boolean;
   icon?: string;
   exe?: string;
+  attachError?: string;
 }
 
 export interface MixerMic {
@@ -290,6 +291,7 @@ export function AudioMixer({
                       <div className="truncate text-[10px] text-[var(--muted)]">PID {session.pid}</div>
                     )}
                     {session.output ? <div className="truncate text-[10px] text-[var(--muted)]">{session.output}</div> : null}
+                    {session.attachError ? <div className="truncate text-[10px] text-[var(--danger)]">{session.attachError}</div> : null}
                   </div>
                 </div>
                 <input

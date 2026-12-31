@@ -1,0 +1,145 @@
+package flags
+
+import (
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+)
+
+// Feature kill switches. Every flag defaults ON. Set the matching env var to
+// 0/false/off, or pass the streamer CLI --flag=false, to restore v1.22.1 behavior
+// for that item without a rebuild.
+const (
+	AudioJitterEnv     = "DHD_AUDIO_JITTER"
+	AudioLimiterEnv    = "DHD_AUDIO_LIMITER"
+	MixerSessionsEnv   = "DHD_MIXER_SESSIONS"
+	HiddenTabEnv       = "DHD_HIDDEN_TAB"
+	ActiveMonitorEnv   = "DHD_ACTIVE_MONITOR"
+	MonitorStatsEnv    = "DHD_MONITOR_STATS"
+	GPUConvertEnv      = "DHD_GPU_CONVERT"
+	StageDiagEnv       = "DHD_STAGE_DIAG"
+	ViewerLayoutEnv    = "DHD_VIEWER_LAYOUT"
+)
+
+// Set is the resolved on/off state for every v1.23.0 feature.
+type Set struct {
+	AudioJitter   bool `json:"audioJitter"`
+	AudioLimiter  bool `json:"audioLimiter"`
+	MixerSessions bool `json:"mixerSessions"`
+	HiddenTab     bool `json:"hiddenTab"`
+	ActiveMonitor bool `json:"activeMonitor"`
+	MonitorStats  bool `json:"monitorStats"`
+	GPUConvert    bool `json:"gpuConvert"`
+	StageDiag     bool `json:"stageDiag"`
+	ViewerLayout  bool `json:"viewerLayout"`
+}
+
+var (
+	mu      sync.RWMutex
+	current = Defaults()
+)
+
+// Defaults is every feature enabled.
+func Defaults() Set {
+	return Set{
+		AudioJitter:   true,
+		AudioLimiter:  true,
+		MixerSessions: true,
+		HiddenTab:     true,
+		ActiveMonitor: true,
+		MonitorStats:  true,
+		GPUConvert:    true,
+		StageDiag:     true,
+		ViewerLayout:  true,
+	}
+}
+
+// ParseBool reports whether a flag/env value means ON. Empty keeps the default.
+func ParseBool(raw string, fallback bool) bool {
+	s := strings.TrimSpace(strings.ToLower(raw))
+	if s == "" {
+		return fallback
+	}
+	switch s {
+	case "0", "false", "off", "no", "disable", "disabled":
+		return false
+	case "1", "true", "on", "yes", "enable", "enabled":
+		return true
+	}
+	if n, err := strconv.Atoi(s); err == nil {
+		return n != 0
+	}
+	return fallback
+}
+
+func envOr(name string, fallback bool) bool {
+	return ParseBool(os.Getenv(name), fallback)
+}
+
+// FromEnv reads kill switches from the process environment. Missing vars stay ON.
+func FromEnv() Set {
+	d := Defaults()
+	return Set{
+		AudioJitter:   envOr(AudioJitterEnv, d.AudioJitter),
+		AudioLimiter:  envOr(AudioLimiterEnv, d.AudioLimiter),
+		MixerSessions: envOr(MixerSessionsEnv, d.MixerSessions),
+		HiddenTab:     envOr(HiddenTabEnv, d.HiddenTab),
+		ActiveMonitor: envOr(ActiveMonitorEnv, d.ActiveMonitor),
+		MonitorStats:  envOr(MonitorStatsEnv, d.MonitorStats),
+		GPUConvert:    envOr(GPUConvertEnv, d.GPUConvert),
+		StageDiag:     envOr(StageDiagEnv, d.StageDiag),
+		ViewerLayout:  envOr(ViewerLayoutEnv, d.ViewerLayout),
+	}
+}
+
+// ApplyCLI overlays explicit CLI values. Nil pointers leave the env/default value.
+func ApplyCLI(base Set, audioJitter, audioLimiter, mixerSessions, hiddenTab, activeMonitor, monitorStats, gpuConvert, stageDiag, viewerLayout *bool) Set {
+	if audioJitter != nil {
+		base.AudioJitter = *audioJitter
+	}
+	if audioLimiter != nil {
+		base.AudioLimiter = *audioLimiter
+	}
+	if mixerSessions != nil {
+		base.MixerSessions = *mixerSessions
+	}
+	if hiddenTab != nil {
+		base.HiddenTab = *hiddenTab
+	}
+	if activeMonitor != nil {
+		base.ActiveMonitor = *activeMonitor
+	}
+	if monitorStats != nil {
+		base.MonitorStats = *monitorStats
+	}
+	if gpuConvert != nil {
+		base.GPUConvert = *gpuConvert
+	}
+	if stageDiag != nil {
+		base.StageDiag = *stageDiag
+	}
+	if viewerLayout != nil {
+		base.ViewerLayout = *viewerLayout
+	}
+	return base
+}
+
+// SetCurrent stores the process-wide flag set.
+func SetCurrent(next Set) {
+	mu.Lock()
+	current = next
+	mu.Unlock()
+}
+
+// Current returns the process-wide flag set.
+func Current() Set {
+	mu.RLock()
+	defer mu.RUnlock()
+	return current
+}
+
+// ResetForTest restores defaults.
+func ResetForTest() {
+	SetCurrent(Defaults())
+}

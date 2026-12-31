@@ -11,7 +11,7 @@ func Fingerprint(snap Snapshot) string {
 	fmt.Fprintf(&b, "m=%d muted=%v mic=%v vol=%d boost=%v agc=%v duck=%v iso=%v mode=%s dev=%s det=%s out=%s err=%s dp=%d mp=%d",
 		snap.Master, snap.Muted, snap.CaptureMic, snap.MicVolume, snap.MicBoost, snap.MicAGC, snap.AutoDuck, snap.VoiceIsolation, snap.IsolationMode, snap.MicDevice, snap.DetectedMic, snap.OutputDevice, snap.Error, snap.DesktopPeak/512, snap.MicPeak/512)
 	for _, session := range snap.Sessions {
-		fmt.Fprintf(&b, "|s:%d:%s:%d:%v:%s", session.PID, session.Name, session.Volume, session.Muted, session.Output)
+		fmt.Fprintf(&b, "|s:%d:%s:%d:%v:%s:%s", session.PID, session.Name, session.Volume, session.Muted, session.Output, session.AttachError)
 	}
 	for _, mic := range snap.Mics {
 		fmt.Fprintf(&b, "|mic:%s:%s", mic.ID, mic.Name)

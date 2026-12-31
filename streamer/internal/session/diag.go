@@ -1,0 +1,166 @@
+package session
+
+import "time"
+
+const diagWindow = 3 * time.Second
+
+// StageSample is one captured/encoded/sent observation for a monitor.
+type StageSample struct {
+	CaptureNs  int64
+	ConvertNs  int64
+	EncodeNs   int64
+	SendWaitNs int64
+	Convert    string
+	Encoder    string
+	Captured   bool
+	Encoded    bool
+	Sent       bool
+	Dropped    bool
+	Bytes      int
+	QueueDepth int
+}
+
+type rollingStage struct {
+	samples []timedStage
+}
+
+type timedStage struct {
+	at time.Time
+	StageSample
+}
+
+func (r *rollingStage) add(at time.Time, sample StageSample) {
+	r.samples = append(r.samples, timedStage{at: at, StageSample: sample})
+	r.trim(at)
+}
+
+func (r *rollingStage) trim(now time.Time) {
+	cut := now.Add(-diagWindow)
+	i := 0
+	for i < len(r.samples) && r.samples[i].at.Before(cut) {
+		i++
+	}
+	if i > 0 {
+		r.samples = append([]timedStage(nil), r.samples[i:]...)
+	}
+}
+
+// StageWindow is the 2–5 s diagnostic summary for one monitor.
+type StageWindow struct {
+	CaptureMs   float64 `json:"captureMs"`
+	ConvertMs   float64 `json:"convertMs"`
+	ConvertPath string  `json:"convertPath"`
+	EncodeMs    float64 `json:"encodeMs"`
+	Encoder     string  `json:"encoder"`
+	SendWaitMs  float64 `json:"sendWaitMs"`
+	QueueDepth  int     `json:"queueDepth"`
+	Captured    int     `json:"captured"`
+	Encoded     int     `json:"encoded"`
+	Sent        int     `json:"sent"`
+	Dropped     int     `json:"dropped"`
+	FPS         float64 `json:"fps"`
+	BitrateKbps float64 `json:"bitrateKbps"`
+	Idle        bool    `json:"idle"`
+}
+
+func (r *rollingStage) snapshot(now time.Time) StageWindow {
+	r.trim(now)
+	var out StageWindow
+	if len(r.samples) == 0 {
+		out.Idle = true
+		return out
+	}
+	var capture, convert, encode, wait float64
+	var bytes int
+	for _, sample := range r.samples {
+		if sample.Captured {
+			out.Captured++
+			capture += float64(sample.CaptureNs) / 1e6
+		}
+		if sample.Encoded {
+			out.Encoded++
+			convert += float64(sample.ConvertNs) / 1e6
+			encode += float64(sample.EncodeNs) / 1e6
+		}
+		if sample.Sent {
+			out.Sent++
+			wait += float64(sample.SendWaitNs) / 1e6
+			bytes += sample.Bytes
+		}
+		if sample.Dropped {
+			out.Dropped++
+		}
+		if sample.Convert != "" {
+			out.ConvertPath = sample.Convert
+		}
+		if sample.Encoder != "" {
+			out.Encoder = sample.Encoder
+		}
+		if sample.QueueDepth > out.QueueDepth {
+			out.QueueDepth = sample.QueueDepth
+		}
+	}
+	if out.Captured > 0 {
+		out.CaptureMs = capture / float64(out.Captured)
+	}
+	if out.Encoded > 0 {
+		out.ConvertMs = convert / float64(out.Encoded)
+		out.EncodeMs = encode / float64(out.Encoded)
+	}
+	if out.Sent > 0 {
+		out.SendWaitMs = wait / float64(out.Sent)
+	}
+	elapsed := diagWindow.Seconds()
+	if elapsed <= 0 {
+		elapsed = 1
+	}
+	out.FPS = float64(out.Sent) / elapsed
+	out.BitrateKbps = float64(bytes*8) / elapsed / 1000
+	out.Idle = out.Sent == 0
+	return out
+}
+
+// SlowedByVerdict is the documented connection diagnosis.
+// Thresholds:
+//   - their network: RTT >= 180 ms or send-queue wait >= 80 ms with low viewer FPS
+//   - our streamer: capture+convert+encode >= 20 ms or streamer drops while host CPU/GPU is high
+//   - their GPU: viewer decode >= 16 ms or viewer dropped/late frames with healthy send
+//   - their CPU: host CPU >= 90% and encode is software
+//   - viewer device: viewer decode+render >= 20 ms
+//   - none: otherwise
+type SlowedByInput struct {
+	RTTMs          float64
+	SendWaitMs     float64
+	StreamerMs     float64
+	HostCPU        float64
+	HostGPU        float64
+	ViewerDecodeMs float64
+	ViewerDropped  int
+	ViewerFPS      float64
+	TargetFPS      float64
+	SoftwareEncode bool
+}
+
+func SlowedByVerdict(in SlowedByInput) string {
+	target := in.TargetFPS
+	if target <= 0 {
+		target = 60
+	}
+	lowFPS := in.ViewerFPS > 0 && in.ViewerFPS < target*0.7
+	if in.RTTMs >= 180 || (in.SendWaitMs >= 80 && lowFPS) {
+		return "their network"
+	}
+	if in.HostCPU >= 90 && in.SoftwareEncode {
+		return "their CPU"
+	}
+	if in.StreamerMs >= 20 || (in.HostGPU >= 95 && in.SendWaitMs >= 40) {
+		return "our streamer"
+	}
+	if in.ViewerDecodeMs >= 16 && (lowFPS || in.ViewerDropped >= 3) {
+		return "their GPU"
+	}
+	if in.ViewerDecodeMs >= 20 {
+		return "viewer device"
+	}
+	return "none"
+}

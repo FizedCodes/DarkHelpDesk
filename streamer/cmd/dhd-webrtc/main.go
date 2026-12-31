@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"darkhelpdesk/streamer/internal/diag"
+	"darkhelpdesk/streamer/internal/flags"
 	"darkhelpdesk/streamer/internal/input"
 	"darkhelpdesk/streamer/internal/protocol"
 	"darkhelpdesk/streamer/internal/session"
@@ -21,7 +22,27 @@ func main() {
 	fps := flag.Int("fps", 60, "target frames per second")
 	lowData := flag.Bool("low-data", false, "reduce fps and JPEG quality")
 	idleTimeout := flag.Duration("idle-timeout", 3*time.Minute, "exit after this idle period with no viewers; 0 disables")
+	audioJitter := flag.Bool("audio-jitter", true, "viewer/capture audio jitter concealment; false restores v1.22.1")
+	audioLimiter := flag.Bool("audio-limiter", true, "post-mix output limiter; false restores v1.22.1")
+	mixerSessions := flag.Bool("mixer-sessions", true, "group WASAPI sessions by process tree/exe; false restores v1.22.1")
+	hiddenTab := flag.Bool("hidden-tab", true, "hidden-tab keepalive hints; false restores v1.22.1")
+	activeMonitor := flag.Bool("active-monitor", true, "foreground fallback and 500ms dwell; false restores v1.22.1")
+	monitorStats := flag.Bool("monitor-stats", true, "sent-frame per-monitor stats; false restores v1.22.1")
+	gpuConvert := flag.Bool("gpu-convert", true, "GPU BGRA to NV12 conversion; false restores the v1.22.1 CPU path")
+	stageDiag := flag.Bool("stage-diag", true, "per-stage diagnostics and slowed-by verdict; false restores v1.22.1")
+	viewerLayout := flag.Bool("viewer-layout", true, "v1.23 viewer layout hints; false restores v1.22.1")
 	flag.Parse()
+
+	base := flags.FromEnv()
+	passed := map[string]bool{}
+	flag.Visit(func(f *flag.Flag) { passed[f.Name] = true })
+	pick := func(name string, value *bool) *bool {
+		if passed[name] {
+			return value
+		}
+		return nil
+	}
+	flags.SetCurrent(flags.ApplyCLI(base, pick("audio-jitter", audioJitter), pick("audio-limiter", audioLimiter), pick("mixer-sessions", mixerSessions), pick("hidden-tab", hiddenTab), pick("active-monitor", activeMonitor), pick("monitor-stats", monitorStats), pick("gpu-convert", gpuConvert), pick("stage-diag", stageDiag), pick("viewer-layout", viewerLayout)))
 
 	diag.Init()
 	defer diag.Close()
@@ -39,7 +60,8 @@ func main() {
 		log.Fatal(err)
 	}
 	defer srv.Close()
-	diag.Printf("DarkHelpDesk WebRTC streamer listening on %s codec=%s mic default %v", *listen, srv.Codec(), protocol.DefaultMicEnabled())
+	cur := flags.Current()
+	diag.Printf("DarkHelpDesk WebRTC streamer listening on %s codec=%s mic default %v flags=%+v", *listen, srv.Codec(), protocol.DefaultMicEnabled(), cur)
 	if err := srv.ListenAndServe(); err != nil {
 		log.Fatal(err)
 	}

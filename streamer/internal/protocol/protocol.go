@@ -74,6 +74,13 @@ type Message struct {
 	ActiveMonitor      *int              `json:"activeMonitor,omitempty"`
 	FPSCap             map[string]int    `json:"fpsCap,omitempty"`
 	Idle               map[string]bool   `json:"idle,omitempty"`
+	MonitorStats       map[string]any    `json:"monitorStats,omitempty"`
+	SlowBy             string            `json:"slowBy,omitempty"`
+	StageDiag          map[string]any    `json:"stageDiag,omitempty"`
+	FeatureFlags       map[string]bool   `json:"featureFlags,omitempty"`
+	AudioUnderruns     int               `json:"audioUnderruns,omitempty"`
+	AudioConcealed     int               `json:"audioConcealed,omitempty"`
+	AudioBufferMs      int               `json:"audioBufferMs,omitempty"`
 	Width              int               `json:"width,omitempty"`
 	Height             int               `json:"height,omitempty"`
 	Sessions           []AudioSession    `json:"sessions,omitempty"`
@@ -89,7 +96,8 @@ type AudioSession struct {
 	Muted   bool   `json:"muted"`
 	Output  string `json:"output,omitempty"`
 	HidePID bool   `json:"hidePid,omitempty"`
-	Exe     string `json:"exe,omitempty"`
+	Exe         string `json:"exe,omitempty"`
+	AttachError string `json:"attachError,omitempty"`
 }
 
 type MicDevice struct {

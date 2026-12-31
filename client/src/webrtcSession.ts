@@ -34,6 +34,9 @@ import {
   type DesktopMonitorRect,
 } from "./desktopUi";
 import { isViewerReplaced, VIEWER_REPLACED_CODE } from "./webrtcReconnect";
+import { featureFlags, mergeFeatureFlags, readFeatureFlagsFromSearch, setFeatureFlags } from "./featureFlags";
+import { shouldPauseDecode, visibilityResumeAction } from "./visibilitySession";
+import { readViewerAudioCounters } from "./webrtcAudio";
 import { AUDIO_WS_RETRY_MS, shouldRetryAudioSocket, webrtcViewerSocketUrl } from "./webrtcAudioChannel";
 import {
   ICE_GRACE_MS,
@@ -117,6 +120,13 @@ export async function attachWebrtcViewer(options: {
     activeMonitor?: number | null;
     fpsCap?: Record<string, number>;
     idle?: Record<string, boolean>;
+    monitorStats?: Record<string, { fps?: number; bitrateKbps?: number; idle?: boolean; encoder?: string; convertPath?: string }>;
+    slowBy?: string;
+    audioUnderruns?: number;
+    audioConcealed?: number;
+    audioBufferMs?: number;
+    viewerDecodeMs?: number;
+    viewerDropped?: number;
   }) => void;
   onStall?: () => void;
   onFrame?: () => void;
@@ -173,6 +183,14 @@ export async function attachWebrtcViewer(options: {
   let hostActiveMonitor: number | null = null;
   let fpsCap: Record<string, number> = {};
   let idleMonitors: Record<string, boolean> = {};
+  let monitorStats: Record<string, { fps?: number; bitrateKbps?: number; idle?: boolean; encoder?: string; convertPath?: string }> = {};
+  let slowBy = "";
+  let audioUnderruns = 0;
+  let audioConcealed = 0;
+  let audioBufferMs = 0;
+  let viewerDecodeMs = 0;
+  let viewerDropped = 0;
+  const hiddenLatest = new Map<number, { payload: Uint8Array; jpeg: boolean }>();
   let decoderFailed = !canUseWebCodecs();
   let decodeFailures = 0;
   const configCache = new Map<string, SelectedH264DecoderConfig | null>();
@@ -293,6 +311,19 @@ export async function attachWebrtcViewer(options: {
       fpsCap,
       idle: idleMonitors,
     });
+    const viewerAudio = readViewerAudioCounters();
+    if (featureFlags().monitorStats && Object.keys(monitorStats).length > 0) {
+      const fpsByMonitor: Record<number, number> = { ...snapshot.fpsByMonitor };
+      let total = 0;
+      for (const [key, row] of Object.entries(monitorStats)) {
+        if (typeof row.fps === "number") {
+          fpsByMonitor[Number(key)] = row.fps;
+          total += row.fps;
+        }
+      }
+      snapshot.fpsByMonitor = fpsByMonitor;
+      if (total > 0) snapshot.fps = total;
+    }
     lastFps = snapshot.fps > 0 ? snapshot.fps : lastFps;
     const laggingNow = decodeCatchingUp({
       received,
@@ -303,7 +334,17 @@ export async function attachWebrtcViewer(options: {
     });
     if (laggingNow) catchingUp = true;
     else if ((snapshot.gap ?? 0) === 0 && (snapshot.decodeQueueSize ?? 0) === 0) catchingUp = false;
-    options.onStats?.({ ...snapshot, catchingUp });
+    options.onStats?.({
+      ...snapshot,
+      catchingUp,
+      monitorStats,
+      slowBy,
+      audioUnderruns: Math.max(audioUnderruns, viewerAudio.underruns),
+      audioConcealed: Math.max(audioConcealed, viewerAudio.concealedGaps),
+      audioBufferMs: viewerAudio.bufferDepthMs || audioBufferMs,
+      viewerDecodeMs,
+      viewerDropped,
+    });
     bytes = 0;
     statsAt = now;
     for (const key of Object.keys(decodedByMonitor)) decodedByMonitor[Number(key)] = 0;
@@ -376,7 +417,7 @@ export async function attachWebrtcViewer(options: {
     }, ICE_GRACE_MS);
   };
 
-  const handleJson = (payload: { type?: string; codec?: string; reason?: string; error?: string; locked?: boolean; captureWarning?: string; monitors?: DesktopMonitorRect[]; encodePath?: string; capturePath?: string; streamerVersion?: string; streamerHash?: string; monitorPaths?: Record<string, string>; activeMonitor?: number; fpsCap?: Record<string, number>; idle?: Record<string, boolean> }) => {
+  const handleJson = (payload: { type?: string; codec?: string; reason?: string; error?: string; locked?: boolean; captureWarning?: string; monitors?: DesktopMonitorRect[]; encodePath?: string; capturePath?: string; streamerVersion?: string; streamerHash?: string; monitorPaths?: Record<string, string>; activeMonitor?: number; fpsCap?: Record<string, number>; idle?: Record<string, boolean>; monitorStats?: Record<string, { fps?: number; bitrateKbps?: number; idle?: boolean; encoder?: string; convertPath?: string }>; slowBy?: string; featureFlags?: Record<string, boolean>; audioUnderruns?: number; audioConcealed?: number; audioBufferMs?: number }) => {
     const kind = classifyWebrtcJson(payload);
     if (payload.monitors && payload.monitors.length > 0) {
       streamMonitors = payload.monitors;
@@ -389,6 +430,17 @@ export async function attachWebrtcViewer(options: {
     if (typeof payload.activeMonitor === "number") hostActiveMonitor = payload.activeMonitor;
     if (payload.fpsCap) fpsCap = payload.fpsCap;
     if (payload.idle) idleMonitors = payload.idle;
+    if (payload.monitorStats) {
+      monitorStats = payload.monitorStats;
+      for (const [key, row] of Object.entries(payload.monitorStats)) {
+        if (typeof row.idle === "boolean") idleMonitors[key] = row.idle;
+      }
+    }
+    if (payload.slowBy) slowBy = payload.slowBy;
+    if (typeof payload.audioUnderruns === "number") audioUnderruns = payload.audioUnderruns;
+    if (typeof payload.audioConcealed === "number") audioConcealed = payload.audioConcealed;
+    if (typeof payload.audioBufferMs === "number") audioBufferMs = payload.audioBufferMs;
+    if (payload.featureFlags) setFeatureFlags(mergeFeatureFlags(readFeatureFlagsFromSearch(), payload.featureFlags as never));
     if (payload.type === "ready" || payload.type === "pong" || payload.type === "status" || payload.type === "active" || payload.locked != null || payload.captureWarning || typeof payload.activeMonitor === "number") {
       options.onStatus?.(payload);
     }
@@ -508,6 +560,7 @@ export async function attachWebrtcViewer(options: {
   const drawVideoFrame = (monitorIndex: number, frame: VideoFrame) => {
     decodeFailures = h264DecodeFailureCount(decodeFailures, "decoded");
     decoded += 1;
+    const decodeStarted = typeof performance !== "undefined" ? performance.now() : Date.now();
     if (!shouldSkipVideoDraw(pageHidden)) {
       const canvas = canvasForMonitor(monitorIndex);
       canvas.width = frame.displayWidth || frame.codedWidth;
@@ -515,6 +568,7 @@ export async function attachWebrtcViewer(options: {
       canvas.getContext("2d")?.drawImage(frame, 0, 0);
     }
     frame.close();
+    viewerDecodeMs = (typeof performance !== "undefined" ? performance.now() : Date.now()) - decodeStarted;
     noteVideo(monitorIndex);
   };
 
@@ -659,6 +713,11 @@ export async function attachWebrtcViewer(options: {
     const frame = parseH264Frame(payload);
     if (!frame) return;
     noteReceived(monitorIndex);
+    if (shouldPauseDecode(pageHidden, featureFlags().hiddenTab)) {
+      hiddenLatest.set(monitorIndex, { payload, jpeg: false });
+      viewerDropped += 1;
+      return;
+    }
     const state = decoderState(monitorIndex);
     if (decoderFailed) {
       requestKeyframe(monitorIndex);
@@ -693,7 +752,7 @@ export async function attachWebrtcViewer(options: {
     if (!frame) return;
     if (frame.kind === MediaKind.json) {
       try {
-        handleJson(JSON.parse(new TextDecoder().decode(frame.payload)) as { type?: string; codec?: string; reason?: string; error?: string; locked?: boolean; captureWarning?: string; monitors?: DesktopMonitorRect[]; encodePath?: string; capturePath?: string; streamerVersion?: string; streamerHash?: string; monitorPaths?: Record<string, string>; activeMonitor?: number; fpsCap?: Record<string, number>; idle?: Record<string, boolean> });
+        handleJson(JSON.parse(new TextDecoder().decode(frame.payload)) as { type?: string; codec?: string; reason?: string; error?: string; locked?: boolean; captureWarning?: string; monitors?: DesktopMonitorRect[]; encodePath?: string; capturePath?: string; streamerVersion?: string; streamerHash?: string; monitorPaths?: Record<string, string>; activeMonitor?: number; fpsCap?: Record<string, number>; idle?: Record<string, boolean>; monitorStats?: Record<string, { fps?: number; bitrateKbps?: number; idle?: boolean; encoder?: string; convertPath?: string }>; slowBy?: string; featureFlags?: Record<string, boolean>; audioUnderruns?: number; audioConcealed?: number; audioBufferMs?: number });
       } catch {
         // Ignore malformed mixer payloads.
       }
@@ -713,6 +772,11 @@ export async function attachWebrtcViewer(options: {
     }
     if (target === "jpeg") {
       const media = unwrapMonitorMedia(frame.kind, frame.payload);
+      if (shouldPauseDecode(pageHidden, featureFlags().hiddenTab)) {
+        hiddenLatest.set(media.monitorIndex, { payload: media.payload, jpeg: true });
+        viewerDropped += 1;
+        return;
+      }
       drawJpeg(canvasForMonitor(media.monitorIndex), media.payload);
       noteFrame(media.payload.byteLength, "JPEG", media.monitorIndex);
     }
@@ -915,10 +979,11 @@ export async function attachWebrtcViewer(options: {
     emitStats();
     if (!live) return;
     const now = Date.now();
-    if (shouldReconnectForLiveness({ live, now, lastBeat })) {
+    if (shouldReconnectForLiveness({ live, now, lastBeat, hidden: pageHidden, hiddenTabEnabled: featureFlags().hiddenTab })) {
       options.onStall?.();
       return;
     }
+    if (shouldPauseDecode(pageHidden, featureFlags().hiddenTab)) return;
     maybeLagResync(now);
     for (const [monitorIndex, state] of monitorDecode) {
       const decision = decodeStallDecision({
@@ -1095,7 +1160,9 @@ export async function attachWebrtcViewer(options: {
       return;
     }
     pageHidden = false;
-    if (shouldResyncOnVisible({ wasHidden, visible: true })) {
+    const resume = visibilityResumeAction({ wasHidden, visible: true });
+    if (resume.dropBacklog) hiddenLatest.clear();
+    if (resume.resync || shouldResyncOnVisible({ wasHidden, visible: true })) {
       wasHidden = false;
       resyncLiveVideo();
     }

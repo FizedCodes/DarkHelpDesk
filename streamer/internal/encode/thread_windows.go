@@ -146,6 +146,19 @@ func (e *threadEncoder) BindAdapter(luid uint64, vendor uint32) {
 	_ = e.submit(encodeCall{bind: true, luid: luid, vendor: vendor})
 }
 
+func (e *threadEncoder) SetGPUConvert(enabled bool) {
+	if setter, ok := e.inner.(interface{ SetGPUConvert(bool) }); ok {
+		setter.SetGPUConvert(enabled)
+	}
+}
+
+func (e *threadEncoder) ConvertPath() string {
+	if reporter, ok := e.inner.(interface{ ConvertPath() string }); ok {
+		return reporter.ConvertPath()
+	}
+	return "CPU"
+}
+
 func (e *threadEncoder) Path() string {
 	if e.inner == nil {
 		return PendingPath

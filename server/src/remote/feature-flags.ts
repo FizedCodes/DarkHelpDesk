@@ -1,0 +1,89 @@
+export const FEATURE_FLAG_ENV = {
+  audioJitter: "DHD_AUDIO_JITTER",
+  audioLimiter: "DHD_AUDIO_LIMITER",
+  mixerSessions: "DHD_MIXER_SESSIONS",
+  hiddenTab: "DHD_HIDDEN_TAB",
+  activeMonitor: "DHD_ACTIVE_MONITOR",
+  monitorStats: "DHD_MONITOR_STATS",
+  gpuConvert: "DHD_GPU_CONVERT",
+  stageDiag: "DHD_STAGE_DIAG",
+  viewerLayout: "DHD_VIEWER_LAYOUT",
+} as const;
+
+export type FeatureFlagName = keyof typeof FEATURE_FLAG_ENV;
+
+export interface FeatureFlags {
+  audioJitter: boolean;
+  audioLimiter: boolean;
+  mixerSessions: boolean;
+  hiddenTab: boolean;
+  activeMonitor: boolean;
+  monitorStats: boolean;
+  gpuConvert: boolean;
+  stageDiag: boolean;
+  viewerLayout: boolean;
+}
+
+export const DEFAULT_FEATURE_FLAGS: FeatureFlags = {
+  audioJitter: true,
+  audioLimiter: true,
+  mixerSessions: true,
+  hiddenTab: true,
+  activeMonitor: true,
+  monitorStats: true,
+  gpuConvert: true,
+  stageDiag: true,
+  viewerLayout: true,
+};
+
+export function parseFlagValue(raw: string | undefined, fallback: boolean): boolean {
+  if (raw == null) return fallback;
+  const value = raw.trim().toLowerCase();
+  if (!value) return fallback;
+  if (value === "0" || value === "false" || value === "off" || value === "no" || value === "disable" || value === "disabled") {
+    return false;
+  }
+  if (value === "1" || value === "true" || value === "on" || value === "yes" || value === "enable" || value === "enabled") {
+    return true;
+  }
+  const numeric = Number(value);
+  if (Number.isFinite(numeric)) return numeric !== 0;
+  return fallback;
+}
+
+export function readFeatureFlags(env: NodeJS.ProcessEnv = process.env): FeatureFlags {
+  return {
+    audioJitter: parseFlagValue(env[FEATURE_FLAG_ENV.audioJitter], true),
+    audioLimiter: parseFlagValue(env[FEATURE_FLAG_ENV.audioLimiter], true),
+    mixerSessions: parseFlagValue(env[FEATURE_FLAG_ENV.mixerSessions], true),
+    hiddenTab: parseFlagValue(env[FEATURE_FLAG_ENV.hiddenTab], true),
+    activeMonitor: parseFlagValue(env[FEATURE_FLAG_ENV.activeMonitor], true),
+    monitorStats: parseFlagValue(env[FEATURE_FLAG_ENV.monitorStats], true),
+    gpuConvert: parseFlagValue(env[FEATURE_FLAG_ENV.gpuConvert], true),
+    stageDiag: parseFlagValue(env[FEATURE_FLAG_ENV.stageDiag], true),
+    viewerLayout: parseFlagValue(env[FEATURE_FLAG_ENV.viewerLayout], true),
+  };
+}
+
+const STREAMER_FLAG_ARGS: Array<[keyof FeatureFlags, string]> = [
+  ["audioJitter", "audio-jitter"],
+  ["audioLimiter", "audio-limiter"],
+  ["mixerSessions", "mixer-sessions"],
+  ["hiddenTab", "hidden-tab"],
+  ["activeMonitor", "active-monitor"],
+  ["monitorStats", "monitor-stats"],
+  ["gpuConvert", "gpu-convert"],
+  ["stageDiag", "stage-diag"],
+  ["viewerLayout", "viewer-layout"],
+];
+
+/** Extra streamer CLI args. Defaults are ON, so only OFF flags are passed. */
+export function streamerFlagArgs(flags: FeatureFlags = readFeatureFlags()): string {
+  return STREAMER_FLAG_ARGS.filter(([key]) => !flags[key])
+    .map(([, name]) => ` --${name}=false`)
+    .join("");
+}
+
+export function featureFlagsQuery(flags: FeatureFlags = readFeatureFlags()): string {
+  return STREAMER_FLAG_ARGS.map(([key, name]) => `${name}=${flags[key] ? "1" : "0"}`).join("&");
+}

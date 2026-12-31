@@ -25,6 +25,8 @@ export interface DesktopSessionSnapshot {
   engine: "webrtc" | "vnc";
   status: string;
   layout: "native" | "side";
+  streamerHash?: string | null;
+  streamerVersion?: string | null;
 }
 
 export interface DesktopSessionActions {
@@ -59,6 +61,8 @@ const emptySnapshot: DesktopSessionSnapshot = {
   engine: "webrtc",
   status: "Idle",
   layout: "native",
+  streamerHash: null,
+  streamerVersion: null,
 };
 
 const DesktopSessionContext = createContext<DesktopSessionContextValue | null>(null);

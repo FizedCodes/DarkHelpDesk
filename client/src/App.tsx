@@ -18,6 +18,7 @@ import { ProcessesPage } from "./pages/ProcessesPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { TunnelPage } from "./pages/TunnelPage";
 import type { AppSettings } from "./types";
+import { mergeFeatureFlags, readFeatureFlagsFromSearch, setFeatureFlags, type FeatureFlags } from "./featureFlags";
 
 export default function App() {
   const [ready, setReady] = useState(false);
@@ -34,6 +35,13 @@ export default function App() {
     if (!status.enabled || status.authenticated) {
       const settings = await api<AppSettings>("/api/settings");
       setSocks5Enabled(settings.socks5Enabled ?? false);
+      setFeatureFlags(readFeatureFlagsFromSearch());
+      try {
+        const tools = await api<{ featureFlags?: Partial<FeatureFlags> }>("/api/webrtc/tools");
+        if (tools.featureFlags) setFeatureFlags(mergeFeatureFlags(readFeatureFlagsFromSearch(), tools.featureFlags));
+      } catch {
+        // Flags stay at query/default values if the tools endpoint is unavailable.
+      }
     }
     setReady(true);
   };

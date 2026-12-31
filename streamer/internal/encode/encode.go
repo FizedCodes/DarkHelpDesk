@@ -154,6 +154,19 @@ func (e *fallbackEncoder) SetBitrateScale(scale float64) {
 	setEncoderBitrateScale(e.softwareH264, scale)
 }
 
+func (e *fallbackEncoder) SetGPUConvert(enabled bool) {
+	SetGPUConvert(e.hardware, enabled)
+	SetGPUConvert(e.otherHW, enabled)
+	SetGPUConvert(e.softwareH264, enabled)
+}
+
+func (e *fallbackEncoder) ConvertPath() string {
+	e.mu.Lock()
+	enc := e.activeH264()
+	e.mu.Unlock()
+	return EncoderConvertPath(enc)
+}
+
 func (e *fallbackEncoder) BindAdapter(luid uint64, vendor uint32) {
 	e.mu.Lock()
 	e.captureLUID = luid

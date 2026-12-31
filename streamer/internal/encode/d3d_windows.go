@@ -77,6 +77,10 @@ func (e *mfEncoder) attachD3DManager(transform uintptr) error {
 }
 
 func (e *mfEncoder) releaseD3D() {
+	if e.gpu != nil {
+		e.gpu.release()
+		e.gpu = nil
+	}
 	if e.dxgiManager != 0 {
 		release(e.dxgiManager)
 		e.dxgiManager = 0

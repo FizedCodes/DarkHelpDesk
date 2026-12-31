@@ -56,7 +56,7 @@ export interface StreamerMessage {
   codec?: string;
   width?: number;
   height?: number;
-  sessions?: Array<{ pid: number; name: string; volume: number; muted: boolean; output?: string; hidePid?: boolean; exe?: string }>;
+  sessions?: Array<{ pid: number; name: string; volume: number; muted: boolean; output?: string; hidePid?: boolean; exe?: string; attachError?: string }>;
   mics?: Array<{ id: string; name: string }>;
   outputs?: Array<{ id: string; name: string }>;
   monitors?: Array<{ id: string; name: string; x: number; y: number; width: number; height: number; primary: boolean }>;
@@ -68,6 +68,13 @@ export interface StreamerMessage {
   activeMonitor?: number;
   fpsCap?: Record<string, number>;
   idle?: Record<string, boolean>;
+  monitorStats?: Record<string, { fps?: number; bitrateKbps?: number; idle?: boolean; encoder?: string; convertPath?: string }>;
+  slowBy?: string;
+  stageDiag?: Record<string, unknown>;
+  featureFlags?: Record<string, boolean>;
+  audioUnderruns?: number;
+  audioConcealed?: number;
+  audioBufferMs?: number;
 }
 
 export function encodePacket(kind: number, payload: Buffer): Buffer {

@@ -41,3 +41,5 @@ func (s *stubCapturer) ReadPCM(captureMic bool, _ string, micVolume int, master 
 }
 
 func (s *stubCapturer) Close() {}
+
+func (s *stubCapturer) AudioCounters() (int, int, int) { return 0, 0, 0 }

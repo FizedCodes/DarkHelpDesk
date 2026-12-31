@@ -3,12 +3,14 @@ package mixer
 import "sync"
 
 type Session struct {
-	PID    int
-	Name   string
-	Volume int
-	Muted  bool
-	Output string
-	Exe    string
+	PID         int
+	Name        string
+	Volume      int
+	Muted       bool
+	Output      string
+	Exe         string
+	MemberPIDs  []int
+	AttachError string
 }
 
 type Mic struct {
@@ -187,6 +189,17 @@ func (s *State) ClearError() {
 	s.SetError("")
 }
 
+func (s *State) SetAppAttachError(pid int, message string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.Sessions {
+		if s.Sessions[i].PID == pid {
+			s.Sessions[i].AttachError = message
+			return
+		}
+	}
+}
+
 func (s *State) SetApp(pid int, volume int, muted bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -209,7 +222,19 @@ func (s *State) ReplaceSessions(sessions []Session, mics []Mic) {
 func (s *State) ReplaceDevices(sessions []Session, mics []Mic, outputs []Mic) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.Sessions = append([]Session(nil), sessions...)
+	prev := map[int]string{}
+	for _, session := range s.Sessions {
+		if session.AttachError != "" {
+			prev[session.PID] = session.AttachError
+		}
+	}
+	next := append([]Session(nil), sessions...)
+	for i := range next {
+		if next[i].AttachError == "" {
+			next[i].AttachError = prev[next[i].PID]
+		}
+	}
+	s.Sessions = next
 	s.Mics = append([]Mic(nil), mics...)
 	s.Outputs = append([]Mic(nil), outputs...)
 }

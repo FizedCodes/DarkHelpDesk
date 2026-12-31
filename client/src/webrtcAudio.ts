@@ -5,6 +5,8 @@ import {
   releaseIosPlaybackElement,
   shouldUseHtmlAudioPlayback,
 } from "./desktopAudio";
+import { type JitterCounters } from "./audioJitter";
+import { featureFlags } from "./featureFlags";
 
 export interface PcmPacket {
   sampleRate: number;
@@ -462,6 +464,106 @@ class DhdPcmRingProcessor extends AudioWorkletProcessor {
 registerProcessor("${PCM_WORKLET_NAME}", DhdPcmRingProcessor);
 `;
 
+export const PCM_WORKLET_JITTER_SOURCE = `
+class DhdPcmJitterProcessor extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.queue = [];
+    this.queuedSamples = 0;
+    this.primed = false;
+    this.holdL = 0;
+    this.holdR = 0;
+    this.targetMs = 60;
+    this.jitterMs = 0;
+    this.lastArrival = 0;
+    this.underruns = 0;
+    this.concealedGaps = 0;
+    this.reportAt = 0;
+    this.maxSamples = Math.round(sampleRate * 0.2) * 2;
+    this.port.onmessage = (event) => {
+      if (!event.data) return;
+      const chunk = event.data;
+      const now = currentTime * 1000;
+      if (this.lastArrival > 0) {
+        const delta = Math.max(0, now - this.lastArrival);
+        this.jitterMs = this.jitterMs * 0.8 + Math.abs(delta - 20) * 0.2;
+        const next = Math.max(40, Math.min(80, 40 + this.jitterMs));
+        this.targetMs = this.targetMs * 0.7 + next * 0.3;
+      }
+      this.lastArrival = now;
+      this.queue.push(chunk);
+      this.queuedSamples += chunk.length;
+      while (this.queuedSamples > this.maxSamples && this.queue.length > 1) {
+        const dropped = this.queue.shift();
+        this.queuedSamples -= dropped.length;
+      }
+    };
+  }
+  fillMs() {
+    return (this.queuedSamples / 2 / sampleRate) * 1000;
+  }
+  pull() {
+    const frame = this.queue[0];
+    if (!frame || frame.length < 2) {
+      this.underruns += 1;
+      this.concealedGaps += 1;
+      this.holdL *= 0.9;
+      this.holdR *= 0.9;
+      return;
+    }
+    this.holdL = frame[0] || 0;
+    this.holdR = frame[1] || this.holdL;
+    const rest = frame.subarray(2);
+    if (rest.length === 0) this.queue.shift();
+    else this.queue[0] = rest;
+    this.queuedSamples -= 2;
+    if (this.queuedSamples < 0) this.queuedSamples = 0;
+  }
+  process(_inputs, outputs) {
+    const output = outputs[0];
+    if (!output || !output[0]) return true;
+    const left = output[0];
+    const right = output[1] || output[0];
+    if (!this.primed) {
+      if (this.fillMs() < this.targetMs) {
+        for (let i = 0; i < left.length; i += 1) {
+          left[i] = 0;
+          right[i] = 0;
+        }
+        return true;
+      }
+      this.primed = true;
+    }
+    for (let i = 0; i < left.length; i += 1) {
+      this.pull();
+      left[i] = this.holdL;
+      right[i] = this.holdR;
+    }
+    this.reportAt += left.length;
+    if (this.reportAt >= sampleRate / 4) {
+      this.reportAt = 0;
+      this.port.postMessage({
+        underruns: this.underruns,
+        concealedGaps: this.concealedGaps,
+        bufferDepthMs: this.fillMs(),
+      });
+    }
+    return true;
+  }
+}
+registerProcessor("dhd-pcm-jitter", DhdPcmJitterProcessor);
+`;
+
+let viewerAudioCounters: JitterCounters = { underruns: 0, concealedGaps: 0, bufferDepthMs: 0 };
+
+export function readViewerAudioCounters(): JitterCounters {
+  return { ...viewerAudioCounters };
+}
+
+export function resetViewerAudioCounters(): void {
+  viewerAudioCounters = { underruns: 0, concealedGaps: 0, bufferDepthMs: 0 };
+}
+
 export function pcmPacketToStereoFloat(packet: PcmPacket): Float32Array {
   const channels = packet.channels === 1 ? 1 : 2;
   const frames = Math.floor(packet.samples.length / channels);
@@ -545,6 +647,7 @@ export function resamplePcmPacket(packet: PcmPacket, outputRate: number, state?:
 export function createBufferSourcePlayer(ctx: AudioContext, destination: AudioNode): PcmPlayer {
   let nextPlayTime = 0;
   const sources = new Set<AudioBufferSourceNode>();
+  const jitterOn = featureFlags().audioJitter;
   return {
     play: (packet) => {
       const framesCount = packet.samples.length / packet.channels;
@@ -555,6 +658,14 @@ export function createBufferSourcePlayer(ctx: AudioContext, destination: AudioNo
         for (let i = 0; i < framesCount; i += 1) {
           channelData[i] = (packet.samples[i * packet.channels + channelIndex] ?? 0) / 32768;
         }
+        if (jitterOn && nextPlayTime > 0 && nextPlayTime < ctx.currentTime) {
+          viewerAudioCounters.underruns += 1;
+          viewerAudioCounters.concealedGaps += 1;
+          const fade = Math.min(framesCount, Math.round(packet.sampleRate * 0.008));
+          for (let i = 0; i < fade; i += 1) {
+            channelData[i] = (channelData[i] ?? 0) * (i / Math.max(1, fade));
+          }
+        }
         buffer.copyToChannel(channelData, channelIndex);
       }
       const src = ctx.createBufferSource();
@@ -562,9 +673,17 @@ export function createBufferSourcePlayer(ctx: AudioContext, destination: AudioNo
       src.connect(destination);
       sources.add(src);
       src.onended = () => sources.delete(src);
-      nextPlayTime = schedulePlayTime({ currentTime: ctx.currentTime, nextPlayTime });
+      nextPlayTime = schedulePlayTime({
+        currentTime: ctx.currentTime,
+        nextPlayTime,
+        startLead: jitterOn ? 0.06 : 0.05,
+        jitterHold: jitterOn ? 0.08 : 0.04,
+      });
       src.start(nextPlayTime);
       nextPlayTime = advancePlayTime(nextPlayTime, buffer.duration);
+      if (jitterOn) {
+        viewerAudioCounters.bufferDepthMs = Math.max(0, (nextPlayTime - ctx.currentTime) * 1000);
+      }
     },
     close: () => {
       for (const src of sources) {
@@ -588,14 +707,19 @@ export async function createWorkletPlayer(ctx: AudioContext, destination: AudioN
   if (!ctx.audioWorklet || typeof AudioWorkletNode === "undefined") {
     throw new Error("AudioWorklet unavailable");
   }
-  const blob = new Blob([PCM_WORKLET_SOURCE], { type: "application/javascript" });
+  const jitterOn = featureFlags().audioJitter;
+  const blob = new Blob([jitterOn ? PCM_WORKLET_JITTER_SOURCE : PCM_WORKLET_SOURCE], { type: "application/javascript" });
   const url = URL.createObjectURL(blob);
   try {
     await ctx.audioWorklet.addModule(url);
   } finally {
     URL.revokeObjectURL(url);
   }
-  const node = new AudioWorkletNode(ctx, PCM_WORKLET_NAME, { outputChannelCount: [2] });
+  const node = new AudioWorkletNode(ctx, jitterOn ? "dhd-pcm-jitter" : PCM_WORKLET_NAME, { outputChannelCount: [2] });
+  node.port.onmessage = (event) => {
+    const data = event.data as JitterCounters | null;
+    if (data && typeof data.underruns === "number") viewerAudioCounters = data;
+  };
   node.connect(destination);
   const resampler = createPcmResamplerState();
   return {

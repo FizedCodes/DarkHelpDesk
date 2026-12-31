@@ -19,6 +19,11 @@ type Capturer interface {
 	Close()
 }
 
+// AudioCounter is optional capture-side jitter accounting.
+type AudioCounter interface {
+	AudioCounters() (underruns int, concealed int, bufferMs int)
+}
+
 func Open() (Capturer, error) { return openPlatform() }
 
 // PCMU (G.711 mu-law) keeps the Windows binary CGO-free and is accepted by browsers.

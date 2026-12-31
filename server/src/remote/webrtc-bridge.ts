@@ -24,6 +24,37 @@ import {
   type VideoBackpressureState,
 } from "./webrtc-backpressure.js";
 import type { WebrtcSessionManager } from "./webrtc.js";
+import { readFeatureFlags } from "./feature-flags.js";
+
+export const VIEWER_WS_PING_MS = 15_000;
+export const VIEWER_WS_PONG_TIMEOUT_MS = 45_000;
+
+export function attachProtocolPing(socket: WebSocket, onDead: () => void): () => void {
+  if (!readFeatureFlags().hiddenTab) return () => undefined;
+  let alive = true;
+  const markAlive = () => {
+    alive = true;
+  };
+  socket.on("pong", markAlive);
+  const timer = setInterval(() => {
+    if (socket.readyState !== socket.OPEN) return;
+    if (!alive) {
+      onDead();
+      return;
+    }
+    alive = false;
+    try {
+      socket.ping();
+    } catch {
+      onDead();
+    }
+  }, VIEWER_WS_PING_MS);
+  timer.unref?.();
+  return () => {
+    clearInterval(timer);
+    socket.off("pong", markAlive);
+  };
+}
 
 export function createWebrtcWss(): WebSocketServer {
   return new WebSocketServer({ noServer: true });
@@ -134,8 +165,21 @@ async function handleWebrtc(
 
   if (url.searchParams.get("channel") === "audio") {
     attachAudioViewer(sessionId, socket);
-    socket.on("close", () => forgetAudioViewer(sessionId, socket));
-    socket.on("error", () => forgetAudioViewer(sessionId, socket));
+    const stopPing = attachProtocolPing(socket, () => {
+      try {
+        socket.close();
+      } catch {
+        // ignore
+      }
+    });
+    socket.on("close", () => {
+      stopPing();
+      forgetAudioViewer(sessionId, socket);
+    });
+    socket.on("error", () => {
+      stopPing();
+      forgetAudioViewer(sessionId, socket);
+    });
     return;
   }
 
@@ -444,6 +488,7 @@ async function handleWebrtc(
     writeStreamer({ type: "ping" });
   }, 10_000);
   keepaliveTimer.unref?.();
+  const stopViewerPing = attachProtocolPing(socket, () => close("viewer websocket ping timeout"));
 
   let closed = false;
   const close = (reason: string) => {
@@ -456,6 +501,7 @@ async function handleWebrtc(
     sessions.markDetached?.(sessionId);
     clearTimeout(fallbackTimer);
     clearInterval(keepaliveTimer);
+    stopViewerPing();
     dataChannelOpen = false;
     try {
       channel?.close();
@@ -478,7 +524,7 @@ async function handleWebrtc(
   stream.on("error", (err: Error) => close(`tunnel error: ${err.message}`));
 
   requestStreamerKeyframe("viewer-attach");
-  sendBrowser({ type: "hello", sessionId, engine: "webrtc", micDefault: true });
+  sendBrowser({ type: "hello", sessionId, engine: "webrtc", micDefault: true, featureFlags: readFeatureFlags() });
 }
 
 async function handleSignal(

@@ -10,6 +10,7 @@ import { withSftp, sftpWriteFile } from "./sftp.js";
 import { encodeJson, PacketReader, PacketType, WEBRTC_PORT, type StreamerMessage } from "./webrtc-protocol.js";
 import type { MonitorBounds } from "./monitors.js";
 import { createHostPromiseGate } from "./hostGate.js";
+import { streamerFlagArgs } from "./feature-flags.js";
 
 const REMOTE_DIR_NAME = "DarkHelpDesk-WebRTC";
 const REMOTE_DIR_PS = `(Join-Path ([IO.Path]::GetTempPath()) '${REMOTE_DIR_NAME}')`;
@@ -490,7 +491,7 @@ function psQuote(value: string): string {
   return value.replace(/'/g, "''");
 }
 
-export function startWebrtcScript(exe: string, taskName: string, lowData: boolean): string {
+export function startWebrtcScript(exe: string, taskName: string, lowData: boolean, extraArgs = streamerFlagArgs()): string {
   return `
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -502,7 +503,7 @@ try {
 } catch {
   try { netsh.exe advfirewall firewall add rule ("name=" + $rule) dir=in action=block ("program=" + $exe) enable=yes | Out-Null } catch {}
 }
-$args = '--listen 127.0.0.1:${WEBRTC_PORT} --monitor all --fps ${lowData ? 12 : 60}${lowData ? " --low-data" : ""}'
+$args = '--listen 127.0.0.1:${WEBRTC_PORT} --monitor all --fps ${lowData ? 12 : 60}${lowData ? " --low-data" : ""}${extraArgs}'
 $action = New-ScheduledTaskAction -Execute $exe -Argument $args
 $user = $env:USERNAME
 if (-not $user) { $user = 'SYSTEM' }

@@ -23,3 +23,20 @@ func EncoderPath(enc Encoder) string {
 	}
 	return PendingPath
 }
+
+// SetGPUConvert enables or disables the GPU BGRA→NV12 stage on hardware encoders.
+func SetGPUConvert(enc Encoder, enabled bool) {
+	if setter, ok := enc.(interface{ SetGPUConvert(bool) }); ok {
+		setter.SetGPUConvert(enabled)
+	}
+}
+
+// EncoderConvertPath reports GPU or CPU conversion for the current encoder.
+func EncoderConvertPath(enc Encoder) string {
+	if reporter, ok := enc.(interface{ ConvertPath() string }); ok {
+		if path := reporter.ConvertPath(); path != "" {
+			return path
+		}
+	}
+	return "CPU"
+}

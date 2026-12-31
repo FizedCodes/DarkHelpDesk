@@ -11,6 +11,7 @@ import (
 	"unsafe"
 
 	"darkhelpdesk/streamer/internal/diag"
+	"darkhelpdesk/streamer/internal/flags"
 	"darkhelpdesk/streamer/internal/protocol"
 	"darkhelpdesk/streamer/internal/winptr"
 	"github.com/go-ole/go-ole"
@@ -100,12 +101,35 @@ func (c *dxgiCapturer) CursorMonitorIndex() (int, bool) {
 		return 0, false
 	}
 	hmon := monitorFromPoint(pt.X, pt.Y)
+	cursorIndex := -1
+	cursorOK := false
 	if outIndex, ok := MonitorIndexForHandles(handles, hmon); ok {
 		if outIndex >= 0 && outIndex < len(indexes) {
-			return indexes[outIndex], true
+			cursorIndex, cursorOK = indexes[outIndex], true
 		}
 	}
-	return CursorMonitorIndexOnOutputs(mons, handles)
+	if !cursorOK {
+		cursorIndex, cursorOK = CursorMonitorIndexOnOutputs(mons, handles)
+	}
+	if flags.Current().ActiveMonitor {
+		fg, fgOK := ForegroundMonitorIndexOnOutputs(mons, handles)
+		if fgOK {
+			if outIndex, ok := MonitorIndexForHandles(handles, monitorFromForeground()); ok && outIndex >= 0 && outIndex < len(indexes) {
+				fg = indexes[outIndex]
+			}
+		}
+		return ResolveActiveMonitor(cursorIndex, cursorOK, fg, fgOK, CursorLockedOrHiddenNow(), 0)
+	}
+	return cursorIndex, cursorOK
+}
+
+func monitorFromForeground() uintptr {
+	hwnd, _, _ := procGetForegroundWindow.Call()
+	if hwnd == 0 {
+		return 0
+	}
+	hmon, _, _ := procMonitorFromWindow.Call(hwnd, monitorDefaultToNearest)
+	return hmon
 }
 
 func (c *dxgiCapturer) Path() string {

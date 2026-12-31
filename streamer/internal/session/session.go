@@ -14,6 +14,7 @@ import (
 	"darkhelpdesk/streamer/internal/capture"
 	"darkhelpdesk/streamer/internal/diag"
 	"darkhelpdesk/streamer/internal/encode"
+	"darkhelpdesk/streamer/internal/flags"
 	"darkhelpdesk/streamer/internal/hoststats"
 	"darkhelpdesk/streamer/internal/input"
 	"darkhelpdesk/streamer/internal/mixer"
@@ -72,6 +73,15 @@ type Server struct {
 	lastActive   int
 	lastFPSCap   string
 	lastIdle     string
+	limiter      *audio.Limiter
+	stages       map[int]*rollingStage
+	lastSentAt   map[int]time.Time
+	sentWindow   map[int]int
+	sentBytesWin map[int]int
+	statsAt      time.Time
+	lastVerdict  string
+	lastHostLoad hoststats.Load
+	lastHostAt   time.Time
 	mu           sync.Mutex
 	writeMu      sync.Mutex
 	running      bool
@@ -111,32 +121,43 @@ func New(opt Options) (*Server, error) {
 	_ = aud.SetMicDevice("auto")
 	mix := mixer.New()
 	diag.Printf("session ready codec=%s output=auto mic=auto captureMic=%v", enc.Codec(), mix.Snapshot().CaptureMic)
-	return &Server{
-		opt:         opt,
-		cap:         cap,
-		enc:         enc,
-		jpeg:        encode.JPEG(),
-		audio:       aud,
-		input:       input.Open(),
-		mixer:       mix,
-		encoders:    map[int]encode.Encoder{},
-		forceKeys:   map[int]bool{},
-		sentMonitor: map[int]bool{},
-		activeMon:   map[int]bool{},
-		sendState:   map[int]*monitorSendState{},
-		lastKeyAt:   map[int]time.Time{},
-		counters:    map[int]*monitorCounters{},
-		fairness:    NewFairnessController(750_000, time.Second),
-		lastJPEGAt:  map[int]time.Time{},
-		monitorLUID: map[int]uint64{},
-		bytesWindow: map[int]uint64{},
-		targetKbps:  map[int]int{},
-		activeTrack: capture.NewActiveMonitorTracker(),
-		fpsCap:      map[int]int{},
-		idleMon:     map[int]bool{},
-		lastActive:  -1,
-		idleExit:    func() { os.Exit(0) },
-	}, nil
+	srv := &Server{
+		opt:          opt,
+		cap:          cap,
+		enc:          enc,
+		jpeg:         encode.JPEG(),
+		audio:        aud,
+		input:        input.Open(),
+		mixer:        mix,
+		encoders:     map[int]encode.Encoder{},
+		forceKeys:    map[int]bool{},
+		sentMonitor:  map[int]bool{},
+		activeMon:    map[int]bool{},
+		sendState:    map[int]*monitorSendState{},
+		lastKeyAt:    map[int]time.Time{},
+		counters:     map[int]*monitorCounters{},
+		fairness:     NewFairnessController(750_000, time.Second),
+		lastJPEGAt:   map[int]time.Time{},
+		monitorLUID:  map[int]uint64{},
+		bytesWindow:  map[int]uint64{},
+		targetKbps:   map[int]int{},
+		activeTrack:  capture.NewActiveMonitorTracker(),
+		fpsCap:       map[int]int{},
+		idleMon:      map[int]bool{},
+		limiter:      audio.NewLimiter(),
+		stages:       map[int]*rollingStage{},
+		lastSentAt:   map[int]time.Time{},
+		sentWindow:   map[int]int{},
+		sentBytesWin: map[int]int{},
+		statsAt:      time.Now(),
+		lastActive:   -1,
+		idleExit:     func() { os.Exit(0) },
+	}
+	if flags.Current().ActiveMonitor {
+		srv.activeTrack = capture.NewActiveMonitorTrackerHold(capture.ActiveMonitorDwell)
+	}
+	encode.SetGPUConvert(enc, flags.Current().GPUConvert)
+	return srv, nil
 }
 
 func (s *Server) ListenAndServe() error {
@@ -318,6 +339,7 @@ func (s *Server) handleViewer(conn net.Conn, firstKind byte, firstPayload []byte
 		ActiveMonitor:   s.activeMonitorPtr(),
 		FPSCap:          s.fpsCapMap(),
 		Idle:            s.idleMap(),
+		FeatureFlags:    featureFlagMap(),
 	})
 	s.refreshMixer()
 	done := make(chan struct{})
@@ -480,10 +502,12 @@ func (s *Server) handleMessage(writer *packetWriter, msg protocol.Message) {
 			muted = *msg.Muted
 		}
 		if err := s.audio.SetApp(msg.PID, msg.Volume, muted); err != nil {
+			s.mixer.SetAppAttachError(msg.PID, "couldn't attach")
 			s.reportMixerError(writer, "app volume", err)
 			return
 		}
 		s.mixer.ClearError()
+		s.mixer.SetAppAttachError(msg.PID, "")
 		s.mixer.SetApp(msg.PID, msg.Volume, muted)
 	case "mixer-output":
 		if err := s.audio.SetOutput(msg.OutputDevice); err != nil {
@@ -682,9 +706,13 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 				idle := s.monitorIdleRefreshDue(mon.Index, now)
 				encodeNow := capture.ShouldEncodeMonitorEx(dirty, s.monitorSent(mon.Index), pending, s.monitorPendingDirty(mon.Index), idle)
 				s.setMonitorActive(mon.Index, encodeNow && dirty)
-				s.setMonitorIdle(mon.Index, !dirty && s.monitorIdleNow(mon.Index))
+				idleFlag := !dirty && s.monitorIdleNow(mon.Index)
+				if flags.Current().MonitorStats {
+					idleFlag = IdleWhileSending(idleFlag, s.monitorSentRecently(mon.Index, now))
+				}
+				s.setMonitorIdle(mon.Index, idleFlag)
 				s.setMonitorFPSCap(mon.Index, MonitorFPSCap(allView, mon.Index, activeIndex, item.fps, InactiveFPSCap))
-				idleFlags = append(idleFlags, !dirty && s.monitorIdleNow(mon.Index))
+				idleFlags = append(idleFlags, idleFlag)
 				indexPos[mon.Index] = i
 			}
 			activePos := 0
@@ -736,6 +764,7 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 				width, height, bgra, nextBuf := encode.ScaleMonitorInto(scaleBufs[mon.Index], srcW, srcH, srcBGRA, item.lowData)
 				scaleBufs[mon.Index] = nextBuf
 				encoder := s.encoderFor(mon.Index, forceJPEG)
+				encode.SetGPUConvert(encoder, flags.Current().GPUConvert)
 				if mon.Frame.AdapterLUID != 0 {
 					encode.BindAdapter(encoder, mon.Frame.AdapterLUID, mon.Frame.AdapterVendor)
 					s.mu.Lock()
@@ -781,7 +810,9 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 				if pending {
 					encoder.RequestKeyframe()
 				}
+				encodeStarted := time.Now()
 				encoded, err := encoder.Encode(width, height, bgra, quality)
+				encodeNs := time.Since(encodeStarted).Nanoseconds()
 				if err != nil || encoded.Buffering || len(encoded.Bytes) == 0 {
 					atomic.AddUint64(&s.counterFor(mon.Index).dropped, 1)
 					if dirty {
@@ -817,6 +848,7 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 				}
 				atomic.AddUint64(&s.counterFor(mon.Index).sent, 1)
 				atomic.AddUint64(&s.counterFor(mon.Index).bytes, uint64(len(payload)))
+				s.noteMonitorSentStats(mon.Index, len(payload), encodeNs, encoder)
 				s.mu.Lock()
 				if s.bytesWindow == nil {
 					s.bytesWindow = map[int]uint64{}
@@ -867,6 +899,7 @@ func (s *Server) encoderFor(index int, jpeg bool) encode.Encoder {
 		return enc
 	}
 	enc := encode.Open()
+	encode.SetGPUConvert(enc, flags.Current().GPUConvert)
 	s.encoders[index] = enc
 	return enc
 }
@@ -1239,6 +1272,12 @@ func (s *Server) pumpAudio(writer *packetWriter, done <-chan struct{}) {
 			if err != nil {
 				pcm = nil
 			}
+			if flags.Current().AudioLimiter {
+				if s.limiter == nil {
+					s.limiter = audio.NewLimiter()
+				}
+				pcm = s.limiter.Apply(pcm)
+			}
 			desktopPeak, micPeak := s.audio.Peaks()
 			s.mixer.SetPeaks(desktopPeak, micPeak)
 			rate := audio.CanonicalRate
@@ -1304,7 +1343,11 @@ func (s *Server) pumpHeartbeat(writer *packetWriter, done <-chan struct{}) {
 			return
 		case <-ticker.C:
 			locked := SessionLocked()
-			writer.sendJSON(protocol.Message{Type: "pong", Locked: &locked})
+			msg := protocol.Message{Type: "pong", Locked: &locked}
+			if flags.Current().StageDiag || flags.Current().MonitorStats {
+				s.attachDiag(&msg)
+			}
+			writer.sendJSON(msg)
 		}
 	}
 }
@@ -1339,7 +1382,7 @@ func (s *Server) writeMixer(writer *packetWriter) {
 	snap := s.mixer.Snapshot()
 	sessions := make([]protocol.AudioSession, 0, len(snap.Sessions))
 	for _, item := range snap.Sessions {
-		sessions = append(sessions, protocol.AudioSession{PID: item.PID, Name: item.Name, Volume: item.Volume, Muted: item.Muted, Output: item.Output, HidePID: mixer.IsSyntheticPID(item.PID), Exe: item.Exe})
+		sessions = append(sessions, protocol.AudioSession{PID: item.PID, Name: item.Name, Volume: item.Volume, Muted: item.Muted, Output: item.Output, HidePID: mixer.IsSyntheticPID(item.PID), Exe: item.Exe, AttachError: item.AttachError})
 	}
 	mics := make([]protocol.MicDevice, 0, len(snap.Mics))
 	for _, item := range snap.Mics {
@@ -1511,5 +1554,152 @@ func (s *Server) disarmIdleWatch() {
 	if s.idleTimer != nil {
 		s.idleTimer.Stop()
 		s.idleTimer = nil
+	}
+}
+
+func featureFlagMap() map[string]bool {
+	cur := flags.Current()
+	return map[string]bool{
+		"audioJitter":   cur.AudioJitter,
+		"audioLimiter":  cur.AudioLimiter,
+		"mixerSessions": cur.MixerSessions,
+		"hiddenTab":     cur.HiddenTab,
+		"activeMonitor": cur.ActiveMonitor,
+		"monitorStats":  cur.MonitorStats,
+		"gpuConvert":    cur.GPUConvert,
+		"stageDiag":     cur.StageDiag,
+		"viewerLayout":  cur.ViewerLayout,
+	}
+}
+
+func (s *Server) monitorSentRecently(index int, now time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.lastSentAt == nil {
+		return false
+	}
+	last := s.lastSentAt[index]
+	return !last.IsZero() && now.Sub(last) < sentIdleWindow
+}
+
+func (s *Server) noteMonitorSentStats(index, bytes int, encodeNs int64, encoder encode.Encoder) {
+	now := time.Now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.lastSentAt == nil {
+		s.lastSentAt = map[int]time.Time{}
+	}
+	if s.sentWindow == nil {
+		s.sentWindow = map[int]int{}
+	}
+	if s.sentBytesWin == nil {
+		s.sentBytesWin = map[int]int{}
+	}
+	if s.stages == nil {
+		s.stages = map[int]*rollingStage{}
+	}
+	s.lastSentAt[index] = now
+	s.sentWindow[index]++
+	s.sentBytesWin[index] += bytes
+	stage := s.stages[index]
+	if stage == nil {
+		stage = &rollingStage{}
+		s.stages[index] = stage
+	}
+	stage.add(now, StageSample{
+		Encoded:  true,
+		Sent:     true,
+		Bytes:    bytes,
+		EncodeNs: encodeNs,
+		Convert:  encode.EncoderConvertPath(encoder),
+		Encoder:  encode.EncoderPath(encoder),
+		Captured: true,
+	})
+}
+
+func (s *Server) attachDiag(msg *protocol.Message) {
+	if msg == nil {
+		return
+	}
+	now := time.Now()
+	s.mu.Lock()
+	elapsed := now.Sub(s.statsAt)
+	if elapsed <= 0 {
+		elapsed = time.Second
+	}
+	stats := map[string]any{}
+	diagMap := map[string]any{}
+	var sentFPS float64
+	software := false
+	for index, stage := range s.stages {
+		snap := stage.snapshot(now)
+		fps, kbps, idle := SentMonitorStats(s.sentWindow[index], s.sentBytesWin[index], elapsed, s.lastSentAt[index], now)
+		if flags.Current().MonitorStats {
+			snap.FPS = fps
+			snap.BitrateKbps = kbps
+			snap.Idle = idle
+			if !idle {
+				s.idleMon[index] = false
+			}
+		}
+		key := itoa(index)
+		stats[key] = map[string]any{
+			"fps": snap.FPS, "bitrateKbps": snap.BitrateKbps, "idle": snap.Idle,
+			"encoder": snap.Encoder, "convertPath": snap.ConvertPath,
+		}
+		diagMap[key] = snap
+		sentFPS += snap.FPS
+		if snap.Encoder == "SW" || snap.Encoder == "software" {
+			software = true
+		}
+	}
+	s.sentWindow = map[int]int{}
+	s.sentBytesWin = map[int]int{}
+	s.statsAt = now
+	s.mu.Unlock()
+	s.mu.Lock()
+	if s.lastHostAt.IsZero() || time.Since(s.lastHostAt) >= 3*time.Second {
+		s.mu.Unlock()
+		load := hoststats.SampleLoad()
+		s.mu.Lock()
+		s.lastHostLoad = load
+		s.lastHostAt = time.Now()
+	}
+	load := s.lastHostLoad
+	s.mu.Unlock()
+	cpu, gpu := 0.0, 0.0
+	if load.CPUPercent != nil {
+		cpu = *load.CPUPercent
+	}
+	if load.GPUPercent != nil {
+		gpu = *load.GPUPercent
+	}
+	verdict := SlowedByVerdict(SlowedByInput{
+		HostCPU:        cpu,
+		HostGPU:        gpu,
+		ViewerFPS:      sentFPS,
+		TargetFPS:      float64(s.opt.FPS),
+		SoftwareEncode: software,
+		StreamerMs:     0,
+	})
+	if flags.Current().MonitorStats {
+		msg.MonitorStats = stats
+		msg.Idle = s.idleMap()
+	}
+	if flags.Current().StageDiag {
+		msg.StageDiag = diagMap
+		msg.SlowBy = verdict
+		if verdict != s.lastVerdict {
+			diag.Printf("slowed by %s cpu=%.0f gpu=%.0f", verdict, cpu, gpu)
+			s.lastVerdict = verdict
+		}
+	}
+	if flags.Current().AudioJitter {
+		if counter, ok := s.audio.(audio.AudioCounter); ok {
+			underruns, concealed, bufferMs := counter.AudioCounters()
+			msg.AudioUnderruns = underruns
+			msg.AudioConcealed = concealed
+			msg.AudioBufferMs = bufferMs
+		}
 	}
 }
