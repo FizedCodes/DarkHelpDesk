@@ -1410,9 +1410,22 @@ export function DesktopPage({
       releaseHeldFrame();
       if (canvas.width > 1 && canvas.height > 1) setVideoSize({ width: canvas.width, height: canvas.height });
     };
+    const syncSize = () => {
+      if (!live && !hasFrame) return;
+      if (canvas.width > 1 && canvas.height > 1) {
+        setVideoSize((prev) => (prev.width === canvas.width && prev.height === canvas.height ? prev : { width: canvas.width, height: canvas.height }));
+      }
+    };
+    syncSize();
     canvas.addEventListener("dhd-frame", onFrame);
-    return () => canvas.removeEventListener("dhd-frame", onFrame);
-  }, [engine, live]);
+    canvas.addEventListener("dhd-frame", syncSize);
+    const timer = window.setInterval(syncSize, 400);
+    return () => {
+      canvas.removeEventListener("dhd-frame", onFrame);
+      canvas.removeEventListener("dhd-frame", syncSize);
+      window.clearInterval(timer);
+    };
+  }, [engine, live, hasFrame]);
 
   useEffect(() => {
     if (status !== "Live") return;
@@ -1956,7 +1969,7 @@ export function DesktopPage({
       ) : null}
       <div
         ref={stageRef}
-        className={`panel desktop-stage relative flex min-h-0 flex-1 flex-col overflow-hidden ${theaterMode || mobile ? "" : fitMode === "window" ? "desktop-stage-fit-window desktop-stage-fit-width" : "desktop-stage-fit-width"} ${live ? "desktop-live" : "desktop-preview"}`}
+        className={`panel desktop-stage relative flex min-h-0 flex-1 flex-col overflow-hidden ${theaterMode || mobile ? "" : fitMode === "window" ? "desktop-stage-fit-window desktop-stage-fit-width" : "desktop-stage-fit-width"} ${!mobile && !theaterMode && (monitor !== "all" || orderedMonitors.length <= 1) ? "desktop-stage-single" : ""} ${live ? "desktop-live" : "desktop-preview"}`}
         style={
           !mobile && !theaterMode && (monitor !== "all" || orderedMonitors.length <= 1)
             ? (() => {
@@ -2270,7 +2283,7 @@ export function DesktopPage({
           </div>
         ) : null}
         <div
-          className={`flex h-full min-h-0 w-full items-center justify-center overflow-hidden ${hideNativeCanvas ? "hidden" : ""} ${frozen && !sideBySide ? "opacity-50" : ""}`}
+          className={`desktop-canvas-slot relative h-full min-h-0 w-full overflow-hidden ${hideNativeCanvas ? "hidden" : ""} ${frozen && !sideBySide ? "opacity-50" : ""}`}
           style={sideBySide || !webrtcViewerUsesCrop(engine) ? undefined : cropStyle}
         >
           <ZoomViewport

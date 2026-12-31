@@ -204,7 +204,7 @@ describe("live H.264, 48 kHz audio, outputs, and canvas alignment", () => {
   it("aligns single-monitor WebRTC frames at the top without VNC crop padding", () => {
     expect(webrtcViewerUsesCrop("webrtc")).toBe(false);
     expect(webrtcViewerUsesCrop("vnc")).toBe(false);
-    expect(VIEWER_CANVAS_CLASS).toContain("object-contain");
-    expect(VIEWER_CANVAS_CLASS).toContain("w-full");
+    expect(VIEWER_CANVAS_CLASS).toContain("desktop-viewer-canvas-fill");
+    expect(VIEWER_CANVAS_CLASS).not.toContain("object-contain");
   });
 });

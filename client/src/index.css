@@ -702,6 +702,39 @@ select {
   height: auto;
 }
 
+.desktop-page.rd-player-first > .desktop-stage.desktop-stage-single {
+  flex: 0 0 auto;
+  width: auto;
+  max-width: 100%;
+  min-width: 0;
+  min-height: 0;
+  height: auto;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.desktop-canvas-slot,
+.desktop-canvas-slot .zoom-viewport,
+.desktop-canvas-slot .zoom-viewport-content {
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
+
+.desktop-stage-single .desktop-viewer-canvas,
+.desktop-stage-single .desktop-viewer-canvas-fill,
+.desktop-stage-single .desktop-hold-frame {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  object-fit: fill;
+  object-position: center;
+}
+
 .side-split-wrap {
   position: relative;
   display: flex;
@@ -794,7 +827,7 @@ select {
   z-index: 4;
   width: 100%;
   height: 100%;
-  object-fit: contain;
+  object-fit: fill;
   pointer-events: none;
   image-rendering: auto;
 }

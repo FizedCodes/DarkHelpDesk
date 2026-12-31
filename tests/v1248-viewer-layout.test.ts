@@ -13,6 +13,7 @@ import {
   holdProblemPills,
   shouldRequestZoomEncode,
   singleMonitorStageSize,
+  stageAspectErrorPx,
   viewerProblemPills,
 } from "../client/src/desktopUi.js";
 
@@ -37,9 +38,28 @@ describe("v1.24.8 viewer layout, scroll room, and zoom hold", () => {
     expect(page).not.toContain("friend PC");
   });
 
-  it("sizes the stage to the video aspect and splits problem stats into red pills", () => {
-    const size = singleMonitorStageSize({ videoWidth: 1920, videoHeight: 1080, boxWidth: 1600, boxHeight: 700 });
-    expect(Math.abs(size.width / size.height - 1920 / 1080) * size.height).toBeLessThanOrEqual(1);
+  it("sizes the stage to the video aspect and splits problem stats into red pills", async () => {
+    const boxes = [
+      { videoWidth: 1920, videoHeight: 1080, boxWidth: 1600, boxHeight: 700 },
+      { videoWidth: 1920, videoHeight: 1080, boxWidth: 981, boxHeight: 900 },
+      { videoWidth: 1366, videoHeight: 768, boxWidth: 1280, boxHeight: 640 },
+      { videoWidth: 1280, videoHeight: 1024, boxWidth: 1400, boxHeight: 900 },
+      { videoWidth: 1080, videoHeight: 1920, boxWidth: 1000, boxHeight: 800 },
+    ];
+    for (const box of boxes) {
+      const size = singleMonitorStageSize(box);
+      expect(stageAspectErrorPx(size.width, size.height, box.videoWidth, box.videoHeight)).toBeLessThanOrEqual(1);
+      expect(size.width).toBeLessThanOrEqual(box.boxWidth);
+      expect(size.height).toBeLessThanOrEqual(box.boxHeight);
+    }
+    const page = await readFile(path.join(root, "client/src/pages/DesktopPage.tsx"), "utf8");
+    const css = await readFile(path.join(root, "client/src/index.css"), "utf8");
+    expect(page).toContain("desktop-stage-single");
+    expect(page).toContain("singleMonitorStageSize");
+    expect(page).toContain("marginLeft: \"auto\"");
+    expect(css).toMatch(/\.desktop-page\.rd-player-first > \.desktop-stage\.desktop-stage-single \{[^}]*min-width:\s*0/s);
+    expect(css).toMatch(/\.desktop-stage-single \.desktop-viewer-canvas[\s\S]*?object-fit:\s*fill/);
+    expect(css).not.toMatch(/\.desktop-stage-single[^{]*\{[^}]*min-width:\s*[1-9]/s);
     const pills = viewerProblemPills({
       encodePath: "SW",
       slowBy: "their network",

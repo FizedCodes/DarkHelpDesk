@@ -192,10 +192,24 @@ export function singleMonitorStageSize(options: {
   const boxWidth = Math.max(1, options.boxWidth);
   const boxHeight = Math.max(1, options.boxHeight);
   const scale = Math.min(boxWidth / videoWidth, boxHeight / videoHeight);
-  return {
-    width: Math.max(1, Math.round(videoWidth * scale)),
-    height: Math.max(1, Math.round(videoHeight * scale)),
-  };
+  let width = Math.max(1, Math.round(videoWidth * scale));
+  let height = Math.max(1, Math.round(width * videoHeight / videoWidth));
+  if (height > boxHeight) {
+    height = Math.max(1, Math.round(boxHeight));
+    width = Math.max(1, Math.round(height * videoWidth / videoHeight));
+  }
+  if (width > boxWidth) {
+    width = Math.max(1, Math.round(boxWidth));
+    height = Math.max(1, Math.round(width * videoHeight / videoWidth));
+  }
+  return { width, height };
+}
+
+/** Pixel error between a box and the video aspect. The stage must stay within 1px. */
+export function stageAspectErrorPx(width: number, height: number, videoWidth: number, videoHeight: number): number {
+  const vw = Math.max(1, videoWidth);
+  const vh = Math.max(1, videoHeight);
+  return Math.abs(width - height * (vw / vh));
 }
 
 export const BOTTOM_MARGIN_PRESET_PX = 190;
@@ -385,7 +399,7 @@ export function webrtcViewerUsesCrop(_engine: "webrtc" | "vnc"): boolean {
   return false;
 }
 
-export const VIEWER_CANVAS_CLASS = "h-full max-h-full w-full object-contain object-center";
+export const VIEWER_CANVAS_CLASS = "desktop-viewer-canvas-fill";
 
 export const MIXER_HOLD_MS = 1500;
 
