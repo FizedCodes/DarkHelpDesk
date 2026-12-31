@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"darkhelpdesk/streamer/internal/diag"
-	"darkhelpdesk/streamer/internal/flags"
 	"unsafe"
 )
 
@@ -133,7 +132,7 @@ func (c *dxgiCapturer) CaptureMonitorIndex(index int) (MonitorFrame, error) {
 	c.mu.Lock()
 	ready := c.ready
 	independent := c.independent
-	zeroCopy := c.zeroCopy && flags.Current().ZeroCopy
+	zeroCopy := c.monitorZeroCopyLocked(index)
 	fps := c.fps
 	n := len(c.outputs)
 	c.mu.Unlock()
@@ -317,14 +316,14 @@ func (c *dxgiCapturer) refreshOutputGPU(out *dxgiOutput, timeout uintptr) error 
 
 func createDefaultBGRA(device uintptr, width, height int) (uintptr, error) {
 	desc := texture2DDesc{
-		Width:         uint32(width),
-		Height:        uint32(height),
-		MipLevels:     1,
-		ArraySize:     1,
-		Format:        87,
-		SampleCount:   1,
-		Usage:         0,
-		BindFlags:     0x20 | 0x8, // RENDER_TARGET | SHADER_RESOURCE
+		Width:       uint32(width),
+		Height:      uint32(height),
+		MipLevels:   1,
+		ArraySize:   1,
+		Format:      87,
+		SampleCount: 1,
+		Usage:       0,
+		BindFlags:   0x20 | 0x8, // RENDER_TARGET | SHADER_RESOURCE
 	}
 	var tex uintptr
 	if hr := comCall(device, 5, uintptr(unsafe.Pointer(&desc)), 0, uintptr(unsafe.Pointer(&tex))); hr != 0 || tex == 0 {

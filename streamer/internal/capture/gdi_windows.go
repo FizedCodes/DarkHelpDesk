@@ -216,6 +216,8 @@ func (c *gdiCapturer) Capture(monitorID string) (Frame, error) {
 
 func (c *gdiCapturer) SetZeroCopy(bool) {}
 
+func (c *gdiCapturer) SetMonitorZeroCopy(int, bool) {}
+
 func (c *gdiCapturer) PrepareIndependentCapture() error { return nil }
 
 func (c *gdiCapturer) CaptureMonitorIndex(index int) (MonitorFrame, error) {

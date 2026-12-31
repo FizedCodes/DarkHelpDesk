@@ -80,14 +80,31 @@ export function formatMonitorTileLabel(options: {
   bitrateKbps?: number;
   encoder?: string;
   convertPath?: string;
+  fallbackReason?: string;
 }): string {
   const bits = [`${Math.max(0, Math.round(options.fps ?? 0))} FPS`];
   if (options.cap != null) bits.push(`cap ${options.cap}`);
   bits.push(options.active ? "active" : options.idle ? "idle" : "live");
   if (options.bitrateKbps != null) bits.push(`${Math.max(0, Math.round(options.bitrateKbps))} kbps`);
-  if (options.encoder) bits.push(options.encoder);
-  if (options.convertPath) bits.push(options.convertPath === "GPU zero-copy" ? "GPU zero-copy" : options.convertPath);
+  const path = formatMonitorEncodePath(options.encoder, options.convertPath);
+  if (path) bits.push(path);
   return bits.join(" · ");
+}
+
+export function formatMonitorEncodePath(encoder?: string, convertPath?: string): string {
+  if (!encoder && !convertPath) return "";
+  if (encoder === "SW" || encoder === "JPEG" || encoder === "pending") return encoder;
+  if (encoder?.includes(" · ")) return encoder;
+  const name = encoder?.replace(/ CPU$/, "") ?? "";
+  const convert = convertPath === "GPU" ? "readback" : convertPath === "CPU" ? "CPU" : convertPath;
+  if (name && convert) return `${name} · ${convert}`;
+  return name || convert || "";
+}
+
+export function formatMonitorTileTooltip(options: { encoder?: string; convertPath?: string; fallbackReason?: string }): string {
+  const path = formatMonitorEncodePath(options.encoder, options.convertPath);
+  if (options.fallbackReason) return path ? `${path} · ${options.fallbackReason}` : options.fallbackReason;
+  return path;
 }
 
 export function displayOverallFps(fps: number, fpsByMonitor?: Record<number, number>): number {

@@ -72,6 +72,8 @@ func (s stubCapturer) CaptureMonitorIndex(index int) (MonitorFrame, error) {
 
 func (stubCapturer) SetZeroCopy(bool) {}
 
+func (stubCapturer) SetMonitorZeroCopy(int, bool) {}
+
 func (stubCapturer) Close() {}
 
 func Unavailable() error { return fmt.Errorf("windows capture is unavailable on this OS") }

@@ -86,6 +86,49 @@ func shortHWPath(hwName string) string {
 	return codec + " CPU"
 }
 
+// TileEncoderName is the short viewer token: NVENC, QSV, AMF, SW, or JPEG.
+func TileEncoderName(path string) string {
+	switch {
+	case path == "" || path == PendingPath:
+		return "pending"
+	case path == "JPEG":
+		return "JPEG"
+	case path == "SW" || path == "software":
+		return "SW"
+	case len(path) >= 5 && path[:5] == "NVENC":
+		return "NVENC"
+	case len(path) >= 3 && path[:3] == "QSV":
+		return "QSV"
+	case len(path) >= 3 && path[:3] == "AMF":
+		return "AMF"
+	default:
+		return path
+	}
+}
+
+// TileConvertName maps the convert path onto the tile suffix.
+func TileConvertName(convert string) string {
+	switch convert {
+	case ConvertGPUZeroCopy:
+		return "GPU zero-copy"
+	case "GPU", "readback":
+		return "readback"
+	case "CPU", "":
+		return "CPU"
+	default:
+		return convert
+	}
+}
+
+// TilePathLabel is the per-monitor tile text, e.g. "QSV · readback".
+func TilePathLabel(encoder, convert string) string {
+	name := TileEncoderName(encoder)
+	if name == "SW" || name == "JPEG" || name == "pending" {
+		return name
+	}
+	return name + " · " + TileConvertName(convert)
+}
+
 // NoteMatchedHWFailure advances past the matched hardware encoder.
 func (l *EncoderLadder) NoteMatchedHWFailure() LadderRung {
 	if l == nil {

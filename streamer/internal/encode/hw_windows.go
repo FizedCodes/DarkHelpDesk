@@ -377,24 +377,18 @@ func (e *mfEncoder) Encode(width, height int, bgra []byte, quality int) (Encoded
 	}
 	annex, err := e.encodeNV12(nv12, key)
 	if err != nil && e.hardware && e.async && isNeedInputTimeout(err) {
+		e.forceKey = key
 		if e.gpuConvertEnabled && e.convertPath == ConvertGPU {
-			// Event 601 drops this frame and never rebuilds the encoder.
 			if e.convert != nil {
 				e.convert.NoteNeedInputTimeout()
 			}
-			e.forceKey = key
-			return Encoded{Codec: "h264", Buffering: true, Width: width, Height: height}, nil
+			e.gpuConvertEnabled = false
+			e.convertPath = ConvertCPU
+			diag.Printf("ladder GPU-convert 601 timeout -> CPU convert")
 		}
 		e.needInputTimeouts++
-		if e.needInputTimeouts >= 2 {
-			if switchErr := e.switchToSoftware(width, height, bitrate, qualityVsSpeed); switchErr != nil {
-				return Encoded{}, err
-			}
-			e.forceKey = true
-			key = true
-			_ = codecSetBool(e.transform, guidAVEncVideoForceKeyFrame, true)
-			annex, err = e.encodeNV12(nv12, true)
-		}
+		diag.Errorf("h264 encode failed consecutive=%d: MFT event 601", e.needInputTimeouts)
+		return Encoded{}, err
 	} else if err == nil {
 		e.needInputTimeouts = 0
 	}
@@ -425,13 +419,33 @@ func (e *mfEncoder) Encode(width, height int, bgra []byte, quality int) (Encoded
 	e.frames++
 	fps := e.frameRate()
 	ts := uint64(e.frames) * uint64(1000/fps)
+	complete := AnnexBHasIDRWithParameterSets(annex)
+	if key && !complete {
+		e.forceKey = true
+	}
 	return Encoded{
 		Codec:  "h264",
-		Bytes:  FrameH264(AnnexBHasIDRWithParameterSets(annex) || (key && AnnexBIsKeyframe(annex)), ts, annex),
+		Bytes:  FrameH264(complete, ts, annex),
 		Width:  width,
 		Height: height,
 		JPEG:   false,
 	}, nil
+}
+
+func (e *mfEncoder) ResetEncoder() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.events != 0 {
+		release(e.events)
+		e.events = 0
+	}
+	if e.transform != 0 {
+		release(e.transform)
+		e.transform = 0
+	}
+	e.forceKey = true
+	e.sps, e.pps = nil, nil
+	e.needInputTimeouts = 0
 }
 
 func (e *mfEncoder) Codec() string { return "h264" }

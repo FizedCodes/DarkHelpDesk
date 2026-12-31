@@ -41,10 +41,18 @@ func TestMfNoEventsAvailableMasksHRESULT(t *testing.T) {
 	}
 }
 
+func completeIDRAnnexB() []byte {
+	return []byte{
+		0, 0, 0, 1, 0x67, 0x42, 0x00, 0x1e,
+		0, 0, 0, 1, 0x68, 0xce, 0x3c, 0x80,
+		0, 0, 0, 1, 0x65, 0x88,
+	}
+}
+
 type solidEncoder struct{}
 
 func (solidEncoder) Encode(width, height int, _ []byte, _ int) (Encoded, error) {
-	return Encoded{Codec: "h264", Bytes: []byte{0, 0, 0, 1, 0x65}, Width: width, Height: height}, nil
+	return Encoded{Codec: "h264", Bytes: completeIDRAnnexB(), Width: width, Height: height}, nil
 }
 func (solidEncoder) RequestKeyframe() {}
 func (solidEncoder) Codec() string    { return "h264" }
@@ -112,7 +120,7 @@ func (w widthLimitedEncoder) Encode(width, height int, _ []byte, _ int) (Encoded
 	if width > w.max {
 		return Encoded{}, errString("mft rejected frame width")
 	}
-	return Encoded{Codec: "h264", Bytes: []byte{0, 0, 0, 1, 0x65}, Width: width, Height: height}, nil
+	return Encoded{Codec: "h264", Bytes: completeIDRAnnexB(), Width: width, Height: height}, nil
 }
 func (widthLimitedEncoder) RequestKeyframe() {}
 func (widthLimitedEncoder) Codec() string    { return "h264" }
@@ -125,7 +133,7 @@ func (r *recoveringEncoder) Encode(width, height int, _ []byte, _ int) (Encoded,
 		r.failsLeft--
 		return Encoded{}, errString("temporary h264 failure")
 	}
-	return Encoded{Codec: "h264", Bytes: []byte{0, 0, 0, 1, 0x65}, Width: width, Height: height}, nil
+	return Encoded{Codec: "h264", Bytes: completeIDRAnnexB(), Width: width, Height: height}, nil
 }
 func (recoveringEncoder) RequestKeyframe() {}
 func (recoveringEncoder) Codec() string    { return "h264" }

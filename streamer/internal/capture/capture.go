@@ -100,6 +100,18 @@ func SetZeroCopy(cap Capturer, enabled bool) {
 	}
 }
 
+// MonitorReadbackSetter forces one monitor back onto CPU readback.
+type MonitorReadbackSetter interface {
+	SetMonitorZeroCopy(index int, enabled bool)
+}
+
+// SetMonitorZeroCopy disables GPU-only capture for one monitor after a zero-copy failure.
+func SetMonitorZeroCopy(cap Capturer, index int, enabled bool) {
+	if setter, ok := cap.(MonitorReadbackSetter); ok {
+		setter.SetMonitorZeroCopy(index, enabled)
+	}
+}
+
 func monitorIndexByID(mons []protocol.Monitor, id string) int {
 	for i, mon := range mons {
 		if mon.ID == id {

@@ -171,6 +171,12 @@ func (e *threadEncoder) SetZeroCopy(enabled bool) {
 	}
 }
 
+func (e *threadEncoder) ResetEncoder() {
+	if resetter, ok := e.inner.(interface{ ResetEncoder() }); ok {
+		resetter.ResetEncoder()
+	}
+}
+
 func (e *threadEncoder) EncodeCaptured(width, height int, bgra []byte, texture, device uintptr, quality int, needScale bool) (Encoded, error) {
 	reply := make(chan encodeResult, 1)
 	select {

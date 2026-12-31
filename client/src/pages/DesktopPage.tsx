@@ -15,7 +15,7 @@ import { createReconnectController, VIEWER_REPLACED_MESSAGE, type ReconnectContr
 import { remoteDesktopProgressDetail } from "../webrtcTransport";
 import { closeDesktopAudio, desktopAudioState, subscribeDesktopAudioState, unlockDesktopAudio } from "../desktopAudio";
 import { primaryMonitorId, shouldShowUnmutePrompt } from "../desktopInput";
-import { MIXER_SLIDER_DEBOUNCE_MS, STREAMER_UPDATE_NOTICE, VIEWER_CANVAS_CLASS, activeMonitorTileClass, canRefreshDisplays, formatLiveStats, formatMonitorTileLabel, holdMixerControls, isTypingTarget, liveViewerStatusLabel, mixerControlHeld, mixerDeltaMessages, mixerSliderOnlyChange, monitorPickerVisible, nativeCanvasHidden, readClickToTrack, sideBySideLayoutVisible, streamerNeedsUpdate, vncLiveStats, vncSingleMonitorNote, webrtcViewerUsesCrop, writeClickToTrack } from "../desktopUi";
+import { MIXER_SLIDER_DEBOUNCE_MS, STREAMER_UPDATE_NOTICE, VIEWER_CANVAS_CLASS, activeMonitorTileClass, canRefreshDisplays, formatLiveStats, formatMonitorTileLabel, formatMonitorTileTooltip, holdMixerControls, isTypingTarget, liveViewerStatusLabel, mixerControlHeld, mixerDeltaMessages, mixerSliderOnlyChange, monitorPickerVisible, nativeCanvasHidden, readClickToTrack, sideBySideLayoutVisible, streamerNeedsUpdate, vncLiveStats, vncSingleMonitorNote, webrtcViewerUsesCrop, writeClickToTrack } from "../desktopUi";
 import { featureFlags, readFeatureFlagsFromSearch } from "../featureFlags";
 import {
   chooseFollowIndex,
@@ -157,7 +157,7 @@ export function DesktopPage({
     activeMonitor?: number | null;
     fpsCap?: Record<string, number>;
     idle?: Record<string, boolean>;
-    monitorStats?: Record<string, { fps?: number; bitrateKbps?: number; idle?: boolean; encoder?: string; convertPath?: string }>;
+    monitorStats?: Record<string, { fps?: number; bitrateKbps?: number; idle?: boolean; encoder?: string; convertPath?: string; fallbackReason?: string }>;
     slowBy?: string;
     viewerLayout?: boolean;
   } | null>(null);
@@ -2033,7 +2033,15 @@ export function DesktopPage({
                     {item.primary ? " · Primary" : ""}
                   </div>
                   {featureFlags().viewerLayout && monitor === "all" ? (
-                    <div className="desktop-monitor-tile-stats absolute right-2 top-2 z-10 rounded bg-black/60 px-2 py-0.5 text-[10px]">
+                    <div
+                      className="desktop-monitor-tile-stats absolute right-2 top-2 z-10 rounded bg-black/60 px-2 py-0.5 text-[10px]"
+                      title={formatMonitorTileTooltip({
+                        encoder: liveStats?.monitorStats?.[String(monitors.findIndex((row) => row.id === item.id))]?.encoder
+                          ?? liveStats?.monitorPaths?.[String(monitors.findIndex((row) => row.id === item.id))],
+                        convertPath: liveStats?.monitorStats?.[String(monitors.findIndex((row) => row.id === item.id))]?.convertPath,
+                        fallbackReason: liveStats?.monitorStats?.[String(monitors.findIndex((row) => row.id === item.id))]?.fallbackReason,
+                      })}
+                    >
                       {formatMonitorTileLabel({
                         index: monitors.findIndex((row) => row.id === item.id),
                         fps: liveStats?.monitorStats?.[String(monitors.findIndex((row) => row.id === item.id))]?.fps
@@ -2045,6 +2053,7 @@ export function DesktopPage({
                         encoder: liveStats?.monitorStats?.[String(monitors.findIndex((row) => row.id === item.id))]?.encoder
                           ?? liveStats?.monitorPaths?.[String(monitors.findIndex((row) => row.id === item.id))],
                         convertPath: liveStats?.monitorStats?.[String(monitors.findIndex((row) => row.id === item.id))]?.convertPath,
+                        fallbackReason: liveStats?.monitorStats?.[String(monitors.findIndex((row) => row.id === item.id))]?.fallbackReason,
                       })}
                     </div>
                   ) : null}

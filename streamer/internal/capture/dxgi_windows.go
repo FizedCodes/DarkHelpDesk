@@ -30,22 +30,23 @@ const (
 // DXGI Desktop Duplication is attempted first. Hybrid GPU laptops enumerate every
 // adapter so each attached output is duplicated on the GPU that owns it.
 type dxgiCapturer struct {
-	mu           sync.Mutex
-	fallback     *gdiCapturer
-	ready        bool
-	logged       string
-	devices      []dxgiDevice
-	outputs      []dxgiOutput
-	canvas       []byte
-	snaps        [2][]byte
-	snapI        int
-	locked       bool
-	fps          int
-	lastInit     time.Time
-	lastMonitors int
-	partial      bool
-	zeroCopy     bool
-	independent  bool
+	mu              sync.Mutex
+	fallback        *gdiCapturer
+	ready           bool
+	logged          string
+	devices         []dxgiDevice
+	outputs         []dxgiOutput
+	canvas          []byte
+	snaps           [2][]byte
+	snapI           int
+	locked          bool
+	fps             int
+	lastInit        time.Time
+	lastMonitors    int
+	partial         bool
+	zeroCopy        bool
+	independent     bool
+	monitorReadback map[int]bool
 }
 
 type dxgiDevice struct {
@@ -66,6 +67,22 @@ func (c *dxgiCapturer) SetZeroCopy(enabled bool) {
 	c.mu.Lock()
 	c.zeroCopy = enabled
 	c.mu.Unlock()
+}
+
+func (c *dxgiCapturer) SetMonitorZeroCopy(index int, enabled bool) {
+	c.mu.Lock()
+	if c.monitorReadback == nil {
+		c.monitorReadback = map[int]bool{}
+	}
+	c.monitorReadback[index] = !enabled
+	c.mu.Unlock()
+}
+
+func (c *dxgiCapturer) monitorZeroCopyLocked(index int) bool {
+	if !c.zeroCopy || !flags.Current().ZeroCopy {
+		return false
+	}
+	return !c.monitorReadback[index]
 }
 
 type dxgiOutput struct {
@@ -465,7 +482,7 @@ func (c *dxgiCapturer) captureDXGIMonitors(monitorID string) ([]MonitorFrame, er
 			return nil, fmt.Errorf("dxgi output cache empty")
 		}
 		frame := Frame{Width: item.width, Height: item.height, BGRA: c.takeSnap(item.cache), X: item.x, Y: item.y, Dirty: item.fresh, AdapterLUID: item.adapterLUID, AdapterVendor: item.adapterVendor}
-		if item.gpuBGRA != 0 {
+		if item.gpuBGRA != 0 && c.monitorZeroCopyLocked(index) {
 			frame.GPU = GPUSurface{Texture: item.gpuBGRA, Device: item.device, Context: item.context, Width: item.width, Height: item.height}
 		}
 		out = append(out, MonitorFrame{
@@ -590,7 +607,14 @@ func (c *dxgiCapturer) refreshOutput(out *dxgiOutput, timeout uintptr) error {
 	}
 	out.filled = true
 	out.fresh = changed
-	if c.zeroCopy && flags.Current().ZeroCopy {
+	monitorIndex := 0
+	for i := range c.outputs {
+		if &c.outputs[i] == out {
+			monitorIndex = i
+			break
+		}
+	}
+	if c.monitorZeroCopyLocked(monitorIndex) {
 		if out.gpuBGRA == 0 || out.width != width || out.height != height {
 			if out.gpuBGRA != 0 {
 				release(out.gpuBGRA)

@@ -28,6 +28,7 @@ func (e *mfEncoder) EncodeCaptured(width, height int, bgra []byte, texture, devi
 		}
 		diag.Printf("convert=GPU zero-copy failed, falling back to readback: %v", err)
 		e.zeroCopyActive = false
+		e.zeroCopyEnabled = false
 	}
 	if len(bgra) == 0 {
 		return Encoded{}, fmt.Errorf("zero-copy fallback needs a CPU frame")
@@ -85,7 +86,8 @@ func (e *mfEncoder) encodeZeroCopy(width, height int, texture, device uintptr, q
 	annex, err := e.encodeNV12Texture(nv12, width, height, key)
 	if err != nil && e.hardware && e.async && isNeedInputTimeout(err) {
 		e.forceKey = key
-		return Encoded{Codec: "h264", Buffering: true, Width: width, Height: height}, nil
+		diag.Errorf("h264 encode failed consecutive: zero-copy MFT event 601")
+		return Encoded{}, err
 	}
 	if err == errNeedMoreInput || (err == nil && len(annex) == 0) {
 		if key {
@@ -114,15 +116,19 @@ func (e *mfEncoder) encodeZeroCopy(width, height int, texture, device uintptr, q
 	e.frames++
 	e.zeroCopyActive = true
 	e.convertPath = ConvertGPU
-	if !e.gpu.loggedZero {
+	if e.gpu != nil && !e.gpu.loggedZero {
 		diag.Printf("convert=GPU zero-copy mon texture %dx%d", width, height)
 		e.gpu.loggedZero = true
 	}
 	fps := e.frameRate()
 	ts := uint64(e.frames) * uint64(1000/fps)
+	complete := AnnexBHasIDRWithParameterSets(annex)
+	if key && !complete {
+		e.forceKey = true
+	}
 	return Encoded{
 		Codec:  "h264",
-		Bytes:  FrameH264(AnnexBHasIDRWithParameterSets(annex) || (key && AnnexBIsKeyframe(annex)), ts, annex),
+		Bytes:  FrameH264(complete, ts, annex),
 		Width:  width,
 		Height: height,
 	}, nil

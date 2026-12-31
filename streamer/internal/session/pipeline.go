@@ -318,8 +318,9 @@ func (s *Server) encodeAndSendMonitor(writer *packetWriter, mon capture.MonitorF
 		needScale = low && width > encode.MonitorMaxWidth(low)
 	}
 	encoder := s.encoderFor(mon.Index, forceJPEG)
+	encode.NoteCapture(encoder)
 	encode.SetGPUConvert(encoder, flags.Current().GPUConvert)
-	encode.SetZeroCopy(encoder, flags.Current().ZeroCopy)
+	encode.SetZeroCopy(encoder, flags.Current().ZeroCopy && !s.monitorReadback(mon.Index))
 	if mon.Frame.AdapterLUID != 0 {
 		encode.BindAdapter(encoder, mon.Frame.AdapterLUID, mon.Frame.AdapterVendor)
 		s.mu.Lock()
@@ -368,18 +369,26 @@ func (s *Server) encodeAndSendMonitor(writer *packetWriter, mon capture.MonitorF
 	if pending {
 		encoder.RequestKeyframe()
 	}
+	s.maybeResetKeyframeStall(mon.Index, encoder)
+	if encode.Watchdog(encoder) {
+		encoder.RequestKeyframe()
+		s.requestMonitorKeyframe(mon.Index)
+	}
 	encodeStarted := time.Now()
 	encoded, err := encodeCaptured(encoder, width, height, bgra, mon.Frame.GPU, quality, needScale)
-	if err != nil && mon.Frame.GPU.Valid() && len(bgra) == 0 {
-		capture.SetZeroCopy(s.cap, false)
-		diag.Printf("zero-copy mon=%d fell back to readback: %v", mon.Index, err)
-	}
+	s.noteEncodeFallback(mon.Index, encoder, mon.Frame.GPU, encoded, err)
 	encodeNs := time.Since(encodeStarted).Nanoseconds()
 	if err != nil || encoded.Buffering || len(encoded.Bytes) == 0 {
 		atomic.AddUint64(&s.counterFor(mon.Index).dropped, 1)
 		if dirty {
 			s.markMonitorPendingDirty(mon.Index)
 		}
+		return
+	}
+	if !encoded.JPEG && (pending || s.monitorNeedsKeyframe(mon.Index)) && !encode.PacketHasCompleteIDR(encoded.Bytes) {
+		encoder.RequestKeyframe()
+		s.requestMonitorKeyframe(mon.Index)
+		atomic.AddUint64(&s.counterFor(mon.Index).dropped, 1)
 		return
 	}
 	atomic.AddUint64(&s.counterFor(mon.Index).encoded, 1)
@@ -439,7 +448,7 @@ func (s *Server) encodeAndSendMonitor(writer *packetWriter, mon capture.MonitorF
 		s.targetKbps[mon.Index] = encode.BitrateForQuality(quality, low, width) / 1000
 	}
 	s.mu.Unlock()
-	s.markMonitorSentSeq(mon.Index, videoPacketIsKeyframe(kind, payload) || encoded.JPEG, encodedSeq, encodedAt)
+	s.markMonitorSentSeq(mon.Index, encoded.JPEG || encode.PacketHasCompleteIDR(encoded.Bytes), encodedSeq, encodedAt)
 	if s.monitorNeedsKeyframe(mon.Index) {
 		s.requestMonitorKeyframe(mon.Index)
 	}

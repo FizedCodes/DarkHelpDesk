@@ -56,6 +56,9 @@ type Server struct {
 	forceJPEG          bool
 	encoders           map[int]encode.Encoder
 	forceKeys          map[int]bool
+	keyWaitSince       map[int]time.Time
+	fallbackReason     map[int]string
+	monitorReadbackOn  map[int]bool
 	sentMonitor        map[int]bool
 	activeMon          map[int]bool
 	sendState          map[int]*monitorSendState
@@ -136,37 +139,40 @@ func New(opt Options) (*Server, error) {
 	mix := mixer.New()
 	diag.Printf("session ready codec=%s output=auto mic=auto captureMic=%v", enc.Codec(), mix.Snapshot().CaptureMic)
 	srv := &Server{
-		opt:          opt,
-		cap:          cap,
-		enc:          enc,
-		jpeg:         encode.JPEG(),
-		audio:        aud,
-		input:        input.Open(),
-		mixer:        mix,
-		encoders:     map[int]encode.Encoder{},
-		forceKeys:    map[int]bool{},
-		sentMonitor:  map[int]bool{},
-		activeMon:    map[int]bool{},
-		sendState:    map[int]*monitorSendState{},
-		lastKeyAt:    map[int]time.Time{},
-		counters:     map[int]*monitorCounters{},
-		fairness:     NewFairnessController(750_000, time.Second),
-		lastJPEGAt:   map[int]time.Time{},
-		monitorLUID:  map[int]uint64{},
-		bytesWindow:  map[int]uint64{},
-		targetKbps:   map[int]int{},
-		activeTrack:  capture.NewActiveMonitorTracker(),
-		fpsCap:       map[int]int{},
-		idleMon:      map[int]bool{},
-		limiter:      audio.NewLimiter(),
-		stages:       map[int]*rollingStage{},
-		lastSentAt:   map[int]time.Time{},
-		sentWindow:   map[int]int{},
-		sentBytesWin: map[int]int{},
-		statsAt:      time.Now(),
-		lastActive:   -1,
-		idleExit:     func() { os.Exit(0) },
-		captureNs:    map[int]int64{},
+		opt:               opt,
+		cap:               cap,
+		enc:               enc,
+		jpeg:              encode.JPEG(),
+		audio:             aud,
+		input:             input.Open(),
+		mixer:             mix,
+		encoders:          map[int]encode.Encoder{},
+		forceKeys:         map[int]bool{},
+		keyWaitSince:      map[int]time.Time{},
+		fallbackReason:    map[int]string{},
+		monitorReadbackOn: map[int]bool{},
+		sentMonitor:       map[int]bool{},
+		activeMon:         map[int]bool{},
+		sendState:         map[int]*monitorSendState{},
+		lastKeyAt:         map[int]time.Time{},
+		counters:          map[int]*monitorCounters{},
+		fairness:          NewFairnessController(750_000, time.Second),
+		lastJPEGAt:        map[int]time.Time{},
+		monitorLUID:       map[int]uint64{},
+		bytesWindow:       map[int]uint64{},
+		targetKbps:        map[int]int{},
+		activeTrack:       capture.NewActiveMonitorTracker(),
+		fpsCap:            map[int]int{},
+		idleMon:           map[int]bool{},
+		limiter:           audio.NewLimiter(),
+		stages:            map[int]*rollingStage{},
+		lastSentAt:        map[int]time.Time{},
+		sentWindow:        map[int]int{},
+		sentBytesWin:      map[int]int{},
+		statsAt:           time.Now(),
+		lastActive:        -1,
+		idleExit:          func() { os.Exit(0) },
+		captureNs:         map[int]int64{},
 	}
 	if flags.Current().ActiveMonitor {
 		srv.activeTrack = capture.NewActiveMonitorTrackerHold(capture.ActiveMonitorDwell)
@@ -176,6 +182,7 @@ func New(opt Options) (*Server, error) {
 	if flags.Current().ZeroCopy {
 		capture.SetZeroCopy(cap, true)
 	}
+	diag.Printf("session flags gpuConvert=%v zeroCopy=%v parallelMonitors=%v", flags.Current().GPUConvert, flags.Current().ZeroCopy, flags.Current().ParallelMonitors)
 	return srv, nil
 }
 
@@ -510,9 +517,9 @@ func (s *Server) handleMessage(writer *packetWriter, msg protocol.Message) {
 		writer.sendJSON(protocol.Message{Type: "processes", Body: string(body)})
 	case "keyframe":
 		if msg.MonitorIndex != nil {
-			s.requestMonitorKeyframe(*msg.MonitorIndex)
+			s.requestMonitorKeyframeReason(*msg.MonitorIndex, msg.Reason)
 		} else {
-			s.requestAllKeyframes()
+			s.requestAllKeyframesReason(msg.Reason)
 		}
 	case "fallback-jpeg":
 		reason := msg.Reason
@@ -826,8 +833,9 @@ func (s *Server) pumpMediaSerial(writer *packetWriter, done <-chan struct{}) {
 					width, height = mon.Frame.GPU.Width, mon.Frame.GPU.Height
 				}
 				encoder := s.encoderFor(mon.Index, forceJPEG)
+				encode.NoteCapture(encoder)
 				encode.SetGPUConvert(encoder, flags.Current().GPUConvert)
-				encode.SetZeroCopy(encoder, flags.Current().ZeroCopy)
+				encode.SetZeroCopy(encoder, flags.Current().ZeroCopy && !s.monitorReadback(mon.Index))
 				if mon.Frame.AdapterLUID != 0 {
 					encode.BindAdapter(encoder, mon.Frame.AdapterLUID, mon.Frame.AdapterVendor)
 					s.mu.Lock()
@@ -877,18 +885,30 @@ func (s *Server) pumpMediaSerial(writer *packetWriter, done <-chan struct{}) {
 				if pending {
 					encoder.RequestKeyframe()
 				}
+				s.maybeResetKeyframeStall(mon.Index, encoder)
+				if encode.Watchdog(encoder) {
+					encoder.RequestKeyframe()
+					s.requestMonitorKeyframe(mon.Index)
+				}
 				encodeStarted := time.Now()
 				needScale := width != srcW || height != srcH
 				encoded, err := encoder.Encode(width, height, bgra, quality)
-				if mon.Frame.GPU.Valid() && flags.Current().ZeroCopy {
+				if mon.Frame.GPU.Valid() && flags.Current().ZeroCopy && !s.monitorReadback(mon.Index) {
 					encoded, err = encodeCaptured(encoder, width, height, bgra, mon.Frame.GPU, quality, needScale)
 				}
+				s.noteEncodeFallback(mon.Index, encoder, mon.Frame.GPU, encoded, err)
 				encodeNs := time.Since(encodeStarted).Nanoseconds()
 				if err != nil || encoded.Buffering || len(encoded.Bytes) == 0 {
 					atomic.AddUint64(&s.counterFor(mon.Index).dropped, 1)
 					if dirty {
 						s.markMonitorPendingDirty(mon.Index)
 					}
+					continue
+				}
+				if !encoded.JPEG && (pending || s.monitorNeedsKeyframe(mon.Index)) && !encode.PacketHasCompleteIDR(encoded.Bytes) {
+					encoder.RequestKeyframe()
+					s.requestMonitorKeyframe(mon.Index)
+					atomic.AddUint64(&s.counterFor(mon.Index).dropped, 1)
 					continue
 				}
 				atomic.AddUint64(&s.counterFor(mon.Index).encoded, 1)
@@ -943,7 +963,7 @@ func (s *Server) pumpMediaSerial(writer *packetWriter, done <-chan struct{}) {
 					s.targetKbps[mon.Index] = encode.BitrateForQuality(quality, item.lowData, width) / 1000
 				}
 				s.mu.Unlock()
-				s.markMonitorSentSeq(mon.Index, videoPacketIsKeyframe(kind, payload) || encoded.JPEG, encodedSeq, encodedAt)
+				s.markMonitorSentSeq(mon.Index, encoded.JPEG || encode.PacketHasCompleteIDR(encoded.Bytes), encodedSeq, encodedAt)
 				if s.monitorNeedsKeyframe(mon.Index) {
 					s.requestMonitorKeyframe(mon.Index)
 				}
@@ -972,11 +992,16 @@ func (s *Server) encoderFor(index int, jpeg bool) encode.Encoder {
 	enc := encode.Open()
 	encode.SetGPUConvert(enc, flags.Current().GPUConvert)
 	encode.SetZeroCopy(enc, flags.Current().ZeroCopy)
+	diag.Printf("monitor encoder mon=%d gpuConvert=%v zeroCopy=%v", index, flags.Current().GPUConvert, flags.Current().ZeroCopy)
 	s.encoders[index] = enc
 	return enc
 }
 
 func (s *Server) requestMonitorKeyframe(index int) {
+	s.requestMonitorKeyframeReason(index, "")
+}
+
+func (s *Server) requestMonitorKeyframeReason(index int, reason string) {
 	now := time.Now()
 	s.mu.Lock()
 	if s.forceKeys == nil {
@@ -985,7 +1010,14 @@ func (s *Server) requestMonitorKeyframe(index int) {
 	if s.lastKeyAt == nil {
 		s.lastKeyAt = map[int]time.Time{}
 	}
+	if s.keyWaitSince == nil {
+		s.keyWaitSince = map[int]time.Time{}
+	}
 	s.forceKeys[index] = true
+	if s.keyWaitSince[index].IsZero() {
+		s.keyWaitSince[index] = now
+	}
+	stalled := reason == "wait-keyframe" && now.Sub(s.keyWaitSince[index]) >= 2*time.Second
 	allowed := keyframeRequestAllowed(s.lastKeyAt[index], now)
 	if allowed {
 		s.lastKeyAt[index] = now
@@ -993,7 +1025,20 @@ func (s *Server) requestMonitorKeyframe(index int) {
 	enc := s.enc
 	extra := s.encoders[index]
 	s.mu.Unlock()
-	if !allowed {
+	if stalled {
+		target := extra
+		if target == nil && index <= 0 {
+			target = enc
+		}
+		if target != nil {
+			diag.Printf("keyframe stall mon=%d reset encoder after wait-keyframe", index)
+			encode.ResetEncoder(target)
+		}
+		s.mu.Lock()
+		s.keyWaitSince[index] = now
+		s.mu.Unlock()
+	}
+	if !allowed && !stalled {
 		return
 	}
 	if index <= 0 && enc != nil {
@@ -1005,6 +1050,10 @@ func (s *Server) requestMonitorKeyframe(index int) {
 }
 
 func (s *Server) requestAllKeyframes() {
+	s.requestAllKeyframesReason("")
+}
+
+func (s *Server) requestAllKeyframesReason(reason string) {
 	s.mu.Lock()
 	indexes := []int{0}
 	for index := range s.encoders {
@@ -1020,8 +1069,61 @@ func (s *Server) requestAllKeyframes() {
 			continue
 		}
 		seen[index] = true
-		s.requestMonitorKeyframe(index)
+		s.requestMonitorKeyframeReason(index, reason)
 	}
+}
+
+func (s *Server) maybeResetKeyframeStall(index int, encoder encode.Encoder) {
+	s.mu.Lock()
+	waiting := s.forceKeys[index] || (s.sendState[index] != nil && !s.sendState[index].keyframeSent)
+	since := s.keyWaitSince[index]
+	s.mu.Unlock()
+	if !waiting || since.IsZero() || time.Since(since) < 2*time.Second {
+		return
+	}
+	diag.Printf("keyframe stall mon=%d reset encoder after 2s", index)
+	encode.ResetEncoder(encoder)
+	encoder.RequestKeyframe()
+	s.mu.Lock()
+	if s.keyWaitSince == nil {
+		s.keyWaitSince = map[int]time.Time{}
+	}
+	s.keyWaitSince[index] = time.Now()
+	s.mu.Unlock()
+}
+
+func (s *Server) monitorReadback(index int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.monitorReadbackOn[index]
+}
+
+func (s *Server) noteEncodeFallback(index int, encoder encode.Encoder, gpu capture.GPUSurface, encoded encode.Encoded, err error) {
+	reason := encode.FallbackReason(encoder)
+	zeroCopyFailed := encode.ZeroCopyFailed(encoder) || (gpu.Valid() && err != nil)
+	if reason != "" || zeroCopyFailed {
+		s.mu.Lock()
+		if s.fallbackReason == nil {
+			s.fallbackReason = map[int]string{}
+		}
+		if reason != "" {
+			s.fallbackReason[index] = reason
+		} else if s.fallbackReason[index] == "" {
+			s.fallbackReason[index] = "zero-copy failed"
+		}
+		s.mu.Unlock()
+	}
+	if gpu.Valid() && zeroCopyFailed {
+		capture.SetMonitorZeroCopy(s.cap, index, false)
+		diag.Printf("zero-copy mon=%d fell back to readback: %v", index, err)
+		s.mu.Lock()
+		if s.monitorReadbackOn == nil {
+			s.monitorReadbackOn = map[int]bool{}
+		}
+		s.monitorReadbackOn[index] = true
+		s.mu.Unlock()
+	}
+	_ = encoded
 }
 
 func (s *Server) keyframePending(index int) bool {
@@ -1055,6 +1157,9 @@ func (s *Server) markMonitorSentSeq(index int, keyframe bool, encodedSeq uint64,
 	}
 	if keyframe && s.forceKeys != nil {
 		s.forceKeys[index] = false
+		if s.keyWaitSince != nil {
+			delete(s.keyWaitSince, index)
+		}
 	}
 }
 
@@ -1801,7 +1906,7 @@ func (s *Server) noteMonitorSentStats(index, bytes int, encodeNs, convertNs int6
 		ConvertNs: convertNs,
 		EncodeNs:  encodeNs,
 		Convert:   encode.EncoderConvertPath(encoder),
-		Encoder:   encode.EncoderPath(encoder),
+		Encoder:   encode.TilePath(encoder),
 		Captured:  true,
 	})
 }
@@ -1835,6 +1940,7 @@ func (s *Server) attachDiag(msg *protocol.Message) {
 		stats[key] = map[string]any{
 			"fps": snap.FPS, "bitrateKbps": snap.BitrateKbps, "idle": snap.Idle,
 			"encoder": snap.Encoder, "convertPath": snap.ConvertPath,
+			"fallbackReason": s.fallbackReason[index],
 		}
 		diagMap[key] = snap
 		sentFPS += snap.FPS

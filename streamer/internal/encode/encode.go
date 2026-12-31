@@ -106,24 +106,36 @@ const jpegFallbackAfter = 8
 const hardwareFallbackAfter = 2
 
 type fallbackEncoder struct {
-	mu            sync.Mutex
-	hardware      Encoder
-	softwareH264  Encoder
-	software      jpegEncoder
-	fails         int
-	reason        string
-	usingSoftware bool
-	usingJPEG     bool
-	lowData       bool
-	fps           int
-	bitrateScale  float64
-	h264MaxWidth  int
-	scaleBuf      []byte
-	ladder        EncoderLadder
-	otherHW       Encoder
-	captureLUID   uint64
-	captureVendor uint32
-	hwName        string
+	mu              sync.Mutex
+	hardware        Encoder
+	softwareH264    Encoder
+	software        jpegEncoder
+	fails           int
+	reason          string
+	usingSoftware   bool
+	usingJPEG       bool
+	lowData         bool
+	fps             int
+	bitrateScale    float64
+	h264MaxWidth    int
+	scaleBuf        []byte
+	ladder          EncoderLadder
+	otherHW         Encoder
+	captureLUID     uint64
+	captureVendor   uint32
+	hwName          string
+	fallbackReason  string
+	lastOutputAt    time.Time
+	stallSince      time.Time
+	zeroCopyFailed  bool
+	gpuConvertOff   bool
+	needKeyframe    bool
+	pendingStepDown bool
+	capturedCount   uint64
+	encodedCount    uint64
+	watchStarted    time.Time
+	zeroCopyOn      bool
+	gpuConvertOn    bool
 }
 
 func (e *fallbackEncoder) SetLowData(lowData bool) {
@@ -155,12 +167,27 @@ func (e *fallbackEncoder) SetBitrateScale(scale float64) {
 }
 
 func (e *fallbackEncoder) SetGPUConvert(enabled bool) {
+	e.mu.Lock()
+	e.gpuConvertOn = enabled
+	if !enabled {
+		e.gpuConvertOff = true
+	}
+	if e.gpuConvertOff {
+		enabled = false
+	}
+	e.mu.Unlock()
 	SetGPUConvert(e.hardware, enabled)
 	SetGPUConvert(e.otherHW, enabled)
 	SetGPUConvert(e.softwareH264, enabled)
 }
 
 func (e *fallbackEncoder) SetZeroCopy(enabled bool) {
+	e.mu.Lock()
+	e.zeroCopyOn = enabled
+	if e.zeroCopyFailed {
+		enabled = false
+	}
+	e.mu.Unlock()
 	SetZeroCopy(e.hardware, enabled)
 	SetZeroCopy(e.otherHW, enabled)
 	SetZeroCopy(e.softwareH264, enabled)
@@ -170,23 +197,45 @@ func (e *fallbackEncoder) EncodeCaptured(width, height int, bgra []byte, texture
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.maybeRetryH264Locked()
+	if e.zeroCopyFailed {
+		texture, device = 0, 0
+	}
 	encoder := e.activeH264()
+	if e.pendingStepDown && encoder != nil && len(bgra) > 0 {
+		return e.stepDownLocked(encoder, width, height, bgra, quality)
+	}
 	if encoder != nil && !e.usingJPEG {
 		if captured, ok := encoder.(interface {
 			EncodeCaptured(int, int, []byte, uintptr, uintptr, int, bool) (Encoded, error)
-		}); ok {
+		}); ok && texture != 0 && device != 0 && !needScale {
 			out, err := captured.EncodeCaptured(width, height, bgra, texture, device, quality, needScale)
-			if err == nil && (out.Buffering || len(out.Bytes) > 0) {
-				e.fails = 0
-				e.reason = ""
-				return out, nil
-			}
-			if err == errNeedMoreInput {
-				e.fails = 0
+			if err == nil && len(out.Bytes) > 0 && !out.Buffering {
+				if out.JPEG || !e.forceKeyPendingLocked() || packetHasCompleteIDR(out.Bytes) {
+					accepted, accErr := e.acceptOutputLocked(out)
+					if accErr == nil && !accepted.Buffering {
+						return accepted, nil
+					}
+				}
+				e.fails++
+				e.reason = "keyframe missing IDR+SPS+PPS"
+				e.fallbackReason = e.reason
+				diag.Errorf("h264 encode failed consecutive=%d: %s", e.fails, e.reason)
+				encoder.RequestKeyframe()
 				return Encoded{Codec: "h264", Buffering: true, Width: width, Height: height}, nil
 			}
+			if err == nil && (out.Buffering || len(out.Bytes) == 0) {
+				return e.noteBufferingLocked(encoder, width, height, "zero-copy buffering")
+			}
+			e.zeroCopyFailed = true
+			e.fallbackReason = "zero-copy failed"
+			diag.Printf("ladder mon encoder step zero-copy -> GPU-convert+readback: %v", err)
+			SetZeroCopy(encoder, false)
 		}
 		if len(bgra) == 0 {
+			e.fails++
+			e.reason = "zero-copy fallback needs a CPU frame"
+			e.fallbackReason = e.reason
+			diag.Errorf("h264 encode failed consecutive=%d: %s", e.fails, e.reason)
 			return Encoded{}, errInvalidFrame
 		}
 		return e.encodeH264Locked(encoder, width, height, bgra, quality, true)
@@ -197,11 +246,180 @@ func (e *fallbackEncoder) EncodeCaptured(width, height int, bgra []byte, texture
 	return e.encodeJPEGLocked(width, height, bgra, quality)
 }
 
+func startsWithAnnexB(packet []byte) bool {
+	if len(packet) >= 4 && packet[0] == 0 && packet[1] == 0 && packet[2] == 0 && packet[3] == 1 {
+		return true
+	}
+	return len(packet) >= 3 && packet[0] == 0 && packet[1] == 0 && packet[2] == 1
+}
+
+func annexFromPacket(packet []byte) []byte {
+	if startsWithAnnexB(packet) {
+		return packet
+	}
+	if len(packet) >= 10 && (packet[0] == 0 || packet[0] == 1) && startsWithAnnexB(packet[9:]) {
+		return packet[9:]
+	}
+	return packet
+}
+
+func packetHasCompleteIDR(packet []byte) bool {
+	return AnnexBHasIDRWithParameterSets(annexFromPacket(packet))
+}
+
+// PacketHasCompleteIDR reports whether an encoded H.264 packet is a real IDR
+// with SPS and PPS in-band.
+func PacketHasCompleteIDR(packet []byte) bool {
+	return packetHasCompleteIDR(packet)
+}
+
+func (e *fallbackEncoder) forceKeyPendingLocked() bool {
+	return e.needKeyframe
+}
+
+func (e *fallbackEncoder) acceptOutputLocked(out Encoded) (Encoded, error) {
+	if !out.JPEG && e.needKeyframe && !packetHasCompleteIDR(out.Bytes) {
+		return Encoded{Codec: out.Codec, Buffering: true, Width: out.Width, Height: out.Height}, nil
+	}
+	e.fails = 0
+	e.reason = ""
+	e.lastOutputAt = time.Now()
+	e.stallSince = time.Time{}
+	e.encodedCount++
+	if packetHasCompleteIDR(out.Bytes) || out.JPEG {
+		e.needKeyframe = false
+	}
+	return out, nil
+}
+
+func (e *fallbackEncoder) noteBufferingLocked(encoder Encoder, width, height int, why string) (Encoded, error) {
+	// Buffering must not reset the consecutive-failure count. A monitor that
+	// never produces output still has to reach the fallback threshold.
+	if e.stallSince.IsZero() {
+		e.stallSince = time.Now()
+	}
+	if time.Since(e.stallSince) >= time.Second || e.fails > 0 {
+		e.fails++
+		e.reason = why
+		e.fallbackReason = why
+		diag.Errorf("h264 encode failed consecutive=%d: %s", e.fails, e.reason)
+		if e.shouldStepDownLocked() {
+			e.pendingStepDown = true
+		}
+	}
+	_ = encoder
+	return Encoded{Codec: "h264", Buffering: true, Width: width, Height: height}, nil
+}
+
+func (e *fallbackEncoder) shouldStepDownLocked() bool {
+	return !e.usingJPEG && ConsecutiveHardwareFallback(e.fails, hardwareFallbackAfter)
+}
+
+func (e *fallbackEncoder) keyframeRequiredLocked(encoder Encoder) bool {
+	_ = encoder
+	return e.needKeyframe
+}
+
+func (e *fallbackEncoder) stepDownLocked(encoder Encoder, srcW, srcH int, src []byte, quality int) (Encoded, error) {
+	e.pendingStepDown = false
+	reason := e.reason
+	if reason == "" {
+		reason = e.fallbackReason
+	}
+	if e.zeroCopyOn && !e.zeroCopyFailed && e.ladder.Rung == RungMatchedHWCPU && !e.usingSoftware {
+		e.zeroCopyFailed = true
+		e.fallbackReason = "zero-copy failed: " + reason
+		diag.Printf("ladder step zero-copy -> GPU-convert+readback: %s", reason)
+		SetZeroCopy(encoder, false)
+		SetZeroCopy(e.hardware, false)
+		e.fails = 0
+		e.needKeyframe = true
+		encoder.RequestKeyframe()
+		if len(src) == 0 {
+			return Encoded{Codec: "h264", Buffering: true, Width: srcW, Height: srcH}, nil
+		}
+		return e.encodeH264Locked(encoder, srcW, srcH, src, quality, true)
+	}
+	if e.gpuConvertOn && !e.gpuConvertOff && e.ladder.Rung == RungMatchedHWCPU && !e.usingSoftware {
+		e.gpuConvertOff = true
+		e.fallbackReason = "GPU-convert failed: " + reason
+		diag.Printf("ladder step GPU-convert+readback -> CPU convert: %s", reason)
+		SetGPUConvert(encoder, false)
+		SetGPUConvert(e.hardware, false)
+		e.fails = 0
+		e.needKeyframe = true
+		encoder.RequestKeyframe()
+		if len(src) == 0 {
+			return Encoded{Codec: "h264", Buffering: true, Width: srcW, Height: srcH}, nil
+		}
+		return e.encodeH264Locked(encoder, srcW, srcH, src, quality, true)
+	}
+	if !e.usingSoftware && e.ladder.AllowOtherHW && e.otherHW != nil && e.ladder.Rung == RungMatchedHWCPU {
+		diag.Printf("ladder step CPU convert -> other-adapter hardware: %s", reason)
+		e.fallbackReason = "matched hardware failed: " + reason
+		e.ladder.NoteMatchedHWFailure()
+		e.fails = 0
+		e.needKeyframe = true
+		e.otherHW.RequestKeyframe()
+		if len(src) == 0 {
+			return Encoded{Codec: "h264", Buffering: true, Width: srcW, Height: srcH}, nil
+		}
+		return e.encodeH264Locked(e.otherHW, srcW, srcH, src, quality, true)
+	}
+	if e.softwareH264 != nil && !e.usingSoftware {
+		diag.Printf("ladder step -> Microsoft software H.264: %s", reason)
+		e.fallbackReason = "hardware failed: " + reason
+		if e.ladder.Rung == RungOtherHWCPU {
+			e.ladder.NoteOtherHWFailure()
+		} else {
+			e.ladder.NoteMatchedHWFailure()
+			if e.ladder.Rung == RungOtherHWCPU {
+				e.ladder.NoteOtherHWFailure()
+			}
+		}
+		e.usingSoftware = true
+		e.fails = 0
+		e.needKeyframe = true
+		e.softwareH264.RequestKeyframe()
+		setEncoderLowData(e.softwareH264, e.lowData)
+		if e.fps > 0 {
+			setEncoderFPS(e.softwareH264, e.fps)
+		}
+		if e.bitrateScale > 0 {
+			setEncoderBitrateScale(e.softwareH264, e.bitrateScale)
+		}
+		if len(src) == 0 {
+			return Encoded{Codec: "h264", Buffering: true, Width: srcW, Height: srcH}, nil
+		}
+		return e.encodeH264Locked(e.softwareH264, srcW, srcH, src, quality, true)
+	}
+	if !ConsecutiveJPEGFallback(e.fails, jpegFallbackAfter) {
+		return Encoded{Codec: "h264", Buffering: true, Width: srcW, Height: srcH}, nil
+	}
+	e.usingJPEG = true
+	e.ladder.NoteSoftwareFailure(time.Now())
+	e.fallbackReason = "software H.264 failed: " + reason
+	diag.Errorf("encoder=jpeg falling back after consecutive H.264 failures: %s", reason)
+	if len(src) == 0 {
+		return Encoded{Codec: "jpeg", Buffering: true, Width: srcW, Height: srcH}, nil
+	}
+	return e.encodeJPEGLocked(srcW, srcH, src, quality)
+}
+
 func (e *fallbackEncoder) ConvertPath() string {
 	e.mu.Lock()
-	enc := e.activeH264()
-	e.mu.Unlock()
-	return EncoderConvertPath(enc)
+	defer e.mu.Unlock()
+	if e.zeroCopyFailed && !e.gpuConvertOff {
+		path := EncoderConvertPath(e.activeH264())
+		if path == ConvertGPUZeroCopy {
+			return "GPU"
+		}
+		return path
+	}
+	if e.gpuConvertOff {
+		return "CPU"
+	}
+	return EncoderConvertPath(e.activeH264())
 }
 
 func (e *fallbackEncoder) LastConvertNs() int64 {
@@ -291,6 +509,12 @@ func (e *fallbackEncoder) ResetFallback() {
 	e.reason = ""
 	e.h264MaxWidth = 0
 	e.ladder.Reset()
+	e.fallbackReason = ""
+	e.zeroCopyFailed = false
+	e.gpuConvertOff = false
+	e.needKeyframe = true
+	e.pendingStepDown = false
+	e.stallSince = time.Time{}
 	e.mu.Unlock()
 	if e.hardware != nil {
 		e.hardware.RequestKeyframe()
@@ -374,19 +598,30 @@ func (e *fallbackEncoder) encodeH264Locked(encoder Encoder, srcW, srcH int, src 
 	if e.bitrateScale > 0 {
 		setEncoderBitrateScale(encoder, e.bitrateScale)
 	}
+	if e.pendingStepDown {
+		return e.stepDownLocked(encoder, srcW, srcH, src, quality)
+	}
 	out, err := encoder.Encode(width, height, bgra, quality)
 	if err == nil && out.Buffering {
-		e.fails = 0
-		return out, nil
+		return e.noteBufferingLocked(encoder, width, height, "encoder buffering")
 	}
 	if err == errNeedMoreInput {
-		e.fails = 0
-		return Encoded{Codec: "h264", Buffering: true, Width: width, Height: height}, nil
+		return e.noteBufferingLocked(encoder, width, height, "h264 buffering")
 	}
 	if err == nil && len(out.Bytes) > 0 {
-		e.fails = 0
-		e.reason = ""
-		return out, nil
+		if !out.JPEG && e.keyframeRequiredLocked(encoder) && !packetHasCompleteIDR(out.Bytes) {
+			e.fails++
+			e.reason = "keyframe missing IDR+SPS+PPS"
+			e.fallbackReason = e.reason
+			diag.Errorf("h264 encode failed consecutive=%d: %s", e.fails, e.reason)
+			e.needKeyframe = true
+			encoder.RequestKeyframe()
+			if e.shouldStepDownLocked() {
+				return e.stepDownLocked(encoder, srcW, srcH, src, quality)
+			}
+			return Encoded{Codec: encoder.Codec(), Buffering: true, Width: width, Height: height}, nil
+		}
+		return e.acceptOutputLocked(out)
 	}
 	e.fails++
 	if err != nil {
@@ -406,35 +641,7 @@ func (e *fallbackEncoder) encodeH264Locked(encoder Encoder, srcW, srcH int, src 
 		}
 	}
 	if !e.usingSoftware && ConsecutiveHardwareFallback(e.fails, hardwareFallbackAfter) {
-		if e.ladder.AllowOtherHW && e.otherHW != nil && e.ladder.Rung == RungMatchedHWCPU {
-			diag.Errorf("falling back after matched hardware failure: %s", e.reason)
-			e.ladder.NoteMatchedHWFailure()
-			e.fails = 0
-			e.otherHW.RequestKeyframe()
-			return e.encodeH264Locked(e.otherHW, srcW, srcH, src, quality, true)
-		}
-		if e.softwareH264 != nil {
-			diag.Errorf("encoder=sw-h264 falling back from hardware H.264 to software H.264: %s", e.reason)
-			if e.ladder.Rung == RungOtherHWCPU {
-				e.ladder.NoteOtherHWFailure()
-			} else {
-				e.ladder.NoteMatchedHWFailure()
-				if e.ladder.Rung == RungOtherHWCPU {
-					e.ladder.NoteOtherHWFailure()
-				}
-			}
-			e.usingSoftware = true
-			e.fails = 0
-			e.softwareH264.RequestKeyframe()
-			setEncoderLowData(e.softwareH264, e.lowData)
-			if e.fps > 0 {
-				setEncoderFPS(e.softwareH264, e.fps)
-			}
-			if e.bitrateScale > 0 {
-				setEncoderBitrateScale(e.softwareH264, e.bitrateScale)
-			}
-			return e.encodeH264Locked(e.softwareH264, srcW, srcH, src, quality, true)
-		}
+		return e.stepDownLocked(encoder, srcW, srcH, src, quality)
 	}
 	if !ConsecutiveJPEGFallback(e.fails, jpegFallbackAfter) {
 		return Encoded{Codec: encoder.Codec(), Buffering: true, Width: width, Height: height}, nil
@@ -447,11 +654,96 @@ func (e *fallbackEncoder) encodeH264Locked(encoder Encoder, srcW, srcH int, src 
 
 func (e *fallbackEncoder) RequestKeyframe() {
 	e.mu.Lock()
+	e.needKeyframe = true
 	encoder := e.activeH264()
 	e.mu.Unlock()
 	if encoder != nil {
 		encoder.RequestKeyframe()
 	}
+}
+
+func (e *fallbackEncoder) NoteCapture() {
+	e.mu.Lock()
+	e.capturedCount++
+	if e.watchStarted.IsZero() {
+		e.watchStarted = time.Now()
+	}
+	e.mu.Unlock()
+}
+
+func (e *fallbackEncoder) Watchdog() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.capturedCount == 0 || e.usingJPEG {
+		return false
+	}
+	anchor := e.lastOutputAt
+	if anchor.IsZero() {
+		anchor = e.watchStarted
+	}
+	if anchor.IsZero() || time.Since(anchor) < 1500*time.Millisecond {
+		return false
+	}
+	if e.encodedCount > 0 && e.capturedCount <= e.encodedCount {
+		return false
+	}
+	e.fallbackReason = "encode watchdog: captured frames advanced without output"
+	e.reason = e.fallbackReason
+	e.pendingStepDown = true
+	e.needKeyframe = true
+	diag.Printf("ladder watchdog step-down: captured=%d encoded=%d", e.capturedCount, e.encodedCount)
+	if enc := e.activeH264(); enc != nil {
+		enc.RequestKeyframe()
+	}
+	return true
+}
+
+func (e *fallbackEncoder) StepDown() {
+	e.mu.Lock()
+	e.pendingStepDown = true
+	e.needKeyframe = true
+	e.mu.Unlock()
+}
+
+func (e *fallbackEncoder) ResetEncoder() {
+	e.mu.Lock()
+	e.fails = 0
+	e.needKeyframe = true
+	e.pendingStepDown = false
+	e.stallSince = time.Time{}
+	hardware := e.hardware
+	software := e.softwareH264
+	other := e.otherHW
+	e.mu.Unlock()
+	for _, enc := range []Encoder{hardware, other, software} {
+		if enc == nil {
+			continue
+		}
+		if resetter, ok := enc.(interface{ ResetEncoder() }); ok {
+			resetter.ResetEncoder()
+		}
+		enc.RequestKeyframe()
+	}
+	diag.Printf("encoder reset after keyframe stall")
+}
+
+func (e *fallbackEncoder) FallbackReason() string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.fallbackReason != "" {
+		return e.fallbackReason
+	}
+	return e.reason
+}
+
+func (e *fallbackEncoder) ZeroCopyFailed() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.zeroCopyFailed
+}
+
+func (e *fallbackEncoder) TilePath() string {
+	return TilePathLabel(e.Path(), e.ConvertPath())
 }
 
 func (e *fallbackEncoder) Codec() string {

@@ -48,6 +48,58 @@ func EncoderConvertPath(enc Encoder) string {
 	return "CPU"
 }
 
+// FallbackReason is the short tooltip text for the last per-monitor fallback.
+func FallbackReason(enc Encoder) string {
+	if reporter, ok := enc.(interface{ FallbackReason() string }); ok {
+		return reporter.FallbackReason()
+	}
+	return ""
+}
+
+// TilePath is the per-monitor viewer label, e.g. "QSV · readback".
+func TilePath(enc Encoder) string {
+	if reporter, ok := enc.(interface{ TilePath() string }); ok {
+		if path := reporter.TilePath(); path != "" {
+			return path
+		}
+	}
+	return TilePathLabel(EncoderPath(enc), EncoderConvertPath(enc))
+}
+
+// NoteCapture records that a monitor produced a captured frame.
+func NoteCapture(enc Encoder) {
+	if noter, ok := enc.(interface{ NoteCapture() }); ok {
+		noter.NoteCapture()
+	}
+}
+
+// Watchdog steps the encoder down when capture advances without output.
+func Watchdog(enc Encoder) bool {
+	if watcher, ok := enc.(interface{ Watchdog() bool }); ok {
+		return watcher.Watchdog()
+	}
+	return false
+}
+
+// ResetEncoder rebuilds a stalled monitor encoder and requests an IDR.
+func ResetEncoder(enc Encoder) {
+	if resetter, ok := enc.(interface{ ResetEncoder() }); ok {
+		resetter.ResetEncoder()
+		return
+	}
+	if enc != nil {
+		enc.RequestKeyframe()
+	}
+}
+
+// ZeroCopyFailed reports whether this monitor already left the GPU zero-copy path.
+func ZeroCopyFailed(enc Encoder) bool {
+	if reporter, ok := enc.(interface{ ZeroCopyFailed() bool }); ok {
+		return reporter.ZeroCopyFailed()
+	}
+	return false
+}
+
 // EncoderConvertNs is the last BGRA→NV12 convert duration when the encoder reports it.
 func EncoderConvertNs(enc Encoder) int64 {
 	if reporter, ok := enc.(interface{ LastConvertNs() int64 }); ok {
