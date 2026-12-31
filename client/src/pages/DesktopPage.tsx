@@ -1,9 +1,10 @@
 import RFB from "@novnc/novnc";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { useLocation } from "react-router-dom";
 import { api, archiveRawUrl } from "../api";
 import { AudioMixer, DEFAULT_MIXER, type MixerState } from "../components/AudioMixer";
+import { RdChip, RdIcon } from "../components/RdChip";
 import { useDesktopSession } from "../components/DesktopSessionContext";
 import { useHostPicker } from "../components/HostPicker";
 import { useHosts } from "../components/HostContext";
@@ -15,7 +16,7 @@ import { createReconnectController, VIEWER_REPLACED_MESSAGE, type ReconnectContr
 import { remoteDesktopProgressDetail } from "../webrtcTransport";
 import { closeDesktopAudio, desktopAudioState, subscribeDesktopAudioState, unlockDesktopAudio } from "../desktopAudio";
 import { primaryMonitorId, shouldShowUnmutePrompt } from "../desktopInput";
-import { BOTTOM_MARGIN_PRESET_PX, MIXER_SLIDER_DEBOUNCE_MS, PROBLEM_PILL_HOLD_MS, STREAMER_UPDATE_NOTICE, VIEWER_CANVAS_CLASS, ZOOM_ENCODE_DEBOUNCE_MS, activeMonitorTileClass, canRefreshDisplays, clampBottomMargin, desktopScrollRoomPx, formatLiveStats, formatMonitorDisplayName, formatMonitorTileLabel, formatMonitorTileTooltip, holdLastDecodedFrame, holdMixerControls, holdProblemPills, isTypingTarget, liveViewerStatusLabel, mixerControlHeld, mixerDeltaMessages, mixerSliderOnlyChange, monitorPickerVisible, nativeCanvasHidden, playerFitSize, readClickToTrack, sideBySideLayoutVisible, streamerNeedsUpdate, viewerProblemPills, vncLiveStats, vncSingleMonitorNote, webrtcViewerUsesCrop, writeClickToTrack, type ProblemPill } from "../desktopUi";
+import { BOTTOM_MARGIN_PRESET_PX, MIXER_SLIDER_DEBOUNCE_MS, PROBLEM_PILL_HOLD_MS, STREAMER_UPDATE_NOTICE, VIEWER_CANVAS_CLASS, ZOOM_ENCODE_DEBOUNCE_MS, activeMonitorTileClass, canRefreshDisplays, clampBottomMargin, desktopScrollRoomPx, formatLiveStats, formatMonitorDisplayName, formatMonitorTileLabel, formatMonitorTileTooltip, holdLastDecodedFrame, holdMixerControls, holdProblemPills, isTypingTarget, liveViewerStatusLabel, mixerControlHeld, mixerDeltaMessages, mixerSliderOnlyChange, monitorPickerVisible, nativeCanvasHidden, playerFitSize, playerSizeAtWidth, readClickToTrack, resizedPlayerSize, sideBySideLayoutVisible, streamerNeedsUpdate, viewerProblemPills, vncLiveStats, vncSingleMonitorNote, webrtcViewerUsesCrop, writeClickToTrack, type ProblemPill } from "../desktopUi";
 import { clampZoom } from "../desktopView";
 import { featureFlags, readFeatureFlagsFromSearch } from "../featureFlags";
 import {
@@ -36,7 +37,6 @@ import { shouldPauseDecodeWhileAway } from "../keepSession";
 import { viewerIsBackgrounded } from "../visibilitySession";
 import { isConsoleInputTarget } from "../floatConsole";
 import { decodeCatchingUp } from "../webrtcLiveness";
-import { withHostParam } from "../hostQuery";
 import {
   formatHotkey,
   hotkeyFromEvent,
@@ -95,6 +95,17 @@ interface VncProgress {
 
 type SessionStatus = "Idle" | "Connecting" | "Live" | "Stalled" | "Disconnected";
 type Engine = "webrtc" | "vnc";
+
+type PlayerDrag = {
+  pointerId: number;
+  startX: number;
+  lastX: number;
+  startWidth: number;
+  fit: { width: number; height: number };
+  aspect: number;
+  dual: boolean;
+  frame: number;
+};
 
 function scrollOffsetAbove(el: HTMLElement): number {
   for (let node = el.parentElement; node; node = node.parentElement) {
@@ -206,11 +217,12 @@ export function DesktopPage({
   const [viewportHeight, setViewportHeight] = useState(() => (typeof window === "undefined" ? 800 : window.innerHeight));
   const [viewerZoom, setViewerZoom] = useState(1);
   const [stageBox, setStageBox] = useState({ width: 0, height: 0 });
-  const [viewBarHeight, setViewBarHeight] = useState(0);
   const [stageTop, setStageTop] = useState(0);
+  const [playerWidthPref, setPlayerWidthPref] = useState(0);
+  const [dualWidthPref, setDualWidthPref] = useState(0);
+  const playerDragRef = useRef<PlayerDrag | null>(null);
   const topBarRef = useRef<HTMLDivElement | null>(null);
-  const theaterPlayer = theaterMode && !mobile;
-  const playerAvailableHeight = Math.max(160, viewportHeight - (theaterPlayer ? stageTop : viewBarHeight) - clampBottomMargin(bottomMargin));
+  const playerAvailableHeight = Math.max(160, viewportHeight - stageTop - clampBottomMargin(bottomMargin));
   const [videoSize, setVideoSize] = useState({ width: 0, height: 0 });
   const [problemPills, setProblemPills] = useState<ProblemPill[]>([]);
   const problemClearRef = useRef<Record<string, number>>({});
@@ -251,7 +263,6 @@ export function DesktopPage({
   const qualityTouched = useRef(false);
   const [preview, setPreview] = useState(true);
   const [previewCache, setPreviewCache] = useState<CachedCapture | null>(null);
-  const [previewBusy, setPreviewBusy] = useState(false);
   const [controlsOpen, setControlsOpen] = useState(false);
   const [landscapePillDimmed, setLandscapePillDimmed] = useState(false);
   const mobilePrimaryApplied = useRef(false);
@@ -453,6 +464,8 @@ export function DesktopPage({
         }
       }
       if (typeof prefs.splitRatio === "number") setSplitRatio(clampSplitRatio(prefs.splitRatio));
+      if (typeof prefs.playerWidth === "number") setPlayerWidthPref(Math.max(0, Math.round(prefs.playerWidth)));
+      if (typeof prefs.dualWidth === "number") setDualWidthPref(Math.max(0, Math.round(prefs.dualWidth)));
       if (prefs.fitMode === "width" || prefs.fitMode === "window") setFitMode(prefs.fitMode);
       if (prefs.bottomMargin != null) setBottomMargin(clampBottomMargin(prefs.bottomMargin));
       prefsReadyRef.current = true;
@@ -1241,22 +1254,6 @@ export function DesktopPage({
     );
   }, [persist, status, selected?.id, selected?.name, monitors, monitor, mixer, localMuted, viewOnly, engine, layout, liveStats?.streamerHash, liveStats?.streamerVersion, sessionId]);
 
-  const loadPreview = async () => {
-    if (!selected) return;
-    setPreview(true);
-    setPreviewBusy(true);
-    try {
-      const cache = await api<{ latest: CachedCapture | null }>(`/api/hosts/${selected.id}/screenshots/cache`);
-      if (cache.latest) {
-        setPreviewCache(cache.latest);
-        return;
-      }
-      await grabScreenshot();
-    } finally {
-      setPreviewBusy(false);
-    }
-  };
-
   const orderedMonitors = useMemo(() => sortMonitorsByPhysical(monitors), [monitors]);
   const previewMonitors = previewCache?.metadata?.monitors ?? [];
   const selectedMonitor = orderedMonitors.find((item) => item.id === monitor);
@@ -1281,7 +1278,6 @@ export function DesktopPage({
 
   const sideBySide = layout === "side" && monitor === "all" && monitors.length > 1;
   const nativeTiles = layout === "native" && monitor === "all" && monitors.length > 1 && engine === "webrtc";
-  const popoutHref = selected ? withHostParam("/desktop", selected.id, { popout: "1" }) : "/desktop?popout=1";
   const monitorBoxes = orderedMonitors;
   const canDisconnect = Boolean(sessionId) || connecting || status === "Live" || status === "Stalled";
   const frozen = status === "Disconnected";
@@ -1376,16 +1372,6 @@ export function DesktopPage({
     holdVisibleFrame();
   }, [mixerOpen, wideViewport]);
 
-  useEffect(() => {
-    const node = topBarRef.current;
-    if (!node) return;
-    const measure = () => setViewBarHeight(node.offsetHeight);
-    measure();
-    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
-    observer?.observe(node);
-    return () => observer?.disconnect();
-  }, [mobile]);
-
   const measureStageTop = useCallback(() => {
     const node = stageRef.current;
     if (!node) return;
@@ -1393,13 +1379,21 @@ export function DesktopPage({
   }, []);
 
   useLayoutEffect(() => {
-    if (theaterPlayer) measureStageTop();
+    if (!mobile) measureStageTop();
   });
 
   useEffect(() => {
     window.addEventListener("resize", measureStageTop);
     return () => window.removeEventListener("resize", measureStageTop);
   }, [measureStageTop]);
+
+  useEffect(() => {
+    const node = topBarRef.current;
+    if (!node || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => measureStageTop());
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [mobile, measureStageTop]);
 
   useEffect(() => {
     const node = pageRef.current;
@@ -1412,6 +1406,7 @@ export function DesktopPage({
     };
     const measureSoon = () => {
       measure();
+      measureStageTop();
       window.requestAnimationFrame(measure);
     };
     measureSoon();
@@ -1490,6 +1485,64 @@ export function DesktopPage({
   const showSideBySide = sideBySideLayoutVisible({ sideBySide, status, hasFrame });
   const showNativeTiles = nativeTiles && (live || status === "Stalled" || status === "Connecting" || connecting || (status === "Disconnected" && hasFrame));
   const hideNativeCanvas = nativeCanvasHidden({ sideBySide: sideBySide || nativeTiles, showPreview });
+
+  const singleStageView = !mobile && (monitor !== "all" || orderedMonitors.length <= 1);
+  const stageAspect = singleStageView
+    ? (videoSize.width || selectedMonitor?.width || orderedMonitors[0]?.width || 16) / (videoSize.height || selectedMonitor?.height || orderedMonitors[0]?.height || 9)
+    : combinedMonitorAspect(orderedMonitors) || 16 / 9;
+  const stageFit = playerFitSize({ containerWidth: stageBox.width || 1280, availableHeight: playerAvailableHeight, aspect: stageAspect });
+  const stageSize = resizedPlayerSize({ fit: stageFit, aspect: stageAspect, requestedWidth: singleStageView ? playerWidthPref : dualWidthPref });
+  const playerCustomized = (singleStageView ? playerWidthPref : dualWidthPref) > 0;
+
+  const startPlayerResize = (event: PointerEvent<HTMLButtonElement>) => {
+    const stage = stageRef.current;
+    if (!stage || event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    playerDragRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      lastX: event.clientX,
+      startWidth: stage.getBoundingClientRect().width,
+      fit: stageFit,
+      aspect: stageAspect,
+      dual: !singleStageView,
+      frame: 0,
+    };
+    stage.classList.add("is-resizing");
+  };
+  const movePlayerResize = (event: PointerEvent<HTMLButtonElement>) => {
+    const drag = playerDragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    drag.lastX = event.clientX;
+    if (drag.frame) return;
+    drag.frame = window.requestAnimationFrame(() => {
+      drag.frame = 0;
+      const stage = stageRef.current;
+      if (!stage) return;
+      const size = playerSizeAtWidth({ width: drag.startWidth + drag.lastX - drag.startX, fit: drag.fit, aspect: drag.aspect });
+      stage.style.width = `${size.width}px`;
+      stage.style.height = `${size.height}px`;
+    });
+  };
+  const endPlayerResize = (event: PointerEvent<HTMLButtonElement>) => {
+    const drag = playerDragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    playerDragRef.current = null;
+    if (drag.frame) window.cancelAnimationFrame(drag.frame);
+    stageRef.current?.classList.remove("is-resizing");
+    if (drag.lastX === drag.startX) return;
+    const size = playerSizeAtWidth({ width: drag.startWidth + drag.lastX - drag.startX, fit: drag.fit, aspect: drag.aspect });
+    if (drag.dual) setDualWidthPref(size.width);
+    else setPlayerWidthPref(size.width);
+    if (selected?.id) void saveViewerPrefs(selected.id, drag.dual ? { dualWidth: size.width } : { playerWidth: size.width });
+  };
+  const resetPlayerSize = () => {
+    if (singleStageView) setPlayerWidthPref(0);
+    else setDualWidthPref(0);
+    if (selected?.id) void saveViewerPrefs(selected.id, singleStageView ? { playerWidth: 0 } : { dualWidth: 0 });
+  };
 
   return (
     <div ref={pageRef} className={`desktop-page flex flex-col ${mobile ? "h-full min-h-0 gap-2" : `gap-2 desktop-page-scroll rd-player-first fit-width ${popout || theaterMode ? "h-full" : ""} ${theaterMode ? "rd-theater" : ""}`} ${mixerOpen && wideViewport && !mobile ? "rd-mixer-docked" : ""}`}>
@@ -1646,237 +1699,88 @@ export function DesktopPage({
         </div>
       ) : (
       <div ref={topBarRef} className="rd-top-bar desktop-toolbar flex flex-wrap items-center gap-1.5">
-        {monitors.length > 0 ? (
-          <button className={`monitor-box ${monitor === "all" ? "monitor-box-active" : ""}`} onClick={() => setMonitor("all")}>
-            <div className="text-xs font-semibold">All</div>
-            <div className="text-[10px] text-[var(--muted)]">{monitors.length} displays</div>
-          </button>
+        {canDisconnect ? (
+          <RdChip icon="power" label="Disconnect" onClick={() => void disconnect()} />
         ) : (
-          <div className="text-xs text-[var(--muted)]">
-            {detecting
-              ? "Detecting displays…"
-              : monitorPickerVisible({ online: Boolean(selected?.status?.online), live, connecting, monitorCount: monitors.length })
-                ? "Detecting displays…"
-                : "Displays load when the PC is online"}
-          </div>
+          <RdChip icon="power" label="Connect" accent disabled={!selected || connecting} onClick={() => void connect()} />
         )}
-        {monitorBoxes.map((item) => (
-          <button
-            key={item.id}
-            className={`monitor-box ${monitor === item.id ? "monitor-box-active" : ""}`}
-            onClick={() => setMonitor(item.id)}
-          >
-            <div className="text-xs font-semibold">
-              {monitorButtonLabel(item, monitors.findIndex((row) => row.id === item.id))}
-            </div>
-            <div className="text-[10px] text-[var(--muted)]">
-              {item.width}×{item.height}
-            </div>
-          </button>
-        ))}
-        <button className="btn text-xs" onClick={() => void detectMonitors()} disabled={!canRefreshDisplays({ online: Boolean(selected?.status?.online), live, connecting }) || detecting}>
-          {detecting ? "Refreshing…" : "Refresh displays"}
-        </button>
-        {monitors.length > 1 ? (
-          <div className="inline-flex overflow-hidden rounded-lg border border-[var(--line)]">
-            <button className={`px-3 py-1.5 text-sm ${layout === "side" ? "bg-[#1b2733] text-white" : "text-[var(--muted)]"}`} onClick={() => setLayout("side")}>
-              Side-by-side
-            </button>
-            <button className={`px-3 py-1.5 text-sm ${layout === "native" ? "bg-[#1b2733] text-white" : "text-[var(--muted)]"}`} onClick={() => setLayout("native")}>
-              Native layout
-            </button>
-          </div>
-        ) : null}
-        {featureFlags().viewerPriority ? (
-          <div className="inline-flex flex-wrap items-center gap-1" role="group" aria-label="Priority monitor">
-            <span className="text-xs text-[var(--muted)]">Priority</span>
-            {(["auto", "follow", "pin"] as PriorityMode[]).map((mode) => (
-              <button
-                key={mode}
-                className={`rounded border border-[var(--line)] px-2 py-1 text-xs ${priorityMode === mode ? "bg-[#1b2733] text-white" : "text-[var(--muted)]"}`}
-                onClick={() => setPriorityMode(mode)}
-              >
-                {priorityModeLabel(mode)}
-              </button>
-            ))}
-          </div>
-        ) : null}
-        <button
-          className="btn text-xs"
+        <RdChip
+          icon="refresh"
+          label="Refresh"
+          title="Refresh displays"
+          disabled={!canRefreshDisplays({ online: Boolean(selected?.status?.online), live, connecting }) || detecting}
+          onClick={() => void detectMonitors()}
+        />
+        <RdChip
+          icon="zoomMode"
+          label="Zoom mode"
+          pressed={zoomMode}
+          title="On: plain wheel zooms the player. Off: the wheel scrolls the page. Ctrl+wheel always zooms."
+          onClick={() => setZoomMode((prev) => !prev)}
+        />
+        <RdChip icon="zoomIn" label="Zoom in" onClick={() => bumpViewerZoom(1)} />
+        <RdChip icon="zoomOut" label="Zoom out" onClick={() => bumpViewerZoom(-1)} />
+        <RdChip
+          icon="fit"
+          label="Fit"
+          pressed={fitMode === "window"}
+          title={fitMode === "window" ? "Fit to window" : "Fit to width"}
           onClick={() => {
             const next = fitMode === "window" ? "width" : "window";
             setFitMode(next);
             if (selected?.id) void saveViewerPrefs(selected.id, { fitMode: next, splitRatio });
           }}
-        >
-          {fitMode === "window" ? "Fit to window" : "Fit to width"}
-        </button>
-        <label className="flex items-center gap-1 text-xs text-[var(--muted)]">
-          Bottom margin
-          <input
-            className="input w-16"
-            type="number"
-            min={0}
-            max={300}
-            value={bottomMargin}
-            onChange={(event) => {
-              const next = clampBottomMargin(event.target.value);
-              setBottomMargin(next);
-              if (selected?.id) void saveViewerPrefs(selected.id, { bottomMargin: next, splitRatio, fitMode });
-            }}
-          />
-          <button
-            type="button"
-            className="btn text-xs"
-            onClick={() => {
-              setBottomMargin(BOTTOM_MARGIN_PRESET_PX);
-              if (selected?.id) void saveViewerPrefs(selected.id, { bottomMargin: BOTTOM_MARGIN_PRESET_PX, splitRatio, fitMode });
-            }}
-          >
-            2 in
-          </button>
-        </label>
-        <button className="btn" onClick={() => void loadPreview()} disabled={!selected || previewBusy}>
-          {previewBusy ? "Loading preview…" : "Preview"}
-        </button>
-        <button className="btn" onClick={() => void grabScreenshot()} disabled={!selected || shotRunning}>
-          Grab Screenshot
-        </button>
-        <button className="btn" onClick={() => setMixerOpen(true)}>
-          Audio Mixer
-        </button>
-        {!popout ? (
-          <a className="btn" href={popoutHref} target="_blank" rel="noreferrer">
-            Pop out
-          </a>
-        ) : null}
-        {featureFlags().pipVideo ? (
-          <button
-            className="btn"
-            onClick={() => {
-              void webrtcRef.current?.requestPictureInPicture();
-            }}
-          >
-            Pop-out (PiP)
-          </button>
-        ) : null}
-        <button
-          className="btn"
+        />
+        <RdChip
+          icon="fullscreen"
+          label="Fullscreen"
           onClick={() => {
             const node = stageRef.current;
             if (!node) return;
             if (document.fullscreenElement) void document.exitFullscreen();
             else void node.requestFullscreen();
           }}
-        >
-          Fullscreen
-        </button>
-        <label className="inline-flex items-center gap-1.5 whitespace-nowrap text-xs text-[var(--muted)]">
-          Quality
-          <select
-            className="input w-20"
-            value={quality}
-            onChange={(e) => {
-              qualityTouched.current = true;
-              setQuality(Number(e.target.value));
-            }}
-          >
-            {[1, 2, 3, 4, 5, 6, 7, 8, 9].map((value) => (
-              <option key={value} value={value}>
-                {value}
-              </option>
-            ))}
+        />
+        <label className="rd-chip rd-chip-field">
+          <RdIcon name="fps" />
+          <span>FPS</span>
+          <select className="input" value={fps} onChange={(e) => setFps(Number(e.target.value) === 60 ? 60 : 30)} aria-label="FPS">
+            <option value={30}>30</option>
+            <option value={60}>60</option>
           </select>
         </label>
-        <label className="inline-flex items-center gap-1.5 whitespace-nowrap text-xs text-[var(--muted)]">
-          FPS
-          <select
-            className="input w-24"
-            value={fps}
-            onChange={(e) => setFps(Number(e.target.value) === 60 ? 60 : 30)}
-          >
-            <option value={30}>30 FPS</option>
-            <option value={60}>60 FPS</option>
-          </select>
-        </label>
-        {audioSuspended ? (
-          <button
-            className="btn text-xs"
-            onClick={() => {
-              unlockDesktopAudio();
-              setAudioSuspended(shouldShowUnmutePrompt(desktopAudioState()));
-            }}
-          >
-            Click to unmute audio
-          </button>
-        ) : live || status === "Stalled" ? (
-          <button
-            className="btn text-xs"
-            onClick={() => {
-              const next = !localMuted;
-              setLocalMuted(next);
-              webrtcRef.current?.setLocalMuted(next);
-            }}
-          >
-            {localMuted ? "Unmute" : "Mute"}
-          </button>
-        ) : null}
-          <button className="btn text-xs" type="button" onClick={() => bumpViewerZoom(-1)}>
-            Zoom out
-          </button>
-          <button className="btn text-xs" type="button" onClick={() => bumpViewerZoom(1)}>
-            Zoom in
-          </button>
-          <button
-            className="btn text-xs"
-            type="button"
-            onClick={() => {
-              holdVisibleFrame();
-              setViewerZoom(1);
-              requestZoomKeyframe(selectedMonitorIndex);
-            }}
-          >
-            Reset zoom
-          </button>
-          <button
-            className={`btn text-xs ${zoomMode ? "btn-accent" : ""}`}
-            type="button"
-            aria-pressed={zoomMode}
-            title="On: plain wheel zooms the player. Off: the wheel scrolls the page. Ctrl+wheel always zooms."
-            onClick={() => setZoomMode((prev) => !prev)}
-          >
-            Zoom mode {zoomMode ? "on" : "off"}
-          </button>
-        <>
-          <span className={`status-pill ${catchingUp ? "status-pill-catching" : live ? "status-pill-live" : showPreview ? "status-pill-preview" : `status-pill-${status.toLowerCase()}`}`}>
-            {liveViewerStatusLabel({
-              live,
-              catchingUp,
-              engine,
-              transport,
-              status,
-              showPreview,
-              replacedByViewer,
-              replacedMessage: VIEWER_REPLACED_MESSAGE,
-            })}
+        {monitorBoxes.map((item, index) => (
+          <RdChip
+            key={item.id}
+            icon="display"
+            label={`Display ${index + 1}`}
+            title={`${monitorButtonLabel(item, index)} · ${item.width}×${item.height}`}
+            pressed={monitor === item.id}
+            onClick={() => setMonitor(item.id)}
+          />
+        ))}
+        {monitors.length === 0 ? (
+          <span className="text-xs text-[var(--muted)]">
+            {detecting
+              ? "Detecting displays…"
+              : monitorPickerVisible({ online: Boolean(selected?.status?.online), live, connecting, monitorCount: monitors.length })
+                ? "Detecting displays…"
+                : "Displays load when the PC is online"}
           </span>
-          {(live || status === "Stalled") && liveStats ? <span className={`status-pill ${catchingUp ? "status-pill-catching" : "status-pill-live"}`}>{formatLiveStats(liveStats.fps, liveStats.mbps, liveStats.codec ?? "JPEG", liveStats)}</span> : null}
-          {(live || status === "Stalled") ? problemPills.map((pill) => (
-            <span key={pill.id} className="status-pill status-pill-problem" title={pill.title}>{pill.label}</span>
-          )) : null}
-          {streamerNeedsUpdate(labStreamerHash, liveStats?.streamerHash) ? <span className="text-xs text-[var(--muted)]">{STREAMER_UPDATE_NOTICE}</span> : null}
-          {(streamerLocked ?? device?.locked) || device?.lidClosed || device?.displayOff || captureWarning ? (
-            <span className="text-xs text-[var(--muted)]">
-              {(streamerLocked ?? device?.locked) ? "This PC is locked. " : ""}
-              {device?.lidClosed ? "The laptop lid is closed. " : ""}
-              {device?.displayOff && !device?.lidClosed ? "The display is off. " : ""}
-              {captureWarning ? `${captureWarning} ` : ""}
-              {(streamerLocked ?? device?.locked) || device?.lidClosed || device?.displayOff
-                ? "Capture may stay black until the session is unlocked and the display is on."
-                : ""}
-            </span>
-          ) : null}
-        </>
+        ) : null}
+        {monitors.length > 1 ? (
+          <>
+            <RdChip icon="single" label="Single" pressed={monitor !== "all"} title="Show one display" onClick={() => setMonitor(primaryMonitorId(orderedMonitors))} />
+            <RdChip icon="dual" label="Dual" pressed={monitor === "all"} title="Show every display" onClick={() => setMonitor("all")} />
+          </>
+        ) : null}
+        {monitors.length > 1 && monitor === "all" ? (
+          <>
+            <RdChip label="Side-by-side" pressed={layout === "side"} onClick={() => setLayout("side")} />
+            <RdChip label="Native layout" pressed={layout === "native"} onClick={() => setLayout("native")} />
+          </>
+        ) : null}
+        <RdChip icon="mixer" label="Audio Mixer" onClick={() => setMixerOpen(true)} />
       </div>
       )}
       {mobile && controlsOpen ? portalMobileSheet(
@@ -1995,21 +1899,7 @@ export function DesktopPage({
       <div
         ref={stageRef}
         className={`${mobile ? "panel" : ""} desktop-stage relative flex min-h-0 flex-1 flex-col overflow-hidden ${mobile ? "" : fitMode === "window" ? "desktop-stage-fit-window desktop-stage-fit-width" : "desktop-stage-fit-width"} ${!mobile && (monitor !== "all" || orderedMonitors.length <= 1) ? "desktop-stage-single" : ""} ${live ? "desktop-live" : "desktop-preview"}`}
-        style={
-          !mobile && (monitor !== "all" || orderedMonitors.length <= 1)
-            ? (() => {
-                const videoWidth = videoSize.width || selectedMonitor?.width || orderedMonitors[0]?.width || 16;
-                const videoHeight = videoSize.height || selectedMonitor?.height || orderedMonitors[0]?.height || 9;
-                const fitted = playerFitSize({ containerWidth: stageBox.width || 1280, availableHeight: playerAvailableHeight, aspect: videoWidth / videoHeight });
-                return { width: fitted.width, height: fitted.height, marginLeft: "auto", marginRight: "auto" };
-              })()
-            : !mobile
-              ? (() => {
-                  const fitted = playerFitSize({ containerWidth: stageBox.width || 1280, availableHeight: playerAvailableHeight, aspect: combinedMonitorAspect(orderedMonitors) || 16 / 9 });
-                  return { width: fitted.width, height: fitted.height, marginLeft: "auto", marginRight: "auto" };
-                })()
-              : undefined
-        }
+        style={!mobile ? { width: stageSize.width, height: stageSize.height, marginLeft: "auto", marginRight: "auto" } : undefined}
         onClick={() => {
           if (landscapeTheater) setLandscapePillDimmed((prev) => !prev);
         }}
@@ -2045,7 +1935,7 @@ export function DesktopPage({
               <div className="relative min-h-[240px] min-w-[280px] flex-1 overflow-hidden rounded border border-[#3d4b61] bg-[#10161f]">
                 <div className="absolute left-2 top-2 z-10 rounded bg-black/60 px-2 py-0.5 text-[10px]">Preview · Disconnected</div>
                 <div className="flex h-full items-center justify-center px-4 text-center text-sm text-[var(--muted)]">
-                  {previewBusy ? "Loading monitor preview…" : "No cached screenshot yet. Press Preview."}
+                  No cached screenshot yet. Use Grab Screenshot.
                 </div>
               </div>
             )}
@@ -2342,50 +2232,122 @@ export function DesktopPage({
             <span className="status-pill status-pill-disconnected">Disconnected — last frame</span>
           </div>
         ) : null}
+        {!mobile ? (
+          <div className="rd-stage-overlay">
+            <div className="rd-overlay-tl">
+              {showPreview ? null : (
+                <span className={`status-pill ${catchingUp ? "status-pill-catching" : live ? "status-pill-live" : `status-pill-${status.toLowerCase()}`}`}>
+                  {liveViewerStatusLabel({
+                    live,
+                    catchingUp,
+                    engine,
+                    transport,
+                    status,
+                    showPreview,
+                    replacedByViewer,
+                    replacedMessage: VIEWER_REPLACED_MESSAGE,
+                  })}
+                </span>
+              )}
+              {(live || status === "Stalled") && liveStats ? <span className={`status-pill ${catchingUp ? "status-pill-catching" : "status-pill-live"}`}>{formatLiveStats(liveStats.fps, liveStats.mbps, liveStats.codec ?? "JPEG", liveStats)}</span> : null}
+              {audioSuspended ? (
+                <button
+                  type="button"
+                  className="rd-chip is-accent"
+                  onClick={() => {
+                    unlockDesktopAudio();
+                    setAudioSuspended(shouldShowUnmutePrompt(desktopAudioState()));
+                  }}
+                >
+                  Click to unmute audio
+                </button>
+              ) : null}
+              {streamerNeedsUpdate(labStreamerHash, liveStats?.streamerHash) ? <span className="text-xs text-[var(--muted)]">{STREAMER_UPDATE_NOTICE}</span> : null}
+              {(streamerLocked ?? device?.locked) || device?.lidClosed || device?.displayOff || captureWarning ? (
+                <span className="text-xs text-[var(--muted)]">
+                  {(streamerLocked ?? device?.locked) ? "This PC is locked. " : ""}
+                  {device?.lidClosed ? "The laptop lid is closed. " : ""}
+                  {device?.displayOff && !device?.lidClosed ? "The display is off. " : ""}
+                  {captureWarning ? `${captureWarning} ` : ""}
+                  {(streamerLocked ?? device?.locked) || device?.lidClosed || device?.displayOff
+                    ? "Capture may stay black until the session is unlocked and the display is on."
+                    : ""}
+                </span>
+              ) : null}
+            </div>
+            <div className="rd-overlay-tr">
+              {(live || status === "Stalled") ? problemPills.map((pill) => (
+                <span key={pill.id} className="status-pill status-pill-problem" title={pill.title}>{pill.label}</span>
+              )) : null}
+            </div>
+            <div className="rd-overlay-br" onClick={(event) => event.stopPropagation()}>
+              {playerCustomized ? (
+                <RdChip label="Reset size" title="Return the player to its automatic size" onClick={resetPlayerSize} />
+              ) : null}
+              <button
+                type="button"
+                className="rd-resize-handle"
+                aria-label="Resize player"
+                title="Drag to resize. Double-click to reset."
+                onPointerDown={startPlayerResize}
+                onPointerMove={movePlayerResize}
+                onPointerUp={endPlayerResize}
+                onPointerCancel={endPlayerResize}
+                onDoubleClick={resetPlayerSize}
+              />
+            </div>
+          </div>
+        ) : null}
       </div>
       {!mobile ? (
       <div className="rd-remote-bar desktop-toolbar flex flex-wrap items-center gap-1.5">
-        <div className="engine-toggle" role="group" aria-label="Remote Desktop engine">
-          <button className={engine === "webrtc" ? "active" : ""} onClick={() => setEngine("webrtc")}>
-            WebRTC
-          </button>
-          <button className={engine === "vnc" ? "active" : ""} onClick={() => setEngine("vnc")}>
-            VNC
-          </button>
-        </div>
-        <button className="btn btn-accent" onClick={() => void connect()} disabled={!selected || connecting}>
-          Connect
-        </button>
-        <button className="btn" onClick={() => void disconnect()} disabled={!canDisconnect}>
-          Disconnect
-        </button>
-        <button className="btn" onClick={() => setClipboardOpen((prev) => !prev)}>
-          Clipboard
-        </button>
-        <span className={`status-pill ${viewOnly ? "status-pill-view" : "status-pill-control"}`}>
-          {viewOnly ? "View-Only" : "Control Active"}
-        </span>
-        <label className="flex items-center gap-2 text-sm text-[var(--muted)]">
-          <input type="checkbox" checked={viewOnly} onChange={(e) => setViewOnly(e.target.checked)} />
-          View-Only
+        <label className="rd-chip rd-chip-field">
+          <RdIcon name="quality" />
+          <span>Quality</span>
+          <select
+            className="input"
+            value={quality}
+            aria-label="Quality"
+            onChange={(e) => {
+              qualityTouched.current = true;
+              setQuality(Number(e.target.value));
+            }}
+          >
+            {[1, 2, 3, 4, 5, 6, 7, 8, 9].map((value) => (
+              <option key={value} value={value}>
+                {value}
+              </option>
+            ))}
+          </select>
         </label>
-        <label className="flex items-center gap-2 text-sm text-[var(--muted)]" title={clickToTrack ? "Click screen to track" : "Live hover tracking"}>
-          <input
-            type="checkbox"
-            checked={clickToTrack}
-            onChange={(e) => setClickToTrack(e.target.checked)}
-          />
-          Click to track
-        </label>
-        {!viewOnly ? (
-          <span className="status-pill status-pill-control">{clickToTrack ? "Click screen to track" : "Live hover tracking"}</span>
-        ) : null}
-        <button className="btn text-xs" onClick={() => setRecordingHotkey(true)} title="Click, then press a new shortcut">
-          {recordingHotkey ? "Press shortcut…" : `Toggle ${formatHotkey(hotkey)}`}
-        </button>
-        <button className="btn" onClick={() => rfbRef.current?.sendCtrlAltDel()} disabled={viewOnly || status !== "Live"}>
-          Ctrl+Alt+Del
-        </button>
+        <RdChip icon="camera" label="Grab Screenshot" disabled={!selected || shotRunning} onClick={() => void grabScreenshot()} />
+        <RdChip icon="clipboard" label="Clipboard" pressed={clipboardOpen} onClick={() => setClipboardOpen((prev) => !prev)} />
+        <RdChip icon="keyboard" label="Ctrl+Alt+Del" disabled={viewOnly || status !== "Live"} onClick={() => rfbRef.current?.sendCtrlAltDel()} />
+        <RdChip
+          icon="keyboard"
+          label={recordingHotkey ? "Press shortcut…" : formatHotkey(hotkey)}
+          title="View-only shortcut. Click, then press a new one."
+          onClick={() => setRecordingHotkey(true)}
+        />
+        <RdChip
+          icon="cursor"
+          label="Click to track"
+          pressed={clickToTrack}
+          title={clickToTrack ? "Click screen to track" : "Live hover tracking"}
+          onClick={() => setClickToTrack((prev) => !prev)}
+        />
+        <RdChip icon="mic" label="Mic" pressed={mixer.captureMic} title="Capture the microphone" onClick={() => applyMixer({ ...mixer, captureMic: !mixer.captureMic })} />
+        <RdChip
+          icon="speaker"
+          label="Speaker mute"
+          pressed={localMuted}
+          onClick={() => {
+            const next = !localMuted;
+            setLocalMuted(next);
+            webrtcRef.current?.setLocalMuted(next);
+          }}
+        />
+        <RdChip icon="eye" label="View-Only" pressed={viewOnly} onClick={() => setViewOnly((prev) => !prev)} />
       </div>
       ) : null}
       {!mobile ? (
@@ -2398,7 +2360,7 @@ export function DesktopPage({
         <div className="desktop-bottom-margin" style={{ height: bottomMargin }} aria-hidden="true" />
       ) : null}
       {sideBySide && !mobile ? (
-        <p className="text-xs text-[var(--muted)]">
+        <p className="rd-hint text-xs text-[var(--muted)]">
           Side-by-side keeps every monitor visible without the Windows stagger. Switch back to Native layout for pixel-accurate placement, or pick a single display.
         </p>
       ) : null}
