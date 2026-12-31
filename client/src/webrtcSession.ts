@@ -20,6 +20,7 @@ import {
   shouldResyncOnVisible,
   shouldSkipVideoDraw,
   statsSnapshot,
+  decodeLagFrameThreshold,
   type MonitorDecodeState,
 } from "./webrtcLiveness";
 import { audioContextNeedsResume, desktopAudioContext, unlockDesktopAudio } from "./desktopAudio";
@@ -38,11 +39,20 @@ import { featureFlags, resolveViewerFeatureFlags, setFeatureFlags } from "./feat
 import { shouldBlockRemoteKeyboard } from "./floatConsole";
 import {
   RESUME_LIVENESS_GRACE_MS,
+  catchingUpCeilingDecision,
+  coalesceViewerResume,
+  emptyResumeCoalesce,
   jsWasFrozen,
+  noteResumeBackground,
+  shouldClearCatchingUp,
+  shouldCountReceivedFrame,
   shouldDropUntilLiveKeyframe,
   shouldPauseDecode,
+  shouldRetryPendingKeyframe,
+  shouldSuppressLagResync,
   viewerIsBackgrounded,
   visibilityResumeAction,
+  type ResumeCoalesceState,
 } from "./visibilitySession";
 import { readViewerAudioCounters } from "./webrtcAudio";
 import { AUDIO_WS_RETRY_MS, shouldRetryAudioSocket, webrtcViewerSocketUrl } from "./webrtcAudioChannel";
@@ -187,6 +197,12 @@ export async function attachWebrtcViewer(options: {
   let resumeGraceUntil = 0;
   let lastActivityAt = Date.now();
   let pendingResumeStall = false;
+  let droppedPreKey = 0;
+  let liveKeyframeDecoded = false;
+  let catchingUpSince = 0;
+  let lastForcedCatchUpAt = 0;
+  let pendingGapBaseline = false;
+  let resumeCoalesce: ResumeCoalesceState = emptyResumeCoalesce();
   const decodedByMonitor: Record<number, number> = {};
   const receivedByMonitor: Record<number, number> = {};
   const decodedTotalByMonitor: Record<number, number> = {};
@@ -302,15 +318,15 @@ export async function attachWebrtcViewer(options: {
     options.onFrame?.();
     if (!live) markLive(transport);
   };
-  const requestKeyframe = (monitorIndex?: number) => {
+  const requestKeyframe = (monitorIndex?: number, reason = "unspecified") => {
     const key = monitorIndex ?? -1;
     const now = Date.now();
     if (!shouldRequestKeyframe({ now, lastRequestAt: lastKeyframeAt.get(key) ?? 0, debounceMs: KEYFRAME_DEBOUNCE_MS })) {
       return;
     }
     lastKeyframeAt.set(key, now);
-    if (monitorIndex == null) sendControl({ type: "keyframe" });
-    else sendControl({ type: "keyframe", monitorIndex });
+    if (monitorIndex == null) sendControl({ type: "keyframe", reason });
+    else sendControl({ type: "keyframe", monitorIndex, reason });
   };
   const emitStats = (force = false) => {
     const now = Date.now();
@@ -357,7 +373,17 @@ export async function attachWebrtcViewer(options: {
       fps: lastFps,
     });
     if (laggingNow) catchingUp = true;
-    else if ((snapshot.gap ?? 0) === 0 && (snapshot.decodeQueueSize ?? 0) === 0) catchingUp = false;
+    else if (
+      shouldClearCatchingUp({
+        hiddenTabEnabled: featureFlags().hiddenTab,
+        liveKeyframeDecoded,
+        decodeQueueSize: snapshot.decodeQueueSize ?? 0,
+        threshold: decodeLagFrameThreshold(lastFps),
+        gap: snapshot.gap ?? 0,
+      })
+    ) {
+      catchingUp = false;
+    }
     options.onStats?.({
       ...snapshot,
       catchingUp,
@@ -380,9 +406,11 @@ export async function attachWebrtcViewer(options: {
       return;
     }
     catchingUp = !force;
+    if (catchingUp && catchingUpSince === 0) catchingUpSince = now;
+    liveKeyframeDecoded = false;
     resetDecoder(monitorIndex);
     lastKeyframeAt.set(key, 0);
-    requestKeyframe(monitorIndex);
+    requestKeyframe(monitorIndex, force ? "resume" : "lag-resync");
     if (monitorIndex == null) rebaselineAll();
     else {
       rebaselineMonitor(monitorIndex);
@@ -399,12 +427,14 @@ export async function attachWebrtcViewer(options: {
     pageHidden = true;
     wasHidden = true;
     if (!featureFlags().hiddenTab) return;
+    resumeCoalesce = noteResumeBackground(resumeCoalesce);
     hiddenLatest.clear();
     flushAudioBacklog();
     sendControl({ type: "viewer-state", hidden: true });
   };
   const resumeFromBackground = () => {
     const resume = visibilityResumeAction({ wasHidden: true, visible: true });
+    const returning = wasHidden || pageHidden || resumeCoalesce.pending;
     pageHidden = false;
     wasHidden = false;
     pageFrozen = false;
@@ -413,10 +443,16 @@ export async function attachWebrtcViewer(options: {
       if (resume.resync) resyncLiveVideo();
       return;
     }
+    if (returning) resumeCoalesce = noteResumeBackground(resumeCoalesce);
+    const coalesced = coalesceViewerResume(resumeCoalesce, Date.now());
+    resumeCoalesce = coalesced.state;
+    if (!coalesced.resume) return;
     if (resume.dropBacklog) hiddenLatest.clear();
     if (resume.dropAudio) flushAudioBacklog();
     awaitingLiveKeyframe = true;
     catchingUp = false;
+    catchingUpSince = 0;
+    liveKeyframeDecoded = false;
     resumeGraceUntil = Date.now() + RESUME_LIVENESS_GRACE_MS;
     lastBeat = Date.now();
     sendControl({ type: "viewer-state", hidden: false });
@@ -452,6 +488,25 @@ export async function attachWebrtcViewer(options: {
   };
   const maybeLagResync = (now: number) => {
     const indexes = monitorDecoders.size > 0 ? [...monitorDecoders.keys()] : [0];
+    const waiting = indexes.some((monitorIndex) => decoderState(monitorIndex).waitingForKeyframe || decoderState(monitorIndex).configuring);
+    if (
+      shouldSuppressLagResync({
+        hiddenTabEnabled: featureFlags().hiddenTab,
+        now,
+        resumeGraceUntil,
+        awaitingLiveKeyframe,
+        waitingForKeyframe: waiting,
+      })
+    ) {
+      if (
+        featureFlags().hiddenTab &&
+        (awaitingLiveKeyframe || waiting) &&
+        shouldRetryPendingKeyframe({ now, lastRequestAt: lastKeyframeAt.get(-1) ?? lastKeyframeAt.get(indexes[0] ?? 0) ?? 0 })
+      ) {
+        requestKeyframe(undefined, "pending-keyframe");
+      }
+      return;
+    }
     for (const monitorIndex of indexes) {
       const decision = decodeLagDecision({
         now,
@@ -463,8 +518,25 @@ export async function attachWebrtcViewer(options: {
         lastResyncAt: lastKeyframeAt.get(monitorIndex) ?? lastKeyframeAt.get(-1) ?? 0,
       });
       lagSinceByMonitor[monitorIndex] = decision.lagSince;
-      if (decision.lagging) catchingUp = true;
+      if (decision.lagging) {
+        catchingUp = true;
+        if (catchingUpSince === 0) catchingUpSince = now;
+      }
       if (decision.resync) resyncLiveVideo(monitorIndex);
+    }
+    const ceiling = catchingUpCeilingDecision({
+      hiddenTabEnabled: featureFlags().hiddenTab,
+      catchingUp,
+      now,
+      catchingUpSince,
+      lastForcedAt: lastForcedCatchUpAt,
+    });
+    catchingUpSince = ceiling.catchingUpSince;
+    if (ceiling.force) {
+      lastForcedCatchUpAt = now;
+      resyncLiveVideo(undefined, true);
+      catchingUp = false;
+      catchingUpSince = 0;
     }
     if (!catchingUp) {
       catchingUp = decodeCatchingUp({
@@ -648,6 +720,15 @@ export async function attachWebrtcViewer(options: {
   const drawVideoFrame = (monitorIndex: number, frame: VideoFrame) => {
     decodeFailures = h264DecodeFailureCount(decodeFailures, "decoded");
     decoded += 1;
+    if (pendingGapBaseline) {
+      pendingGapBaseline = false;
+      liveKeyframeDecoded = true;
+      if (featureFlags().hiddenTab) {
+        const next = rebaselineDecodeCounters(received, decoded);
+        received = next.received;
+        decoded = next.decoded;
+      }
+    }
     const decodeStarted = typeof performance !== "undefined" ? performance.now() : Date.now();
     if (!shouldSkipVideoDraw(pageHidden || readBackgrounded())) {
       const canvas = canvasForMonitor(monitorIndex);
@@ -806,32 +887,54 @@ export async function attachWebrtcViewer(options: {
       viewerDropped += 1;
       return;
     }
-    if (shouldDropUntilLiveKeyframe({ awaitingLiveKeyframe, keyframe: Boolean(frame.keyframe || annexBHasIdrSpsPps(frame.annexB)) })) {
+    const keyframe = Boolean(frame.keyframe || annexBHasIdrSpsPps(frame.annexB));
+    if (shouldDropUntilLiveKeyframe({ awaitingLiveKeyframe, keyframe })) {
       viewerDropped += 1;
+      droppedPreKey += 1;
       return;
     }
     if (awaitingLiveKeyframe) awaitingLiveKeyframe = false;
+    const state = decoderState(monitorIndex);
+    if (
+      !shouldCountReceivedFrame({
+        hiddenTabEnabled: featureFlags().hiddenTab,
+        waitingForKeyframe: state.waitingForKeyframe,
+        configuring: state.configuring,
+        awaitingLiveKeyframe: false,
+        keyframe,
+      })
+    ) {
+      viewerDropped += 1;
+      droppedPreKey += 1;
+      if (state.configuring && !keyframe) {
+        state.waitingForKeyframe = true;
+        requestKeyframe(monitorIndex, "wait-keyframe");
+      } else if (!keyframe) {
+        requestKeyframe(monitorIndex, "wait-keyframe");
+      }
+      return;
+    }
     received += 1;
     noteReceived(monitorIndex);
-    const state = decoderState(monitorIndex);
     if (decoderFailed) {
-      requestKeyframe(monitorIndex);
+      requestKeyframe(monitorIndex, "decoder-error");
       return;
     }
     if (state.configuring) {
       if (annexBHasIdrSpsPps(frame.annexB)) state.pendingFrame = frame;
       else {
         state.waitingForKeyframe = true;
-        requestKeyframe(monitorIndex);
+        requestKeyframe(monitorIndex, "wait-keyframe");
       }
       return;
     }
     const plan = h264DecodePlan({ decoderReady: state.decoderReady, waitingForKeyframe: state.waitingForKeyframe, annexB: frame.annexB });
     if (plan.action === "wait-keyframe") {
-      requestKeyframe(monitorIndex);
+      requestKeyframe(monitorIndex, "wait-keyframe");
       return;
     }
     state.waitingForKeyframe = false;
+    if (keyframe) pendingGapBaseline = true;
     if (!state.decoderReady || annexBHasIdrSpsPps(frame.annexB)) {
       state.pendingFrame = frame;
       const active = ensureDecoder(monitorIndex, frame.annexB);
@@ -1082,6 +1185,7 @@ export async function attachWebrtcViewer(options: {
       viewerDecodeMs,
       viewerDropped,
       viewerFps: lastFps,
+      droppedPreKey,
     });
     emitStats();
     if (!live) return;
@@ -1098,8 +1202,9 @@ export async function attachWebrtcViewer(options: {
       noteFatalOrStall();
       return;
     }
-    if (decodePaused || shouldPauseDecode(backgrounded, featureFlags().hiddenTab) || awaitingLiveKeyframe) return;
+    if (decodePaused || shouldPauseDecode(backgrounded, featureFlags().hiddenTab)) return;
     maybeLagResync(now);
+    if (awaitingLiveKeyframe) return;
     for (const [monitorIndex, state] of monitorDecode) {
       const decision = decodeStallDecision({
         now,
@@ -1110,7 +1215,7 @@ export async function attachWebrtcViewer(options: {
       });
       if (decision.requestKeyframe) {
         state.keyframeAttempts += 1;
-        requestKeyframe(monitorIndex);
+        requestKeyframe(monitorIndex, "decode-stall");
       } else if (decision.reconnect) {
         noteFatalOrStall();
         return;
@@ -1333,6 +1438,7 @@ export async function attachWebrtcViewer(options: {
       decodePaused = paused;
       if (paused) {
         wasHidden = true;
+        if (featureFlags().hiddenTab) resumeCoalesce = noteResumeBackground(resumeCoalesce);
         hiddenLatest.clear();
         flushAudioBacklog();
         return;

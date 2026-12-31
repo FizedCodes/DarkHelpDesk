@@ -243,6 +243,7 @@ async function handleWebrtc(
   let videoBackpressure: VideoBackpressureState = { awaitingKeyframeAfterDrop: false, lastKeyframeRequestAt: 0 };
   let viewerHidden = false;
   let lastKeyframeRequestAt = 0;
+  let lastClientKeyframeLogAt = 0;
   let framesDc = 0;
   let bytesDc = 0;
   let framesWs = 0;
@@ -443,6 +444,15 @@ async function handleWebrtc(
         writeStreamer(msg);
         if (becameVisible) requestStreamerKeyframe("viewer-visible");
         return;
+      }
+      if (msg.type === "keyframe") {
+        const now = Date.now();
+        if (now - lastClientKeyframeLogAt >= 1000) {
+          lastClientKeyframeLogAt = now;
+          const reason = msg.reason || "client";
+          const monitor = msg.monitorIndex == null ? "all" : String(msg.monitorIndex);
+          webrtcLog(`client keyframe session=${sessionId} conn=${bridgeId} monitor=${monitor} reason=${reason}`);
+        }
       }
       writeStreamer(msg);
     } catch {

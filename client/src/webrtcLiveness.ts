@@ -123,7 +123,8 @@ export function decodeCatchingUp(options: {
   if (gap >= threshold) return true;
   if ((options.decodeQueueSize ?? 0) >= threshold) return true;
   if ((options.lagMs ?? 0) >= DECODE_LAG_MS) return true;
-  return Boolean(options.catchingUp) && (gap > 0 || (options.decodeQueueSize ?? 0) > 0);
+  if (!options.catchingUp) return false;
+  return gap >= threshold || (options.decodeQueueSize ?? 0) >= threshold;
 }
 
 export function shouldResyncOnVisible(options: { wasHidden: boolean; visible: boolean }): boolean {

@@ -140,7 +140,7 @@ describe("live H.264, 48 kHz audio, outputs, and canvas alignment", () => {
     expect(source).toContain('if (target === "jpeg")');
     expect(source).toContain("drawJpeg(canvasForMonitor(media.monitorIndex), media.payload)");
     expect(source).not.toContain("frame.kind === MediaKind.videoH264 || frame.kind === MediaKind.video");
-    expect(source).toContain('sendControl({ type: "keyframe" })');
+    expect(source).toContain('sendControl({ type: "keyframe", reason })');
     expect(source).toContain('sendControl({ type: "ping" })');
     expect(source).toContain("channel.onclose");
     expect(source).toContain("onStall");
