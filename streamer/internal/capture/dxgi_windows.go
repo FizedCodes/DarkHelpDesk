@@ -909,10 +909,12 @@ func duplicateAdapterWithRetry(adapter uintptr, desc dxgiAdapterDesc1, luid uint
 			if owned.device != 0 {
 				release(owned.device)
 			}
+			owned = dxgiDevice{}
 		}
 		device, context, err := createD3DDeviceOnAdapter(adapter)
 		if err != nil {
 			last = err
+			owned = dxgiDevice{}
 			continue
 		}
 		owned = dxgiDevice{adapter: adapter, device: device, context: context, luid: luid, vendor: desc.VendorID}
