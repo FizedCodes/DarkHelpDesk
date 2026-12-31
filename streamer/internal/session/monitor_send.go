@@ -18,6 +18,9 @@ type monitorSendState struct {
 	lastCapture    []byte
 	width          int
 	height         int
+	lastEncoded    uint64
+	encodeAdvance  time.Time
+	watchdogResync bool
 }
 
 func (s *monitorSendState) noteCapture(dirty bool, bgra []byte, width, height int) {

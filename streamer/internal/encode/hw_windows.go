@@ -85,6 +85,8 @@ type mfEncoder struct {
 	captureContext    uintptr
 	ownsDevice        bool
 	ladder            EncoderLadder
+	forceCPUConvert   bool
+	lastNeedInputAt   time.Time
 }
 
 func (e *mfEncoder) SetLowData(lowData bool) {
@@ -292,6 +294,10 @@ func (e *mfEncoder) Encode(width, height int, bgra []byte, quality int) (Encoded
 		applyRateControl(e.transform, bitrate)
 		e.bitrate = bitrate
 	}
+	if e.forceCPUConvert {
+		e.gpuConvert = false
+		e.convertChosen = true
+	}
 	if !e.convertChosen {
 		e.chooseConvertPath(width, height)
 	}
@@ -350,6 +356,7 @@ func (e *mfEncoder) Encode(width, height int, bgra []byte, quality int) (Encoded
 		// Normal async encoder back-pressure; do not rebuild the MFT.
 	} else if isNeedInputTimeout(err) || MFTNeedInputTimeout(err) {
 		NoteMFTNeedInputTimeout()
+		e.resyncAsyncLocked()
 		e.forceKey = true
 		return Encoded{Codec: "h264", Buffering: true, Width: width, Height: height}, nil
 	} else if err != nil && e.hardware && TransientHardwareError(err) {
@@ -625,7 +632,12 @@ func (e *mfEncoder) encodeNV12Input(nv12 []byte, nv12Tex uintptr, key bool) ([]b
 	defer release(sample)
 	if e.async {
 		if err := e.waitAsyncEvent(meTransformNeedInput, 250*time.Millisecond); err != nil {
-			return nil, err
+			// A missed NeedInput must be recovered here. Dropping the sample
+			// without ProcessInput leaves the MFT waiting forever.
+			e.resyncAsyncLocked()
+			if err = e.waitAsyncEvent(meTransformNeedInput, 250*time.Millisecond); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if hr := comCall(e.transform, 24, 0, sample, 0); hr != 0 {
@@ -735,9 +747,67 @@ func attributesAdapterLUID(attrs uintptr) uint64 {
 	return 0
 }
 
+func (e *mfEncoder) SetForceCPUConvert(force bool) {
+	e.mu.Lock()
+	e.forceCPUConvert = force
+	if force {
+		e.gpuConvert = false
+		e.convertChosen = true
+	}
+	e.mu.Unlock()
+}
+
+func (e *mfEncoder) Resync() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.resyncAsyncLocked()
+}
+
+func (e *mfEncoder) Rebuild() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.width < 2 || e.height < 2 {
+		return
+	}
+	bitrate := e.bitrate
+	if bitrate <= 0 {
+		bitrate = BitrateForQualityScaled(6, e.lowData, e.width, 1)
+	}
+	_ = e.recreateHardware(e.width, e.height, bitrate, e.qualityVsSpeed)
+}
+
+func (e *mfEncoder) resyncAsyncLocked() {
+	if e.transform == 0 {
+		return
+	}
+	for e.pumpAsyncEvent() {
+	}
+	if hr := comCall(e.transform, 23, mftMessageCommandFlush, 0); hr != 0 {
+		diag.Errorf("%s", diag.HRESULT("MFT flush", hr))
+	}
+	e.needInputCount = 0
+	e.haveOutputCount = 0
+	deadline := time.Now().Add(40 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if e.pumpAsyncEvent() {
+			if e.needInputCount > 0 {
+				break
+			}
+			continue
+		}
+		time.Sleep(time.Millisecond)
+	}
+	e.forceKey = true
+	diag.Printf("encoder resync after missed NeedInput pending=%d", e.needInputCount)
+}
+
 func (e *mfEncoder) chooseConvertPath(width, height int) {
 	e.convertChosen = true
 	e.gpuConvert = false
+	if e.forceCPUConvert {
+		diag.Printf("convert=CPU-convert chosen for single-adapter PR #19 hot path")
+		return
+	}
 	if !e.hardware || !e.d3dAttached {
 		diag.Printf("convert=CPU-convert chosen at encoder init")
 		return

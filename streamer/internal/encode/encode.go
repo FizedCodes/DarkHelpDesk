@@ -114,6 +114,11 @@ type fallbackEncoder struct {
 	ladder        EncoderLadder
 	jpegSince     time.Time
 	jpegRetrying  bool
+	forceCPU      bool
+}
+
+func (e *fallbackEncoder) forceCPULocked() bool {
+	return e.forceCPU
 }
 
 func (e *fallbackEncoder) SetLowData(lowData bool) {
@@ -248,7 +253,7 @@ func (e *fallbackEncoder) EncodeGPU(frame GPUFrame, bgra []byte, quality int) (E
 	e.maybeRetryH264Locked(time.Now())
 	encoder := e.activeH264()
 	if encoder != nil && !e.usingJPEG {
-		if gpu, ok := encoder.(GPUEncoder); ok && e.ladder.AllowGPUConvert() && frame.AdapterLUID != 0 && frame.Texture != 0 {
+		if gpu, ok := encoder.(GPUEncoder); ok && !e.forceCPULocked() && e.ladder.AllowGPUConvert() && frame.AdapterLUID != 0 && frame.Texture != 0 {
 			out, err := gpu.EncodeGPU(frame, bgra, quality)
 			if err == nil {
 				e.fails = 0
@@ -270,6 +275,31 @@ func (e *fallbackEncoder) BindAdapter(luid uint64, vendorID uint32) {
 
 func (e *fallbackEncoder) BindCaptureDevice(device, context uintptr) {
 	BindCaptureDevice(e.hardware, device, context)
+}
+
+func (e *fallbackEncoder) Resync() {
+	e.mu.Lock()
+	encoder := e.activeH264()
+	e.mu.Unlock()
+	ResyncEncoder(encoder)
+}
+
+func (e *fallbackEncoder) Rebuild() {
+	e.mu.Lock()
+	encoder := e.activeH264()
+	e.mu.Unlock()
+	RebuildEncoder(encoder)
+}
+
+func (e *fallbackEncoder) SetForceCPUConvert(force bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	SetForceCPUConvert(e.hardware, force)
+	SetForceCPUConvert(e.softwareH264, force)
+	e.forceCPU = force
+	if force {
+		e.gpuConvert = false
+	}
 }
 
 func (e *fallbackEncoder) encodeH264Locked(encoder Encoder, srcW, srcH int, src []byte, quality int, allowStepDown bool) (Encoded, error) {

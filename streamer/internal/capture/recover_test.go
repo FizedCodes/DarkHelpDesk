@@ -73,7 +73,7 @@ func TestMonitorPixelsChangedEvenWhenDXGIIdle(t *testing.T) {
 	if MonitorPixelsChanged(false, prev, next, w, h) {
 		t.Fatal("identical pixels must stay idle")
 	}
-	next[12] = 9
+	next[0] = 9
 	if !MonitorPixelsChanged(false, prev, next, w, h) {
 		t.Fatal("changed pixels must not be counted idle")
 	}

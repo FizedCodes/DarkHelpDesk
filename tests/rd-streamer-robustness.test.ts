@@ -95,10 +95,22 @@ describe("streamer robustness bundle", () => {
     const retry = await readFile(path.join(root, "streamer/internal/encode/gpu_retry.go"), "utf8");
     const timeoutLog = await readFile(path.join(root, "streamer/internal/encode/timeout_log.go"), "utf8");
     expect(hw).toContain("NoteMFTNeedInputTimeout");
+    expect(hw).toContain("resyncAsyncLocked");
+    expect(hw).toContain("A missed NeedInput must be recovered here");
     expect(hw).not.toContain("isNeedInputTimeout(err) || TransientHardwareError(err)");
     expect(dxgi).toContain("gpuTex        uintptr");
+    expect(dxgi).toContain("singleAdapterLocked");
+    expect(dxgi).toContain("AcquireTimeoutMS(c.fps, firstFrame)");
     expect(retry).toContain("GPUConvertShouldDowngrade");
     expect(timeoutLog).toContain("5 * time.Second");
+    const change = await readFile(path.join(root, "streamer/internal/capture/change.go"), "utf8");
+    const sessionSrc = await readFile(path.join(root, "streamer/internal/session/session.go"), "utf8");
+    const version = await readFile(path.join(root, "streamer/internal/version/version.go"), "utf8");
+    expect(change).toContain("frameHashStride = 64");
+    expect(sessionSrc).toContain("encoder.Encode(width, height, bgra, quality)");
+    expect(sessionSrc).toContain("watchEncodeProgress");
+    expect(sessionSrc).toContain("writer.IsCongested()");
+    expect(version).toContain('Number = "1.20.3"');
   });
 
   it("shows streamer hash, encode path, and reconnects when the Lab exe differs", async () => {

@@ -264,6 +264,46 @@ func (c *dxgiCapturer) currentLayoutLocked() []OutputRect {
 	return out
 }
 
+func (c *dxgiCapturer) AdapterCount() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.devices)
+}
+
+func (c *dxgiCapturer) singleAdapterLocked() bool {
+	return SingleAdapterHotPath(len(c.devices))
+}
+
+func (c *dxgiCapturer) acquireTimeoutLocked(firstFrame bool) int {
+	if c.singleAdapterLocked() && !c.idle {
+		return AcquireTimeoutMS(c.fps, firstFrame)
+	}
+	return AcquireTimeoutForPace(c.fps, firstFrame, c.idle)
+}
+
+func (c *dxgiCapturer) monitorDirtyLocked(item *dxgiOutput) bool {
+	if c.singleAdapterLocked() {
+		// PR #19 used DXGI freshness only. Sparse hash runs only when DXGI
+		// reports idle so a missed dirty rect still counts as motion.
+		if item.fresh {
+			return true
+		}
+		if !item.filled || len(item.cache) == 0 {
+			return false
+		}
+		hash := FrameHash(item.cache, item.width, item.height)
+		changed := item.lastHash != 0 && item.lastHash != hash
+		item.lastHash = hash
+		return changed
+	}
+	dirty := MonitorPixelsChanged(item.fresh, nil, item.cache, item.width, item.height)
+	if item.lastHash != 0 {
+		dirty = item.fresh || item.lastHash != FrameHash(item.cache, item.width, item.height)
+	}
+	item.lastHash = FrameHash(item.cache, item.width, item.height)
+	return dirty
+}
+
 func (c *dxgiCapturer) maybeReenumerateLocked() {
 	layout := c.currentLayoutLocked()
 	if len(c.layout) > 0 && OutputsNeedReenumerate(c.layout, layout) {
@@ -340,7 +380,7 @@ func (c *dxgiCapturer) captureDXGI(monitorID string) (Frame, error) {
 			break
 		}
 	}
-	timeout := uintptr(AcquireTimeoutForPace(c.fps, firstFrame, c.idle))
+	timeout := uintptr(c.acquireTimeoutLocked(firstFrame))
 
 	frames := make([]OutputFrame, 0, len(c.outputs))
 	matched := false
@@ -443,7 +483,7 @@ func (c *dxgiCapturer) captureDXGIMonitors(monitorID string) ([]MonitorFrame, er
 			break
 		}
 	}
-	timeout := uintptr(AcquireTimeoutForPace(c.fps, firstFrame, c.idle))
+	timeout := uintptr(c.acquireTimeoutLocked(firstFrame))
 	out := make([]MonitorFrame, 0, len(c.outputs))
 	for i := range c.outputs {
 		item := &c.outputs[i]
@@ -490,18 +530,14 @@ func (c *dxgiCapturer) captureDXGIMonitors(monitorID string) ([]MonitorFrame, er
 		if !item.filled || len(item.cache) < item.width*item.height*4 {
 			return nil, fmt.Errorf("dxgi output cache empty")
 		}
-		dirty := MonitorPixelsChanged(item.fresh, nil, item.cache, item.width, item.height)
-		if item.lastHash != 0 {
-			dirty = item.fresh || item.lastHash != FrameHash(item.cache, item.width, item.height)
-		}
-		item.lastHash = FrameHash(item.cache, item.width, item.height)
+		dirty := c.monitorDirtyLocked(item)
 		if item.recovered {
 			dirty = true
 			item.recovered = false
 			c.needKey = true
 		}
 		gpuTex := item.gpuTex
-		if item.gdi {
+		if item.gdi || c.singleAdapterLocked() {
 			gpuTex = 0
 		}
 		out = append(out, MonitorFrame{
@@ -644,7 +680,7 @@ func (c *dxgiCapturer) refreshOutput(out *dxgiOutput, timeout uintptr) error {
 		out.staging = staging
 		out.cache = make([]byte, width*height*4)
 	}
-	if TextureNeedsRecreate(out.gpuTex != 0, out.gpuW, out.gpuH, width, height) {
+	if !c.singleAdapterLocked() && TextureNeedsRecreate(out.gpuTex != 0, out.gpuW, out.gpuH, width, height) {
 		if out.gpuTex != 0 {
 			release(out.gpuTex)
 			out.gpuTex = 0
@@ -661,7 +697,7 @@ func (c *dxgiCapturer) refreshOutput(out *dxgiOutput, timeout uintptr) error {
 		c.needKey = true
 	}
 	out.width, out.height = width, height
-	if out.gpuTex != 0 {
+	if out.gpuTex != 0 && !c.singleAdapterLocked() {
 		comCall(out.context, 47, out.gpuTex, tex)
 	}
 	comCall(out.context, 47, out.staging, tex) // CopyResource

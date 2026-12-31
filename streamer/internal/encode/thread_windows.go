@@ -32,6 +32,10 @@ type encodeCall struct {
 	device                 uintptr
 	context                uintptr
 	close                  bool
+	resync                 bool
+	rebuild                bool
+	forceCPU               bool
+	setForceCPU            bool
 	reply                  chan encodeResult
 }
 
@@ -86,6 +90,21 @@ func (e *threadEncoder) loop(open func() (Encoder, error), ready chan error) {
 		}
 		if call.bindDevice {
 			BindCaptureDevice(inner, call.device, call.context)
+			call.reply <- encodeResult{}
+			continue
+		}
+		if call.resync {
+			ResyncEncoder(inner)
+			call.reply <- encodeResult{}
+			continue
+		}
+		if call.rebuild {
+			RebuildEncoder(inner)
+			call.reply <- encodeResult{}
+			continue
+		}
+		if call.setForceCPU {
+			SetForceCPUConvert(inner, call.forceCPU)
 			call.reply <- encodeResult{}
 			continue
 		}
@@ -167,6 +186,18 @@ func (e *threadEncoder) BindAdapter(luid uint64, vendorID uint32) {
 func (e *threadEncoder) EncodeGPU(frame GPUFrame, bgra []byte, quality int) (Encoded, error) {
 	res := e.submit(encodeCall{useGPU: true, gpu: frame, width: frame.Width, height: frame.Height, bgra: bgra, quality: quality})
 	return res.out, res.err
+}
+
+func (e *threadEncoder) Resync() {
+	_ = e.submit(encodeCall{resync: true})
+}
+
+func (e *threadEncoder) Rebuild() {
+	_ = e.submit(encodeCall{rebuild: true})
+}
+
+func (e *threadEncoder) SetForceCPUConvert(force bool) {
+	_ = e.submit(encodeCall{setForceCPU: true, forceCPU: force})
 }
 
 func (e *threadEncoder) Close() {
