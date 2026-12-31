@@ -11,6 +11,8 @@ export interface FeatureFlags {
   keepSession: boolean;
   floatConsole: boolean;
   idleVerify: boolean;
+  viewerPriority: boolean;
+  cpuBackoff: boolean;
 }
 
 export const DEFAULT_FEATURE_FLAGS: FeatureFlags = {
@@ -26,6 +28,8 @@ export const DEFAULT_FEATURE_FLAGS: FeatureFlags = {
   keepSession: true,
   floatConsole: true,
   idleVerify: true,
+  viewerPriority: true,
+  cpuBackoff: true,
 };
 
 const QUERY_KEYS: Array<[keyof FeatureFlags, string]> = [
@@ -41,6 +45,8 @@ const QUERY_KEYS: Array<[keyof FeatureFlags, string]> = [
   ["keepSession", "keep-session"],
   ["floatConsole", "float-console"],
   ["idleVerify", "idle-verify"],
+  ["viewerPriority", "viewer-priority"],
+  ["cpuBackoff", "cpu-backoff"],
 ];
 
 function parseQueryFlag(raw: string | null, fallback: boolean): boolean {

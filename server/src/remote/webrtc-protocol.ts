@@ -67,6 +67,7 @@ export interface StreamerMessage {
   streamerHash?: string;
   monitorPaths?: Record<string, string>;
   activeMonitor?: number;
+  priorityMonitor?: number | null;
   fpsCap?: Record<string, number>;
   idle?: Record<string, boolean>;
   monitorStats?: Record<string, { fps?: number; bitrateKbps?: number; idle?: boolean; encoder?: string; convertPath?: string }>;

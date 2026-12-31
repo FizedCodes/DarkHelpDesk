@@ -11,6 +11,8 @@ export const FEATURE_FLAG_ENV = {
   keepSession: "DHD_KEEP_SESSION",
   floatConsole: "DHD_FLOAT_CONSOLE",
   idleVerify: "DHD_IDLE_VERIFY",
+  viewerPriority: "DHD_VIEWER_PRIORITY",
+  cpuBackoff: "DHD_CPU_BACKOFF",
 } as const;
 
 export type FeatureFlagName = keyof typeof FEATURE_FLAG_ENV;
@@ -28,6 +30,8 @@ export interface FeatureFlags {
   keepSession: boolean;
   floatConsole: boolean;
   idleVerify: boolean;
+  viewerPriority: boolean;
+  cpuBackoff: boolean;
 }
 
 export const DEFAULT_FEATURE_FLAGS: FeatureFlags = {
@@ -43,6 +47,8 @@ export const DEFAULT_FEATURE_FLAGS: FeatureFlags = {
   keepSession: true,
   floatConsole: true,
   idleVerify: true,
+  viewerPriority: true,
+  cpuBackoff: true,
 };
 
 export function parseFlagValue(raw: string | undefined, fallback: boolean): boolean {
@@ -74,6 +80,8 @@ export function readFeatureFlags(env: NodeJS.ProcessEnv = process.env): FeatureF
     keepSession: parseFlagValue(env[FEATURE_FLAG_ENV.keepSession], true),
     floatConsole: parseFlagValue(env[FEATURE_FLAG_ENV.floatConsole], true),
     idleVerify: parseFlagValue(env[FEATURE_FLAG_ENV.idleVerify], true),
+    viewerPriority: parseFlagValue(env[FEATURE_FLAG_ENV.viewerPriority], true),
+    cpuBackoff: parseFlagValue(env[FEATURE_FLAG_ENV.cpuBackoff], true),
   };
 }
 
@@ -89,6 +97,8 @@ const STREAMER_FLAG_ARGS: Array<[keyof FeatureFlags, string]> = [
   ["viewerLayout", "viewer-layout"],
   ["keepSession", "keep-session"],
   ["idleVerify", "idle-verify"],
+  ["viewerPriority", "viewer-priority"],
+  ["cpuBackoff", "cpu-backoff"],
 ];
 
 /** Extra streamer CLI args. Defaults are ON, so only OFF flags are passed. */

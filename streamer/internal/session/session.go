@@ -46,59 +46,65 @@ type Options struct {
 }
 
 type Server struct {
-	opt            Options
-	cap            capture.Capturer
-	enc            encode.Encoder
-	audio          audio.Capturer
-	input          input.Injector
-	mixer          *mixer.State
-	jpeg           encode.Encoder
-	forceJPEG      bool
-	encoders       map[int]encode.Encoder
-	forceKeys      map[int]bool
-	sentMonitor    map[int]bool
-	activeMon      map[int]bool
-	sendState      map[int]*monitorSendState
-	lastKeyAt      map[int]time.Time
-	counters       map[int]*monitorCounters
-	lastCountLog   time.Time
-	fairness       *FairnessController
-	lastJPEGAt     map[int]time.Time
-	monitorLUID    map[int]uint64
-	bytesWindow    map[int]uint64
-	targetKbps     map[int]int
-	activeTrack    *capture.ActiveMonitorTracker
-	hostActive     int
-	fpsCap         map[int]int
-	idleMon        map[int]bool
-	lastActive     int
-	lastFPSCap     string
-	lastIdle       string
-	limiter        *audio.Limiter
-	stages         map[int]*rollingStage
-	lastSentAt     map[int]time.Time
-	sentWindow     map[int]int
-	sentBytesWin   map[int]int
-	statsAt        time.Time
-	lastVerdict    string
-	lastHostLoad   hoststats.Load
-	lastHostAt     time.Time
-	lastCaptureNs  int64
-	viewerRTTMs    float64
-	viewerDecodeMs float64
-	viewerDropped  int
-	viewerFPS      float64
-	mu             sync.Mutex
-	writeMu        sync.Mutex
-	running        bool
-	active         net.Conn
-	activeWriter   *packetWriter
-	nextConn       uint64
-	lastMixer      string
-	lastCodec      string
-	idleTimer      *time.Timer
-	idleExit       func()
-	closed         bool
+	opt               Options
+	cap               capture.Capturer
+	enc               encode.Encoder
+	audio             audio.Capturer
+	input             input.Injector
+	mixer             *mixer.State
+	jpeg              encode.Encoder
+	forceJPEG         bool
+	encoders          map[int]encode.Encoder
+	forceKeys         map[int]bool
+	sentMonitor       map[int]bool
+	activeMon         map[int]bool
+	sendState         map[int]*monitorSendState
+	lastKeyAt         map[int]time.Time
+	counters          map[int]*monitorCounters
+	lastCountLog      time.Time
+	fairness          *FairnessController
+	lastJPEGAt        map[int]time.Time
+	monitorLUID       map[int]uint64
+	bytesWindow       map[int]uint64
+	targetKbps        map[int]int
+	activeTrack       *capture.ActiveMonitorTracker
+	hostActive        int
+	viewerPriority    int
+	viewerPrioritySet bool
+	cpuBackoff        CPUBackoff
+	cpuBackoffOn      bool
+	lastBackoffAt     time.Time
+	lastBackoffCPU    float64
+	fpsCap            map[int]int
+	idleMon           map[int]bool
+	lastActive        int
+	lastFPSCap        string
+	lastIdle          string
+	limiter           *audio.Limiter
+	stages            map[int]*rollingStage
+	lastSentAt        map[int]time.Time
+	sentWindow        map[int]int
+	sentBytesWin      map[int]int
+	statsAt           time.Time
+	lastVerdict       string
+	lastHostLoad      hoststats.Load
+	lastHostAt        time.Time
+	lastCaptureNs     int64
+	viewerRTTMs       float64
+	viewerDecodeMs    float64
+	viewerDropped     int
+	viewerFPS         float64
+	mu                sync.Mutex
+	writeMu           sync.Mutex
+	running           bool
+	active            net.Conn
+	activeWriter      *packetWriter
+	nextConn          uint64
+	lastMixer         string
+	lastCodec         string
+	idleTimer         *time.Timer
+	idleExit          func()
+	closed            bool
 }
 
 func New(opt Options) (*Server, error) {
@@ -470,6 +476,8 @@ func (s *Server) handleMessage(writer *packetWriter, msg protocol.Message) {
 			s.mu.Unlock()
 		}
 		s.requestAllKeyframes()
+	case "priority":
+		s.applyViewerPriority(writer, msg.PriorityMonitor)
 	case "ping":
 		writer.sendJSON(protocol.Message{Type: "pong"})
 	case "viewer-state":
@@ -736,12 +744,14 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 			}
 			allView := AllMonitorView(item.monitor)
 			activeIndex := s.currentActiveMonitor()
+			backoff := s.observeCPUBackoff(time.Now(), activeIndex)
 			idleFlags := make([]bool, 0, len(item.frames))
 			indexPos := map[int]int{}
 			for i, mon := range item.frames {
 				pending := s.keyframePending(mon.Index) || s.monitorNeedsKeyframe(mon.Index)
 				dirty := mon.Frame.Dirty || s.monitorPendingDirty(mon.Index)
-				idle := s.monitorIdleRefreshDue(mon.Index, now, MonitorFPSCap(allView, mon.Index, activeIndex, item.fps, InactiveFPSCap))
+				fpsCap := MonitorFPSCapWithBackoff(allView, mon.Index, activeIndex, item.fps, InactiveFPSCap, backoff)
+				idle := s.monitorIdleRefreshDue(mon.Index, now, fpsCap)
 				encodeNow := capture.ShouldEncodeMonitorEx(dirty, s.monitorSent(mon.Index), pending, s.monitorPendingDirty(mon.Index), idle)
 				s.setMonitorActive(mon.Index, encodeNow && dirty)
 				idleFlag := !dirty && s.monitorIdleNow(mon.Index)
@@ -749,7 +759,7 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 					idleFlag = IdleWhileSending(idleFlag, s.monitorSentRecently(mon.Index, now))
 				}
 				s.setMonitorIdle(mon.Index, idleFlag)
-				s.setMonitorFPSCap(mon.Index, MonitorFPSCap(allView, mon.Index, activeIndex, item.fps, InactiveFPSCap))
+				s.setMonitorFPSCap(mon.Index, fpsCap)
 				idleFlags = append(idleFlags, idleFlag)
 				indexPos[mon.Index] = i
 			}
@@ -757,7 +767,7 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 			if pos, ok := indexPos[activeIndex]; ok {
 				activePos = pos
 			}
-			shares := encode.AllocateCursorBitrateShares(len(item.frames), activePos, idleFlags, allView)
+			shares := ApplyCPUBackoffShares(encode.AllocateCursorBitrateShares(len(item.frames), activePos, idleFlags, allView), activePos, backoff)
 			s.publishActiveState(writer)
 			hybrid := false
 			seenLUID := map[uint64]bool{}
@@ -778,12 +788,12 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 			for i, mon := range item.frames {
 				pending := s.keyframePending(mon.Index) || s.monitorNeedsKeyframe(mon.Index)
 				dirty := mon.Frame.Dirty || s.monitorPendingDirty(mon.Index)
-				idle := s.monitorIdleRefreshDue(mon.Index, now, MonitorFPSCap(allView, mon.Index, activeIndex, item.fps, InactiveFPSCap))
+				fpsCap := MonitorFPSCapWithBackoff(allView, mon.Index, activeIndex, item.fps, InactiveFPSCap, backoff)
+				idle := s.monitorIdleRefreshDue(mon.Index, now, fpsCap)
 				if !capture.ShouldEncodeMonitorEx(dirty, s.monitorSent(mon.Index), pending, s.monitorPendingDirty(mon.Index), idle) {
 					atomic.AddUint64(&s.counterFor(mon.Index).skipIdle, 1)
 					continue
 				}
-				fpsCap := MonitorFPSCap(allView, mon.Index, activeIndex, item.fps, InactiveFPSCap)
 				if ActiveMonitorNeedsPace(fpsCap, item.fps) && s.monitorSent(mon.Index) && !pending && !s.monitorEncodeDue(mon.Index, now, fpsCap) {
 					if dirty || s.monitorPendingDirty(mon.Index) {
 						s.markMonitorPendingDirty(mon.Index)
@@ -1105,7 +1115,60 @@ func (s *Server) monitorIdleNow(index int) bool {
 func (s *Server) currentActiveMonitor() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.hostActive
+	return s.currentActiveMonitorLocked()
+}
+
+func (s *Server) applyViewerPriority(writer *packetWriter, index *int) {
+	s.mu.Lock()
+	if !flags.Current().ViewerPriority {
+		s.viewerPrioritySet = false
+	} else if index == nil {
+		s.viewerPrioritySet = false
+	} else {
+		s.viewerPriority = *index
+		s.viewerPrioritySet = true
+	}
+	s.mu.Unlock()
+	s.publishActiveState(writer)
+}
+
+func (s *Server) observeCPUBackoff(now time.Time, priority int) bool {
+	if !flags.Current().CPUBackoff {
+		s.mu.Lock()
+		s.cpuBackoff = CPUBackoff{}
+		s.cpuBackoffOn = false
+		s.mu.Unlock()
+		return false
+	}
+	s.mu.Lock()
+	due := s.lastBackoffAt.IsZero() || now.Sub(s.lastBackoffAt) >= time.Second
+	if due {
+		s.lastBackoffAt = now
+	}
+	s.mu.Unlock()
+	if due {
+		load := hoststats.SampleLoad()
+		cpu := 0.0
+		if load.CPUPercent != nil {
+			cpu = *load.CPUPercent
+		}
+		s.mu.Lock()
+		active, changed := s.cpuBackoff.Observe(cpu, now)
+		s.cpuBackoffOn = active
+		s.lastBackoffCPU = cpu
+		s.mu.Unlock()
+		if changed {
+			if active {
+				diag.Printf("cpu backoff on hostCPU=%.1f priority=%d nonPriorityCap=%d", cpu, priority, CPUBackoffFPS)
+			} else {
+				diag.Printf("cpu backoff off hostCPU=%.1f", cpu)
+			}
+		}
+	}
+	s.mu.Lock()
+	on := s.cpuBackoffOn
+	s.mu.Unlock()
+	return on
 }
 
 func (s *Server) observeActiveMonitor(writer *packetWriter) {
@@ -1116,7 +1179,10 @@ func (s *Server) observeActiveMonitor(writer *packetWriter) {
 	} else {
 		index, ok = capture.CursorMonitorIndex(s.cap.Monitors())
 	}
-	index, ok = capture.ResolveCursorMonitor(index, ok, s.currentActiveMonitor())
+	s.mu.Lock()
+	host := s.hostActive
+	s.mu.Unlock()
+	index, ok = capture.ResolveCursorMonitor(index, ok, host)
 	if !ok {
 		return
 	}
@@ -1166,7 +1232,7 @@ func (s *Server) monitorIdleValue(index int) bool {
 func (s *Server) activeMonitorPtr() *int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	value := s.hostActive
+	value := s.currentActiveMonitorLocked()
 	return &value
 }
 
@@ -1195,7 +1261,7 @@ func (s *Server) publishActiveState(writer *packetWriter) {
 		return
 	}
 	s.mu.Lock()
-	active := s.hostActive
+	active := s.currentActiveMonitorLocked()
 	fpsKey := fingerprintIntMap(s.fpsCap)
 	idleKey := fingerprintBoolMap(s.idleMon)
 	changed := active != s.lastActive || fpsKey != s.lastFPSCap || idleKey != s.lastIdle
@@ -1612,17 +1678,19 @@ func (s *Server) disarmIdleWatch() {
 func featureFlagMap() map[string]bool {
 	cur := flags.Current()
 	return map[string]bool{
-		"audioJitter":   cur.AudioJitter,
-		"audioLimiter":  cur.AudioLimiter,
-		"mixerSessions": cur.MixerSessions,
-		"hiddenTab":     cur.HiddenTab,
-		"activeMonitor": cur.ActiveMonitor,
-		"monitorStats":  cur.MonitorStats,
-		"gpuConvert":    cur.GPUConvert,
-		"stageDiag":     cur.StageDiag,
-		"viewerLayout":  cur.ViewerLayout,
-		"keepSession":   cur.KeepSession,
-		"idleVerify":    cur.IdleVerify,
+		"audioJitter":    cur.AudioJitter,
+		"audioLimiter":   cur.AudioLimiter,
+		"mixerSessions":  cur.MixerSessions,
+		"hiddenTab":      cur.HiddenTab,
+		"activeMonitor":  cur.ActiveMonitor,
+		"monitorStats":   cur.MonitorStats,
+		"gpuConvert":     cur.GPUConvert,
+		"stageDiag":      cur.StageDiag,
+		"viewerLayout":   cur.ViewerLayout,
+		"keepSession":    cur.KeepSession,
+		"idleVerify":     cur.IdleVerify,
+		"viewerPriority": cur.ViewerPriority,
+		"cpuBackoff":     cur.CPUBackoff,
 	}
 }
 

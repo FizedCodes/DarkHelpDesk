@@ -17,6 +17,19 @@ import { closeDesktopAudio, desktopAudioState, subscribeDesktopAudioState, unloc
 import { primaryMonitorId, shouldShowUnmutePrompt } from "../desktopInput";
 import { MIXER_SLIDER_DEBOUNCE_MS, STREAMER_UPDATE_NOTICE, VIEWER_CANVAS_CLASS, activeMonitorTileClass, canRefreshDisplays, formatLiveStats, formatMonitorTileLabel, holdMixerControls, isTypingTarget, liveViewerStatusLabel, mixerControlHeld, mixerDeltaMessages, mixerSliderOnlyChange, monitorPickerVisible, nativeCanvasHidden, readClickToTrack, sideBySideLayoutVisible, streamerNeedsUpdate, vncLiveStats, vncSingleMonitorNote, webrtcViewerUsesCrop, writeClickToTrack } from "../desktopUi";
 import { featureFlags, readFeatureFlagsFromSearch } from "../featureFlags";
+import {
+  chooseFollowIndex,
+  defaultPriorityMode,
+  dwellClick,
+  dwellHover,
+  emptyDwell,
+  followViewKind,
+  priorityModeLabel,
+  rectVisibleArea,
+  resolvePriorityMonitor,
+  type DwellState,
+  type PriorityMode,
+} from "../viewerPriority";
 import { shouldPauseDecodeWhileAway } from "../keepSession";
 import { viewerIsBackgrounded } from "../visibilitySession";
 import { isConsoleInputTarget } from "../floatConsole";
@@ -168,12 +181,19 @@ export function DesktopPage({
   const [monitors, setMonitors] = useState<MonitorBounds[]>([]);
   const [monitor, setMonitor] = useState("all");
   const [layout, setLayout] = useState<"native" | "side">("side");
+  const [priorityMode, setPriorityMode] = useState<PriorityMode>(() => defaultPriorityMode(featureFlags().viewerPriority));
+  const [followIndex, setFollowIndex] = useState<number | null>(null);
+  const [pinIndex, setPinIndex] = useState<number | null>(null);
+  const [viewZoomed, setViewZoomed] = useState(false);
   const [splitRatio, setSplitRatio] = useState(SPLIT_DEFAULT);
   const [fitMode, setFitMode] = useState<FitMode>("window");
   const [splitResetVisible, setSplitResetVisible] = useState(false);
   const splitDragRef = useRef(false);
   const splitHoldTimer = useRef<number | null>(null);
   const splitBoxRef = useRef<HTMLDivElement>(null);
+  const dwellRef = useRef<DwellState>(emptyDwell());
+  const hoverIndexRef = useRef<number | null>(null);
+  const tileZoomRef = useRef<Record<string, number>>({});
   const prefsReadyRef = useRef(false);
   const prefsLoadRef = useRef<Promise<void> | null>(null);
   const savedMixerPrefsRef = useRef<ReturnType<typeof mixerPrefsFromState> | null>(null);
@@ -1234,6 +1254,52 @@ export function DesktopPage({
   const canDisconnect = Boolean(sessionId) || connecting || status === "Live" || status === "Stalled";
   const frozen = status === "Disconnected";
   const live = status === "Live";
+  const selectedMonitorIndex = monitor === "all" ? null : monitors.findIndex((row) => row.id === monitor);
+  const resolvedPriority = resolvePriorityMonitor({
+    enabled: featureFlags().viewerPriority,
+    mode: priorityMode,
+    hostIndex: hostActiveMonitor,
+    followIndex,
+    pinIndex,
+  });
+  const outlineMonitor = resolvedPriority.display;
+
+  useEffect(() => {
+    if (!featureFlags().viewerPriority || priorityMode !== "follow") return;
+    const tick = () => {
+      const view = followViewKind({ monitor, layout, zoomed: viewZoomed });
+      let visibleAreas: Array<{ index: number; visible: number }> | undefined;
+      if ((view === "native" || view === "zoomed") && stageRef.current) {
+        const stage = stageRef.current.getBoundingClientRect();
+        visibleAreas = [];
+        stageRef.current.querySelectorAll<HTMLElement>("[data-priority-tile]").forEach((node) => {
+          const index = Number(node.dataset.priorityTile);
+          if (!Number.isFinite(index)) return;
+          visibleAreas?.push({ index, visible: rectVisibleArea(node.getBoundingClientRect(), stage) });
+        });
+      }
+      if (view === "side") {
+        dwellRef.current = dwellHover(dwellRef.current, hoverIndexRef.current, Date.now());
+      }
+      const next = chooseFollowIndex({
+        view,
+        selectedIndex: selectedMonitorIndex,
+        visibleAreas,
+        dwell: dwellRef.current,
+        fallback: followIndex ?? hostActiveMonitor,
+      });
+      if (next != null) setFollowIndex(next);
+    };
+    tick();
+    const id = window.setInterval(tick, 250);
+    return () => window.clearInterval(id);
+  }, [priorityMode, monitor, layout, monitors, viewZoomed, followIndex, hostActiveMonitor, selectedMonitorIndex]);
+
+  useEffect(() => {
+    if (status !== "Live") return;
+    webrtcRef.current?.send({ type: "priority", priorityMonitor: resolvedPriority.send });
+  }, [status, resolvedPriority.send]);
+
   const catchingUp = Boolean(
     liveStats &&
       decodeCatchingUp({
@@ -1525,6 +1591,19 @@ export function DesktopPage({
               All
             </button>
           </div>
+          {featureFlags().viewerPriority ? (
+            <div className="inline-flex overflow-hidden rounded-lg border border-[var(--line)]" role="group" aria-label="Priority monitor">
+              {(["auto", "follow", "pin"] as PriorityMode[]).map((mode) => (
+                <button
+                  key={mode}
+                  className={`px-2 py-1 text-[10px] ${priorityMode === mode ? "bg-[#1b2733] text-white" : "text-[var(--muted)]"}`}
+                  onClick={() => setPriorityMode(mode)}
+                >
+                  {priorityModeLabel(mode)}
+                </button>
+              ))}
+            </div>
+          ) : null}
           <button className="btn mobile-audio-pill" onClick={() => setMixerOpen(true)}>
             Audio
           </button>
@@ -1578,6 +1657,20 @@ export function DesktopPage({
             <button className={`px-3 py-1.5 text-sm ${layout === "native" ? "bg-[#1b2733] text-white" : "text-[var(--muted)]"}`} onClick={() => setLayout("native")}>
               Native layout
             </button>
+          </div>
+        ) : null}
+        {featureFlags().viewerPriority ? (
+          <div className="inline-flex flex-wrap items-center gap-1" role="group" aria-label="Priority monitor">
+            <span className="text-xs text-[var(--muted)]">Priority: {priorityModeLabel(priorityMode)}</span>
+            {(["auto", "follow", "pin"] as PriorityMode[]).map((mode) => (
+              <button
+                key={mode}
+                className={`rounded border border-[var(--line)] px-2 py-1 text-xs ${priorityMode === mode ? "bg-[#1b2733] text-white" : "text-[var(--muted)]"}`}
+                onClick={() => setPriorityMode(mode)}
+              >
+                {priorityModeLabel(mode)}
+              </button>
+            ))}
           </div>
         ) : null}
         <button
@@ -1756,18 +1849,54 @@ export function DesktopPage({
               return (
                 <div
                   key={item.id}
-                  className={`desktop-stage-surface absolute overflow-hidden ${activeMonitorTileClass({ allView: monitor === "all", tileId: item.id, monitors, activeIndex: hostActiveMonitor })}`}
+                  data-priority-tile={monitors.findIndex((row) => row.id === item.id)}
+                  className={`desktop-stage-surface absolute overflow-hidden ${activeMonitorTileClass({ allView: monitor === "all", tileId: item.id, monitors, activeIndex: outlineMonitor })}`}
                   style={{
                     left: `${((item.x - virtual.minX) / width) * 100}%`,
                     top: `${((item.y - virtual.minY) / height) * 100}%`,
                     width: `${(item.width / width) * 100}%`,
                     height: `${(item.height / height) * 100}%`,
                   }}
+                  onPointerEnter={() => {
+                    hoverIndexRef.current = monitors.findIndex((row) => row.id === item.id);
+                  }}
+                  onPointerLeave={() => {
+                    const tileIndex = monitors.findIndex((row) => row.id === item.id);
+                    if (hoverIndexRef.current === tileIndex) hoverIndexRef.current = null;
+                  }}
+                  onPointerDown={() => {
+                    const tileIndex = monitors.findIndex((row) => row.id === item.id);
+                    if (priorityMode === "follow") {
+                      dwellRef.current = dwellClick(dwellRef.current, tileIndex, Date.now());
+                      setFollowIndex(tileIndex);
+                    }
+                  }}
                 >
+                  {featureFlags().viewerPriority && outlineMonitor === monitors.findIndex((row) => row.id === item.id) ? (
+                    <div className="absolute bottom-2 right-2 z-10 rounded bg-black/60 px-2 py-0.5 text-[10px] text-[#86efac]">priority</div>
+                  ) : null}
+                  {featureFlags().viewerPriority ? (
+                    <button
+                      type="button"
+                      className="absolute bottom-2 left-2 z-10 rounded bg-black/60 px-2 py-0.5 text-[10px]"
+                      onClick={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        setPriorityMode("pin");
+                        setPinIndex(monitors.findIndex((row) => row.id === item.id));
+                      }}
+                    >
+                      {priorityMode === "pin" && pinIndex === monitors.findIndex((row) => row.id === item.id) ? "Pinned" : "Pin"}
+                    </button>
+                  ) : null}
                   <ZoomViewport
                     enabled={viewOnly}
                     className="h-full w-full"
-                    onZoomChange={() => webrtcRef.current?.send({ type: "keyframe" })}
+                    onZoomChange={(zoom) => {
+                      tileZoomRef.current[item.id] = zoom;
+                      setViewZoomed(Object.values(tileZoomRef.current).some((value) => value > 1));
+                      webrtcRef.current?.send({ type: "keyframe" });
+                    }}
                   >
                     <MonitorTile source={screenRef} canvas={canvasRef} engine={engine} monitor={item} virtual={virtual} />
                   </ZoomViewport>
@@ -1879,8 +2008,23 @@ export function DesktopPage({
                   </div>
                 ) : null}
                 <div
-                  className={`desktop-monitor-tile relative min-w-0 flex-1 overflow-hidden rounded ${activeMonitorTileClass({ allView: monitor === "all", tileId: item.id, monitors, activeIndex: hostActiveMonitor })}`}
+                  data-priority-tile={monitors.findIndex((row) => row.id === item.id)}
+                  className={`desktop-monitor-tile relative min-w-0 flex-1 overflow-hidden rounded ${activeMonitorTileClass({ allView: monitor === "all", tileId: item.id, monitors, activeIndex: outlineMonitor })}`}
                   style={{ aspectRatio: `${item.width} / ${item.height}` }}
+                  onPointerEnter={() => {
+                    hoverIndexRef.current = monitors.findIndex((row) => row.id === item.id);
+                  }}
+                  onPointerLeave={() => {
+                    const tileIndex = monitors.findIndex((row) => row.id === item.id);
+                    if (hoverIndexRef.current === tileIndex) hoverIndexRef.current = null;
+                  }}
+                  onPointerDown={() => {
+                    const tileIndex = monitors.findIndex((row) => row.id === item.id);
+                    if (priorityMode === "follow") {
+                      dwellRef.current = dwellClick(dwellRef.current, tileIndex, Date.now());
+                      setFollowIndex(tileIndex);
+                    }
+                  }}
                 >
                   <div className="absolute left-2 top-2 z-10 rounded bg-black/60 px-2 py-0.5 text-[10px]">
                     {catchingUp ? "Catching up / resyncing" : live ? `Live ${engine === "webrtc" ? "WebRTC" : "VNC"} Connected` : status === "Stalled" ? "Stalled · Reconnecting..." : "Disconnected — last frame"} · {item.width}×{item.height}
@@ -1894,7 +2038,7 @@ export function DesktopPage({
                           ?? liveStats?.fpsByMonitor?.[monitors.findIndex((row) => row.id === item.id)],
                         cap: liveStats?.fpsCap?.[String(monitors.findIndex((row) => row.id === item.id))],
                         idle: liveStats?.idle?.[String(monitors.findIndex((row) => row.id === item.id))],
-                        active: hostActiveMonitor === monitors.findIndex((row) => row.id === item.id),
+                        active: outlineMonitor === monitors.findIndex((row) => row.id === item.id),
                         bitrateKbps: liveStats?.monitorStats?.[String(monitors.findIndex((row) => row.id === item.id))]?.bitrateKbps,
                         encoder: liveStats?.monitorStats?.[String(monitors.findIndex((row) => row.id === item.id))]?.encoder
                           ?? liveStats?.monitorPaths?.[String(monitors.findIndex((row) => row.id === item.id))],
@@ -1902,10 +2046,31 @@ export function DesktopPage({
                       })}
                     </div>
                   ) : null}
+                  {featureFlags().viewerPriority && outlineMonitor === monitors.findIndex((row) => row.id === item.id) ? (
+                    <div className="absolute bottom-2 right-2 z-10 rounded bg-black/60 px-2 py-0.5 text-[10px] text-[#86efac]">priority</div>
+                  ) : null}
+                  {featureFlags().viewerPriority ? (
+                    <button
+                      type="button"
+                      className="absolute bottom-2 left-2 z-10 rounded bg-black/60 px-2 py-0.5 text-[10px]"
+                      onClick={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        setPriorityMode("pin");
+                        setPinIndex(monitors.findIndex((row) => row.id === item.id));
+                      }}
+                    >
+                      {priorityMode === "pin" && pinIndex === monitors.findIndex((row) => row.id === item.id) ? "Pinned" : "Pin"}
+                    </button>
+                  ) : null}
                   <ZoomViewport
                     enabled={viewOnly}
                     className="h-full w-full"
-                    onZoomChange={() => webrtcRef.current?.send({ type: "keyframe" })}
+                    onZoomChange={(zoom) => {
+                      tileZoomRef.current[item.id] = zoom;
+                      setViewZoomed(Object.values(tileZoomRef.current).some((value) => value > 1));
+                      webrtcRef.current?.send({ type: "keyframe" });
+                    }}
                   >
                     <MonitorTile source={screenRef} canvas={canvasRef} engine={engine} monitor={item} virtual={virtual} />
                   </ZoomViewport>
@@ -1921,7 +2086,11 @@ export function DesktopPage({
           <ZoomViewport
             enabled={viewOnly}
             className="h-full w-full"
-            onZoomChange={() => webrtcRef.current?.send({ type: "keyframe" })}
+            onZoomChange={(zoom) => {
+              tileZoomRef.current.main = zoom;
+              setViewZoomed(Object.values(tileZoomRef.current).some((value) => value > 1));
+              webrtcRef.current?.send({ type: "keyframe" });
+            }}
           >
             <div
               ref={screenRef}

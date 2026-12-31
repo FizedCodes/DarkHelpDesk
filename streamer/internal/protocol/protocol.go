@@ -72,6 +72,7 @@ type Message struct {
 	StreamerHash       string            `json:"streamerHash,omitempty"`
 	MonitorPaths       map[string]string `json:"monitorPaths,omitempty"`
 	ActiveMonitor      *int              `json:"activeMonitor,omitempty"`
+	PriorityMonitor    *int              `json:"priorityMonitor,omitempty"`
 	FPSCap             map[string]int    `json:"fpsCap,omitempty"`
 	Idle               map[string]bool   `json:"idle,omitempty"`
 	MonitorStats       map[string]any    `json:"monitorStats,omitempty"`
