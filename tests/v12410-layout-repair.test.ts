@@ -32,7 +32,7 @@ describe("v1.24.11 Remote Desktop layout", () => {
   it("puts each control in exactly one bar, in the agreed order", async () => {
     const page = await readPage();
     const topBar = between(page, 'className="rd-top-bar', "{mobile && controlsOpen");
-    const remoteBar = between(page, 'className="rd-remote-bar', 'className="desktop-scroll-room');
+    const remoteBar = between(page, 'className="rd-remote-bar', "{sideBySide && !mobile && !theaterLayout");
     inOrder(topBar, [
       'label="Disconnect"',
       'label="Refresh"',
@@ -73,7 +73,7 @@ describe("v1.24.11 Remote Desktop layout", () => {
       expect(menu, item).toContain(item);
     }
     expect(menu).toContain("max={BOTTOM_MARGIN_MAX_PX}");
-    const remoteBar = between(page, 'className="rd-remote-bar', 'className="desktop-scroll-room');
+    const remoteBar = between(page, 'className="rd-remote-bar', "{sideBySide && !mobile && !theaterLayout");
     for (const removed of ["Bottom margin", "2 in", "Pop out", "Pop-out (PiP)", "Reset zoom", "Priority", "Preview"]) {
       expect(remoteBar).not.toContain(removed);
     }
@@ -85,7 +85,7 @@ describe("v1.24.11 Remote Desktop layout", () => {
     const topBar = between(page, 'className="rd-top-bar', "{mobile && controlsOpen");
     expect(topBar).not.toContain("problemPills.map");
     const overlay = between(page, 'className="rd-stage-overlay"', 'className="rd-overlay-br"');
-    expect(overlay).toContain('className="rd-overlay-tr"');
+    expect(overlay).toContain('className="rd-overlay-bc"');
     expect(overlay).toContain("problemPills.map");
     expect(overlay).toContain("liveViewerStatusLabel({");
     expect(overlay).toContain("Click to unmute audio");
@@ -161,9 +161,9 @@ describe("v1.24.11 Remote Desktop layout", () => {
     expect(size.width).toBeLessThan(1897);
   });
 
-  it("bumps the app and streamer to 1.24.12", async () => {
-    expect(APP_VERSION).toBe("1.24.12");
+  it("bumps the app and streamer to 1.24.13", async () => {
+    expect(APP_VERSION).toBe("1.24.13");
     const version = await readFile(path.join(root, "streamer/internal/version/version.go"), "utf8");
-    expect(version).toContain('Number = "1.24.12"');
+    expect(version).toContain('Number = "1.24.13"');
   });
 });

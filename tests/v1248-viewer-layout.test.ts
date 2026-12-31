@@ -7,8 +7,12 @@ import { AdaptiveJitterBuffer, concealHeldSample, jitterTargetMs, shouldResyncAu
 import { PCM_WORKLET_JITTER_SOURCE } from "../client/src/webrtcAudio.js";
 import {
   BOTTOM_MARGIN_PRESET_PX,
+  THEATER_BOTTOM_RESERVE_PX,
   ZOOM_ENCODE_DEBOUNCE_MS,
+  desktopPageFooterPx,
+  desktopPageScrollSpacerPx,
   desktopScrollRoomPx,
+  playerBottomReservePx,
   displayOverallFps,
   formatLiveStats,
   holdLastDecodedFrame,
@@ -138,11 +142,15 @@ describe("v1.24.8 viewer layout, scroll room, and zoom hold", () => {
     expect(css).toContain(".desktop-monitor-tile-problem");
   });
 
-  it("adds bottom scroll room from the saved margin so the player can clear the burned-in strip", () => {
+  it("uses no page scroll spacer and pins theater chrome via layout inset instead", () => {
     expect(BOTTOM_MARGIN_PRESET_PX).toBe(190);
-    expect(desktopScrollRoomPx(190, 900)).toBe(710);
-    expect(desktopScrollRoomPx(0, 900)).toBe(900);
-    expect(desktopScrollRoomPx(190, 100)).toBe(190);
+    expect(desktopScrollRoomPx(190, 900)).toBe(0);
+    expect(desktopPageFooterPx(190)).toBe(0);
+    expect(desktopPageScrollSpacerPx({ theater: false, bottomMargin: 190 })).toBe(0);
+    expect(desktopPageScrollSpacerPx({ theater: true, bottomMargin: 190 })).toBe(0);
+    expect(THEATER_BOTTOM_RESERVE_PX).toBe(50);
+    expect(playerBottomReservePx({ theater: true, bottomMargin: 190 })).toBe(0);
+    expect(playerBottomReservePx({ theater: false, bottomMargin: 190 })).toBe(190);
   });
 
   it("debounces zoom encode requests and holds the last full-resolution frame", async () => {
@@ -270,15 +278,15 @@ describe("v1.24.8 viewer layout, scroll room, and zoom hold", () => {
     expect(session).toContain("Date.now() - audioReportAt >= 10000");
   });
 
-  it("bumps the viewer to 1.24.12", async () => {
-    expect(APP_VERSION).toBe("1.24.12");
+  it("bumps the viewer to 1.24.13", async () => {
+    expect(APP_VERSION).toBe("1.24.13");
     const version = await readFile(path.join(root, "streamer/internal/version/version.go"), "utf8");
-    expect(version).toContain('Number = "1.24.12"');
+    expect(version).toContain('Number = "1.24.13"');
   });
 
   it("keeps the player under the viewport minus the bottom margin and the controls in two bars", async () => {
     const page = await readFile(path.join(root, "client/src/pages/DesktopPage.tsx"), "utf8");
-    expect(page).toContain("const playerAvailableHeight = Math.max(160, viewportHeight - stageTop - clampBottomMargin(bottomMargin));");
+    expect(page).toContain("playerBottomReservePx({ theater: theaterLayout, bottomMargin })");
     expect(page).toContain("availableHeight: playerAvailableHeight");
     const capped = playerFitSize({ containerWidth: 1600, availableHeight: 900 - 190, aspect: 16 / 9 });
     expect(capped.height).toBeLessThanOrEqual(710);
@@ -287,7 +295,7 @@ describe("v1.24.8 viewer layout, scroll room, and zoom hold", () => {
     for (const label of ["Refresh", "Zoom out", "Zoom in", "Zoom mode", "Fullscreen", "FPS", "Audio Mixer", "Theater", "Single", "Dual"]) {
       expect(topBar).toContain(label);
     }
-    const remoteBar = page.slice(page.indexOf('className="rd-remote-bar'), page.indexOf('className="desktop-scroll-room'));
+    const remoteBar = page.slice(page.indexOf('className="rd-remote-bar'), page.indexOf("{sideBySide && !mobile && !theaterLayout"));
     for (const label of ["Grab Screenshot", "Quality", "Clipboard", "Ctrl+Alt+Del", "Click to track", "Mic", "Speaker mute", "View-Only"]) {
       expect(remoteBar).toContain(label);
     }
@@ -297,7 +305,7 @@ describe("v1.24.8 viewer layout, scroll room, and zoom hold", () => {
 
   it("scrolls the page on a plain wheel and zooms only with Ctrl or Zoom mode", async () => {
     const zoom = await readFile(path.join(root, "client/src/components/ZoomViewport.tsx"), "utf8");
-    expect(zoom).toContain("if (!event.ctrlKey && !wheelZoomRef.current) return;");
+    expect(zoom).toContain("wheelZoomModifierActive(event, wheelModifierRef.current, wheelZoomRef.current)");
     expect(zoom).toContain("if (isInteractiveTarget(event.target)) return;");
     const page = await readFile(path.join(root, "client/src/pages/DesktopPage.tsx"), "utf8");
     expect((page.match(/wheelZoom=\{zoomMode\}/g) ?? []).length).toBe(3);

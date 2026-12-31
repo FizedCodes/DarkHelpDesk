@@ -26,7 +26,7 @@ describe("v1.24.11 player controls", () => {
     const toggle = block(page, "const toggleTheaterPlayer = () => {", "const orderedMonitors");
     expect(toggle).toContain("setTheaterPlayerMode(next);");
     expect(toggle).toContain("saveViewerPrefs(selected.id, { theaterPlayer: next })");
-    expect(page).toContain("const stageSize = theaterPlayer ? stageFit : resizedPlayerSize(");
+    expect(page).toContain("const stageSize = theaterLayout");
     expect(page).toContain('if (typeof prefs.theaterPlayer === "boolean") setTheaterPlayerMode(prefs.theaterPlayer);');
   });
 

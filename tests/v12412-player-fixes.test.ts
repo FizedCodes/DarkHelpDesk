@@ -22,7 +22,7 @@ function block(text: string, startMarker: string, endMarker: string): string {
   return text.slice(start, end);
 }
 
-describe("v1.24.12 player resize cap", () => {
+describe("v1.24.13 player resize cap", () => {
   const fit = { width: 1358, height: 764 };
 
   it("caps a drag at the full container width and keeps 16:9", () => {
@@ -45,7 +45,7 @@ describe("v1.24.12 player resize cap", () => {
   });
 });
 
-describe("v1.24.12 saved player width", () => {
+describe("v1.24.13 saved player width", () => {
   it("ignores saved widths below the minimum so a collapsed player never comes back", () => {
     expect(usablePlayerWidthPref(200)).toBe(0);
     expect(usablePlayerWidthPref(PLAYER_MIN_WIDTH_PX - 1)).toBe(0);
@@ -56,7 +56,7 @@ describe("v1.24.12 saved player width", () => {
   });
 });
 
-describe("v1.24.12 desktop layout source", () => {
+describe("v1.24.13 desktop layout source", () => {
   it("does not hide tiny or detached measurements, and re-measures when the route returns", async () => {
     const page = await readText("client/src/pages/DesktopPage.tsx");
     const measureTop = block(page, "const measureStageTop = useCallback(() => {", "useLayoutEffect(() => {");
@@ -88,7 +88,8 @@ describe("v1.24.12 desktop layout source", () => {
 
   it("puts the view bar above the player in theater and trims the extra scroll room", async () => {
     const page = await readText("client/src/pages/DesktopPage.tsx");
-    expect(page).toContain("style={{ height: theaterMode ? clampBottomMargin(bottomMargin) : desktopScrollRoomPx(bottomMargin, viewportHeight) }}");
+    expect(page).toContain("rd-theater-layout");
+    expect(page).toContain("THEATER_VIEWPORT_BOTTOM_INSET_PX");
     const css = await readText("client/src/index.css");
     expect(css).not.toContain(".rd-theater > .rd-top-bar");
     expect(css).not.toContain(".rd-theater > .desktop-stage");

@@ -14,9 +14,12 @@ export function shouldPauseDecodeWhileAway(options: {
   keepSession: boolean;
   onDesktopRoute: boolean;
   documentHidden: boolean;
+  miniPlayerVisible?: boolean;
 }): boolean {
   if (!options.keepSession) return false;
-  return options.documentHidden || !options.onDesktopRoute;
+  if (options.documentHidden) return true;
+  if (options.miniPlayerVisible) return false;
+  return !options.onDesktopRoute;
 }
 
 export function shouldShowLiveSessionReturn(options: {
@@ -32,6 +35,6 @@ export function shouldShowMiniPlayer(options: {
   live: boolean;
   onDesktop: boolean;
 }): boolean {
-  if (options.keepSession) return false;
+  void options.keepSession;
   return options.live && !options.onDesktop;
 }

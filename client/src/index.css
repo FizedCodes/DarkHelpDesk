@@ -426,6 +426,7 @@ select {
 
 .rd-overlay-tl,
 .rd-overlay-tr,
+.rd-overlay-bc,
 .rd-overlay-br {
   position: absolute;
   display: flex;
@@ -464,10 +465,149 @@ select {
   }
 }
 
+.rd-overlay-bc {
+  left: 50%;
+  bottom: 0.5rem;
+  transform: translateX(-50%);
+  flex-wrap: nowrap;
+  justify-content: center;
+  overflow: hidden;
+  max-width: calc(100% - 1rem);
+  pointer-events: none;
+}
+
+.rd-overlay-bc > * {
+  flex: 0 0 auto;
+  max-width: 100%;
+}
+
 .rd-overlay-br {
   right: 0.25rem;
   bottom: 0.25rem;
   pointer-events: auto;
+  transition: opacity 140ms ease;
+}
+
+.desktop-stage.rd-overlay-adv-off:not(:hover) .rd-overlay-br {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.desktop-stage.rd-overlay-adv-off .desktop-tile-adv-control {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 140ms ease;
+}
+
+.desktop-stage.rd-overlay-adv-off .desktop-monitor-tile:hover .desktop-tile-adv-control,
+.desktop-stage.rd-overlay-adv-off .desktop-stage-surface:hover .desktop-tile-adv-control {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.desktop-sideby-side-surface {
+  gap: 1px;
+  padding: 0;
+}
+
+.desktop-sideby-side-tile {
+  height: 100%;
+  min-height: 0;
+  border-radius: 0;
+}
+
+.desktop-monitor-tile-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.desktop-page.rd-theater-layout {
+  height: 100%;
+  max-height: 100%;
+  overflow: hidden;
+  padding-bottom: 50px;
+  box-sizing: border-box;
+}
+
+.rd-theater-stage-host {
+  flex: 0 0 auto;
+  width: 100%;
+  display: flex;
+  justify-content: center;
+}
+
+.desktop-page.rd-theater-layout .rd-theater-stage-host .desktop-stage.rd-theater-stage {
+  width: 100%;
+  max-width: 100%;
+  margin-left: 0;
+  margin-right: 0;
+  flex: 0 0 auto;
+}
+
+.desktop-stage-letterbox {
+  background: #000;
+}
+
+.desktop-stage-letterbox.rd-theater-letterbox {
+  background: transparent;
+}
+
+.desktop-sideby-side-row {
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  max-width: 100%;
+  max-height: 100%;
+}
+
+.desktop-sideby-side-col {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  min-height: 0;
+  background: #000;
+}
+
+.rd-theater-sideby-side-col {
+  align-items: flex-start;
+  justify-content: center;
+  background: transparent;
+}
+
+.desktop-sideby-side-surface.rd-theater-sideby-side {
+  background: transparent;
+}
+
+.desktop-sideby-side-tile-frame {
+  position: relative;
+  overflow: hidden;
+  flex: 0 0 auto;
+  background: #000;
+}
+
+.rd-stage-height-handle {
+  flex: 0 0 auto;
+  width: 100%;
+  height: 0.5rem;
+  border: 0;
+  padding: 0;
+  cursor: ns-resize;
+  touch-action: none;
+  background: linear-gradient(180deg, transparent 0 35%, rgba(184, 255, 246, 0.45) 35% 65%, transparent 65%);
+}
+
+.rd-stage-height-handle:hover,
+.rd-stage-height-handle:focus-visible {
+  background: linear-gradient(180deg, transparent 0 30%, rgba(184, 255, 246, 0.75) 30% 70%, transparent 70%);
+}
+
+.desktop-encode-upscale-hint {
+  color: #fbbf24;
+  font-size: 10px;
+  margin-left: 0.35rem;
 }
 
 .rd-overlay-tl .rd-chip,

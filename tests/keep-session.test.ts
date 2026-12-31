@@ -28,8 +28,9 @@ describe("keep session across modules", () => {
     expect(shouldKeepDesktopMounted({ keepSession: true, desktopKept: false, live: true, onDesktop: false })).toBe(true);
     expect(shouldShowLiveSessionReturn({ keepSession: true, live: true, onDesktop: false })).toBe(true);
     expect(shouldShowLiveSessionReturn({ keepSession: false, live: true, onDesktop: false })).toBe(false);
-    expect(shouldShowMiniPlayer({ keepSession: true, live: true, onDesktop: false })).toBe(false);
+    expect(shouldShowMiniPlayer({ keepSession: true, live: true, onDesktop: false })).toBe(true);
     expect(shouldShowMiniPlayer({ keepSession: false, live: true, onDesktop: false })).toBe(true);
+    expect(shouldPauseDecodeWhileAway({ keepSession: true, onDesktopRoute: false, documentHidden: false, miniPlayerVisible: true })).toBe(false);
     expect(LIVE_SESSION_RETURN_LABEL).toBe("Live session — return");
   });
 

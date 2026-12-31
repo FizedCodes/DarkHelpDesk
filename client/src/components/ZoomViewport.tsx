@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { clampPan, formatZoomLabel, resetZoomPan, wheelZoomFactor, zoomAtPoint, type ZoomPanState } from "../desktopView";
+import { DEFAULT_ZOOM_WHEEL_MODIFIER, type ZoomWheelModifier, wheelZoomModifierActive } from "../viewerLocalPrefs";
 
 export function ZoomViewport({
   enabled,
@@ -8,9 +9,13 @@ export function ZoomViewport({
   onZoomChange,
   zoomLevel,
   wheelZoom = false,
+  wheelModifier = DEFAULT_ZOOM_WHEEL_MODIFIER,
+  onWheelZoom,
 }: {
   enabled: boolean;
   wheelZoom?: boolean;
+  wheelModifier?: ZoomWheelModifier;
+  onWheelZoom?: () => void;
   className?: string;
   children: ReactNode;
   onZoomChange?: (zoom: number) => void;
@@ -25,6 +30,10 @@ export function ZoomViewport({
   viewRef.current = view;
   const wheelZoomRef = useRef(wheelZoom);
   wheelZoomRef.current = wheelZoom;
+  const wheelModifierRef = useRef(wheelModifier);
+  wheelModifierRef.current = wheelModifier;
+  const onWheelZoomRef = useRef(onWheelZoom);
+  onWheelZoomRef.current = onWheelZoom;
   const lastZoom = useRef(view.zoom);
 
   useEffect(() => {
@@ -48,9 +57,10 @@ export function ZoomViewport({
     if (!node) return;
     const onWheel = (event: WheelEvent) => {
       if (!enabled) return;
-      if (!event.ctrlKey && !wheelZoomRef.current) return;
+      if (!wheelZoomModifierActive(event, wheelModifierRef.current, wheelZoomRef.current)) return;
       event.preventDefault();
       event.stopPropagation();
+      onWheelZoomRef.current?.();
       const rect = node.getBoundingClientRect();
       const current = viewRef.current;
       const nextZoom = current.zoom * wheelZoomFactor(event.deltaY);

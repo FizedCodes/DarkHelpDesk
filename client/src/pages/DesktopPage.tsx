@@ -17,7 +17,7 @@ import { createReconnectController, VIEWER_REPLACED_MESSAGE, type ReconnectContr
 import { remoteDesktopProgressDetail } from "../webrtcTransport";
 import { closeDesktopAudio, desktopAudioState, subscribeDesktopAudioState, unlockDesktopAudio } from "../desktopAudio";
 import { primaryMonitorId, shouldShowUnmutePrompt } from "../desktopInput";
-import { BOTTOM_MARGIN_MAX_PX, BOTTOM_MARGIN_PRESET_PX, MIXER_SLIDER_DEBOUNCE_MS, PROBLEM_PILL_HOLD_MS, STREAMER_UPDATE_NOTICE, VIEWER_CANVAS_CLASS, ZOOM_ENCODE_DEBOUNCE_MS, activeMonitorTileClass, canRefreshDisplays, clampBottomMargin, desktopScrollRoomPx, formatLiveStats, formatMonitorDisplayName, formatMonitorTileLabel, formatMonitorTileTooltip, holdLastDecodedFrame, holdMixerControls, holdProblemPills, isTypingTarget, liveViewerStatusLabel, mixerControlHeld, mixerDeltaMessages, mixerSliderOnlyChange, monitorPickerVisible, nativeCanvasHidden, playerFitSize, playerSizeAtWidth, readClickToTrack, resizedPlayerSize, sideBySideLayoutVisible, usablePlayerWidthPref, streamerNeedsUpdate, viewerProblemPills, vncLiveStats, vncSingleMonitorNote, webrtcViewerUsesCrop, writeClickToTrack, type ProblemPill } from "../desktopUi";
+import { BOTTOM_MARGIN_MAX_PX, BOTTOM_MARGIN_PRESET_PX, MIXER_SLIDER_DEBOUNCE_MS, PROBLEM_PILL_HOLD_MS, STAGE_HEIGHT_MIN_PX, STREAMER_UPDATE_NOTICE, THEATER_VIEWPORT_BOTTOM_INSET_PX, VIEWER_CANVAS_CLASS, ZOOM_ENCODE_DEBOUNCE_MS, activeMonitorTileClass, canRefreshDisplays, clampBottomMargin, clampStageHeightPx, fitAspectInBox, formatLiveStats, formatMonitorDisplayName, formatMonitorTileLabel, formatMonitorTileTooltip, holdLastDecodedFrame, holdMixerControls, holdProblemPills, isTypingTarget, liveViewerStatusLabel, mixerControlHeld, mixerDeltaMessages, mixerSliderOnlyChange, monitorPickerVisible, nativeCanvasHidden, playerBottomReservePx, playerFitSize, playerSizeAtWidth, readClickToTrack, resizedPlayerSize, sideBySideLayoutVisible, sideBySideRowLayout, sideBySideTheaterRowLayout, tileEncodeUpscaleWarning, usablePlayerWidthPref, streamerNeedsUpdate, viewerProblemPills, vncLiveStats, vncSingleMonitorNote, webrtcViewerUsesCrop, writeClickToTrack, type ProblemPill } from "../desktopUi";
 import { clampZoom } from "../desktopView";
 import { featureFlags, readFeatureFlagsFromSearch } from "../featureFlags";
 import {
@@ -34,7 +34,7 @@ import {
   type DwellState,
   type PriorityMode,
 } from "../viewerPriority";
-import { shouldPauseDecodeWhileAway } from "../keepSession";
+import { shouldPauseDecodeWhileAway, shouldShowMiniPlayer } from "../keepSession";
 import { viewerIsBackgrounded } from "../visibilitySession";
 import { isConsoleInputTarget } from "../floatConsole";
 import { decodeCatchingUp } from "../webrtcLiveness";
@@ -48,6 +48,18 @@ import {
 } from "../hotkey";
 import { screenshotCacheUrl, sortMonitorsByPhysical } from "../monitorLayout";
 import type { CachedCapture, DeviceIdentity, JobRecord, MonitorLayout } from "../types";
+import {
+  readAdvStatistics,
+  readStageHeightForViewport,
+  readZoomWheelModifier,
+  remoteKeysForZoomModifier,
+  writeAdvStatistics,
+  writeStageHeightForViewport,
+  writeZoomWheelModifier,
+  ZOOM_WHEEL_MODIFIER_OPTIONS,
+  zoomWheelModifierLabel,
+  type ZoomWheelModifier,
+} from "../viewerLocalPrefs";
 import { ZoomViewport } from "../components/ZoomViewport";
 import { clampSplitRatio, SPLIT_DEFAULT, swapSplitRatio } from "../desktopView";
 import {
@@ -106,6 +118,15 @@ type PlayerDrag = {
   maxWidth: number;
   aspect: number;
   dual: boolean;
+  frame: number;
+};
+
+type StageHeightDrag = {
+  pointerId: number;
+  startY: number;
+  lastY: number;
+  startHeight: number;
+  maxHeight: number;
   frame: number;
 };
 
@@ -241,6 +262,8 @@ export function DesktopPage({
     };
   }, [moreOpen]);
   const [zoomMode, setZoomMode] = useState(false);
+  const [advStatistics, setAdvStatistics] = useState(() => readAdvStatistics());
+  const [zoomWheelModifier, setZoomWheelModifier] = useState<ZoomWheelModifier>(() => readZoomWheelModifier());
   const [viewportHeight, setViewportHeight] = useState(() => (typeof window === "undefined" ? 800 : window.innerHeight));
   const [viewerZoom, setViewerZoom] = useState(1);
   const [stageBox, setStageBox] = useState({ width: 0, height: 0 });
@@ -248,8 +271,15 @@ export function DesktopPage({
   const [playerWidthPref, setPlayerWidthPref] = useState(0);
   const [dualWidthPref, setDualWidthPref] = useState(0);
   const playerDragRef = useRef<PlayerDrag | null>(null);
+  const stageHeightDragRef = useRef<StageHeightDrag | null>(null);
   const topBarRef = useRef<HTMLDivElement | null>(null);
-  const playerAvailableHeight = Math.max(160, viewportHeight - stageTop - clampBottomMargin(bottomMargin));
+  const theaterStageHostRef = useRef<HTMLDivElement | null>(null);
+  const remoteBarRef = useRef<HTMLDivElement | null>(null);
+  const [theaterBox, setTheaterBox] = useState({ width: 0, height: 0 });
+  const [remoteBarHeight, setRemoteBarHeight] = useState(36);
+  const [stageHeightPref, setStageHeightPref] = useState(0);
+  const theaterLayout = theaterMode || theaterPlayer;
+  const playerAvailableHeight = Math.max(160, viewportHeight - stageTop - playerBottomReservePx({ theater: theaterLayout, bottomMargin }));
   const [videoSize, setVideoSize] = useState({ width: 0, height: 0 });
   const [problemPills, setProblemPills] = useState<ProblemPill[]>([]);
   const problemClearRef = useRef<Record<string, number>>({});
@@ -1205,6 +1235,12 @@ export function DesktopPage({
 
   useEffect(() => {
     const syncPause = () => {
+      const sessionLive = status === "Live" || status === "Stalled";
+      const miniPlayerVisible = shouldShowMiniPlayer({
+        keepSession: featureFlags().keepSession,
+        live: sessionLive,
+        onDesktop: onDesktopRoute,
+      });
       webrtcRef.current?.setDecodePaused(shouldPauseDecodeWhileAway({
         keepSession: featureFlags().keepSession,
         onDesktopRoute,
@@ -1212,6 +1248,7 @@ export function DesktopPage({
           visibilityState: typeof document !== "undefined" ? document.visibilityState : "visible",
           hiddenTabEnabled: featureFlags().hiddenTab,
         }),
+        miniPlayerVisible,
       }));
     };
     syncPause();
@@ -1369,6 +1406,10 @@ export function DesktopPage({
       webrtcRef.current?.send({ type: "keyframe", monitorIndex: monitorIndexToSend, reason: "zoom" });
     }, ZOOM_ENCODE_DEBOUNCE_MS);
   };
+  const notifyWheelZoom = useCallback(() => {
+    webrtcRef.current?.suppressZoomModifierKeys(remoteKeysForZoomModifier(zoomWheelModifier));
+  }, [zoomWheelModifier]);
+
   const bumpViewerZoom = (direction: 1 | -1) => {
     holdVisibleFrame();
     setViewerZoom((prev) => clampZoom(prev + direction * 0.25));
@@ -1483,6 +1524,41 @@ export function DesktopPage({
   }, [mixerOpen, wideViewport, onDesktopRoute]);
 
   useEffect(() => {
+    const load = () => setStageHeightPref(readStageHeightForViewport(window.innerWidth, window.innerHeight));
+    load();
+    window.addEventListener("resize", load);
+    return () => window.removeEventListener("resize", load);
+  }, []);
+
+  useEffect(() => {
+    const node = remoteBarRef.current;
+    if (!node || typeof ResizeObserver === "undefined") return;
+    const measure = () => setRemoteBarHeight(Math.max(28, Math.round(node.getBoundingClientRect().height)));
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [mobile, theaterLayout]);
+
+  useEffect(() => {
+    const node = theaterStageHostRef.current;
+    if (!node || !theaterLayout || typeof ResizeObserver === "undefined") return;
+    const measure = () => {
+      if (node.getClientRects().length === 0) return;
+      const rect = node.getBoundingClientRect();
+      setTheaterBox({ width: Math.round(rect.width), height: Math.round(rect.height) });
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    window.addEventListener("resize", measure);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [theaterLayout, onDesktopRoute, remoteBarHeight, stageTop]);
+
+  useEffect(() => {
     const next = viewerProblemPills({
       encodePath: liveStats?.encodePath,
       monitorPaths: liveStats?.monitorPaths,
@@ -1556,7 +1632,45 @@ export function DesktopPage({
     : combinedMonitorAspect(orderedMonitors) || 16 / 9);
   const stageFit = playerFitSize({ containerWidth: stageBox.width || 1280, availableHeight: playerAvailableHeight, aspect: stageAspect });
   const playerMaxWidth = stageBox.width || stageFit.width;
-  const stageSize = theaterPlayer ? stageFit : resizedPlayerSize({ fit: stageFit, aspect: stageAspect, requestedWidth: singleStageView ? playerWidthPref : dualWidthPref, maxWidth: playerMaxWidth });
+  const stageSize = theaterLayout
+    ? stageFit
+    : theaterPlayer
+      ? stageFit
+      : resizedPlayerSize({ fit: stageFit, aspect: stageAspect, requestedWidth: singleStageView ? playerWidthPref : dualWidthPref, maxWidth: playerMaxWidth });
+  const maxStageHeight = Math.max(
+    STAGE_HEIGHT_MIN_PX,
+    viewportHeight - stageTop - remoteBarHeight - (theaterLayout ? THEATER_VIEWPORT_BOTTOM_INSET_PX : clampBottomMargin(bottomMargin)) - 12,
+  );
+  const theaterContentWidth = Math.max(1, theaterBox.width || stageBox.width || stageFit.width);
+  const theaterMaxHeight = Math.max(STAGE_HEIGHT_MIN_PX, maxStageHeight);
+  const stageOuterHeightNormal =
+    stageHeightPref > 0 ? clampStageHeightPx(stageHeightPref, STAGE_HEIGHT_MIN_PX, maxStageHeight) : stageSize.height;
+  const stageOuterWidthNormal =
+    stageHeightPref > 0 && !(singleStageView ? playerWidthPref : dualWidthPref)
+      ? playerFitSize({ containerWidth: stageBox.width || 1280, availableHeight: stageOuterHeightNormal, aspect: stageAspect }).width
+      : stageSize.width;
+  const monitorDims = orderedMonitors.map((item) => ({ width: item.width, height: item.height }));
+  const theaterDual = theaterLayout && showSideBySide && orderedMonitors.length >= 2;
+  const dualRow =
+    showSideBySide && orderedMonitors.length >= 2
+      ? theaterDual
+        ? sideBySideTheaterRowLayout({ boxWidth: theaterContentWidth, monitors: monitorDims, splitRatio })
+        : sideBySideRowLayout({
+            boxWidth: stageOuterWidthNormal,
+            boxHeight: stageOuterHeightNormal,
+            monitors: monitorDims,
+            splitRatio,
+          })
+      : null;
+  const contentFrame = theaterLayout
+    ? dualRow
+      ? { width: dualRow.rowWidth, height: dualRow.rowHeight }
+      : fitAspectInBox(theaterContentWidth, theaterMaxHeight, stageAspect)
+    : dualRow
+      ? { width: dualRow.rowWidth, height: dualRow.rowHeight }
+      : fitAspectInBox(stageOuterWidthNormal, stageOuterHeightNormal, stageAspect);
+  const stageOuterHeight = theaterLayout ? contentFrame.height : stageOuterHeightNormal;
+  const stageOuterWidth = theaterLayout ? theaterContentWidth : stageOuterWidthNormal;
   const playerCustomized = (singleStageView ? playerWidthPref : dualWidthPref) > 0;
 
   const startPlayerResize = (event: PointerEvent<HTMLButtonElement>) => {
@@ -1620,8 +1734,62 @@ export function DesktopPage({
     if (selected?.id) void saveViewerPrefs(selected.id, singleStageView ? { playerWidth: 0 } : { dualWidth: 0 });
   };
 
+  const startStageHeightResize = (event: PointerEvent<HTMLButtonElement>) => {
+    if (theaterLayout || mobile) return;
+    const stage = stageRef.current;
+    if (!stage || event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    stageHeightDragRef.current = {
+      pointerId: event.pointerId,
+      startY: event.clientY,
+      lastY: event.clientY,
+      startHeight: stage.getBoundingClientRect().height,
+      maxHeight: maxStageHeight,
+      frame: 0,
+    };
+    stage.classList.add("is-resizing");
+  };
+  const moveStageHeightResize = (event: PointerEvent<HTMLButtonElement>) => {
+    const drag = stageHeightDragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    drag.lastY = event.clientY;
+    if (drag.frame) return;
+    drag.frame = window.requestAnimationFrame(() => {
+      drag.frame = 0;
+      const stage = stageRef.current;
+      if (!stage) return;
+      const height = clampStageHeightPx(drag.startHeight + drag.lastY - drag.startY, STAGE_HEIGHT_MIN_PX, drag.maxHeight);
+      stage.style.height = `${height}px`;
+    });
+  };
+  const endStageHeightResize = (event: PointerEvent<HTMLButtonElement>) => {
+    const drag = stageHeightDragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    stageHeightDragRef.current = null;
+    if (drag.frame) window.cancelAnimationFrame(drag.frame);
+    stageRef.current?.classList.remove("is-resizing");
+    if (drag.lastY === drag.startY) return;
+    const height = clampStageHeightPx(drag.startHeight + drag.lastY - drag.startY, STAGE_HEIGHT_MIN_PX, drag.maxHeight);
+    if (!height) return;
+    setStageHeightPref(height);
+    writeStageHeightForViewport(window.innerWidth, window.innerHeight, height);
+  };
+  const resetStageHeight = () => {
+    setStageHeightPref(0);
+    writeStageHeightForViewport(window.innerWidth, window.innerHeight, 0);
+    if (stageRef.current) stageRef.current.style.height = "";
+  };
+
+  const stagePanelStyle = !mobile
+    ? theaterLayout
+      ? { width: "100%", height: stageOuterHeight, marginLeft: "auto", marginRight: "auto" }
+      : { width: stageOuterWidth, height: stageOuterHeight, marginLeft: "auto", marginRight: "auto" }
+    : undefined;
+
   return (
-    <div ref={pageRef} className={`desktop-page flex flex-col ${mobile ? "h-full min-h-0 gap-2" : `gap-2 desktop-page-scroll rd-player-first fit-width ${popout || theaterMode ? "h-full" : ""} ${theaterMode ? "rd-theater" : ""}`} ${mixerOpen && wideViewport && !mobile ? "rd-mixer-docked" : ""}`}>
+    <div ref={pageRef} className={`desktop-page flex flex-col ${mobile ? "h-full min-h-0 gap-2" : `${theaterLayout ? "gap-0" : "gap-2"} desktop-page-scroll rd-player-first fit-width ${popout || theaterMode || theaterLayout ? "h-full" : ""} ${theaterMode ? "rd-theater" : ""} ${theaterLayout ? "rd-theater-layout" : ""}`} ${mixerOpen && wideViewport && !mobile ? "rd-mixer-docked" : ""}`}>
       {theaterMode || mobile || !popout ? null : (
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
@@ -1791,7 +1959,7 @@ export function DesktopPage({
           icon="zoomMode"
           label="Zoom mode"
           pressed={zoomMode}
-          title="On: plain wheel zooms the player. Off: the wheel scrolls the page. Ctrl+wheel always zooms."
+          title={`On: plain wheel zooms the player. Off: the wheel scrolls the page. ${zoomWheelModifierLabel(zoomWheelModifier)}+wheel also zooms when not in view-only.`}
           onClick={() => setZoomMode((prev) => !prev)}
         />
         <RdChip icon="zoomIn" label="Zoom in" onClick={() => bumpViewerZoom(1)} />
@@ -1975,6 +2143,44 @@ export function DesktopPage({
                   </button>
                 </div>
               </div>
+              <div className="rd-more-section">
+                <div className="rd-more-title">Display</div>
+                <div className="rd-more-row">
+                  <button
+                    type="button"
+                    className={`btn ${advStatistics ? "btn-accent" : ""}`}
+                    aria-pressed={advStatistics}
+                    onClick={() => {
+                      const next = !advStatistics;
+                      setAdvStatistics(next);
+                      writeAdvStatistics(next);
+                    }}
+                  >
+                    Adv statistics
+                  </button>
+                </div>
+              </div>
+              <div className="rd-more-section">
+                <div className="rd-more-title">Zoom modifier</div>
+                <label className="rd-more-field">
+                  <select
+                    className="input"
+                    value={zoomWheelModifier}
+                    aria-label="Zoom wheel modifier"
+                    onChange={(event) => {
+                      const next = event.target.value as ZoomWheelModifier;
+                      setZoomWheelModifier(next);
+                      writeZoomWheelModifier(next);
+                    }}
+                  >
+                    {ZOOM_WHEEL_MODIFIER_OPTIONS.map((option) => (
+                      <option key={option} value={option}>
+                        {zoomWheelModifierLabel(option)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
             </div>
           ) : null}
         </div>
@@ -2083,14 +2289,17 @@ export function DesktopPage({
           </button>
         </div>
       ) : null}
+      <div ref={theaterLayout && !mobile ? theaterStageHostRef : undefined} className={theaterLayout && !mobile ? "rd-theater-stage-host" : "flex w-full justify-center"}>
       <div
         ref={stageRef}
-        className={`${mobile ? "panel" : ""} desktop-stage relative flex min-h-0 flex-1 flex-col overflow-hidden ${mobile ? "" : fitMode === "window" ? "desktop-stage-fit-window desktop-stage-fit-width" : "desktop-stage-fit-width"} ${!mobile && (monitor !== "all" || orderedMonitors.length <= 1) ? "desktop-stage-single" : ""} ${live ? "desktop-live" : "desktop-preview"}`}
-        style={!mobile ? { width: stageSize.width, height: stageSize.height, marginLeft: "auto", marginRight: "auto" } : undefined}
+        className={`${mobile ? "panel" : ""} desktop-stage relative flex min-h-0 flex-col overflow-hidden ${!mobile && !theaterLayout ? "flex-1" : ""} ${theaterLayout && !mobile ? "rd-theater-stage" : ""} ${!mobile && !advStatistics ? "rd-overlay-adv-off" : ""} ${mobile ? "" : fitMode === "window" ? "desktop-stage-fit-window desktop-stage-fit-width" : "desktop-stage-fit-width"} ${!mobile && (monitor !== "all" || orderedMonitors.length <= 1) ? "desktop-stage-single" : ""} ${live ? "desktop-live" : "desktop-preview"}`}
+        style={stagePanelStyle}
         onClick={() => {
           if (landscapeTheater) setLandscapePillDimmed((prev) => !prev);
         }}
       >
+        <div className={`desktop-stage-letterbox absolute inset-0 flex ${theaterLayout ? "items-start justify-center rd-theater-letterbox" : "items-center justify-center"}`}>
+          <div className="relative overflow-hidden" style={{ width: contentFrame.width, height: contentFrame.height }}>
         {showPreview ? (
           <div className="absolute inset-0 z-10 flex items-stretch overflow-hidden">
             {previewTiles.length > 0 ? (
@@ -2181,6 +2390,8 @@ export function DesktopPage({
                   ) : null}
                   <ZoomViewport
                     wheelZoom={zoomMode}
+                    wheelModifier={zoomWheelModifier}
+                    onWheelZoom={notifyWheelZoom}
                     enabled={viewOnly}
                     className="h-full w-full"
                     zoomLevel={viewerZoom}
@@ -2199,20 +2410,19 @@ export function DesktopPage({
             })}
           </div>
         ) : null}
-        {showSideBySide ? (
+        {showSideBySide && dualRow ? (
           <div
             ref={splitBoxRef}
-            className={`desktop-stage-surface absolute inset-0 z-10 flex overflow-hidden p-2 ${orderedMonitors.length === 2 ? "" : "gap-2 overflow-auto"} ${frozen ? "opacity-50" : ""}`}
+            className={`desktop-stage-surface desktop-sideby-side-surface absolute inset-0 z-10 flex overflow-hidden ${theaterLayout ? "rd-theater-sideby-side" : "bg-black"} ${frozen ? "opacity-50" : ""}`}
           >
-            {orderedMonitors.map((item, index) => (
+            {orderedMonitors.map((item, index) => {
+              const colWidth = index === 0 ? Math.round(contentFrame.width * splitRatio) : contentFrame.width - Math.round(contentFrame.width * splitRatio);
+              const tile = dualRow.tiles[index] ?? dualRow.tiles[0] ?? { width: contentFrame.width, height: contentFrame.height };
+              return (
               <div
                 key={item.id}
-                className="flex min-w-0"
-                style={
-                  orderedMonitors.length === 2
-                    ? { width: `${(index === 0 ? splitRatio : 1 - splitRatio) * 100}%` }
-                    : { flex: 1, minWidth: 280 }
-                }
+                className={`desktop-sideby-side-col min-h-0 min-w-0 ${theaterLayout ? "rd-theater-sideby-side-col" : ""}`}
+                style={{ width: colWidth, height: contentFrame.height }}
               >
                 {index === 1 && orderedMonitors.length === 2 ? (
                   <div
@@ -2289,8 +2499,8 @@ export function DesktopPage({
                 ) : null}
                 <div
                   data-priority-tile={monitors.findIndex((row) => row.id === item.id)}
-                  className={`desktop-monitor-tile relative min-w-0 flex-1 overflow-hidden rounded ${activeMonitorTileClass({ allView: monitor === "all", tileId: item.id, monitors, activeIndex: outlineMonitor })}`}
-                  style={{ aspectRatio: `${item.width} / ${item.height}` }}
+                  className={`desktop-sideby-side-tile-frame ${activeMonitorTileClass({ allView: monitor === "all", tileId: item.id, monitors, activeIndex: outlineMonitor })}`}
+                  style={{ width: tile.width, height: tile.height }}
                   onPointerEnter={() => {
                     hoverIndexRef.current = monitors.findIndex((row) => row.id === item.id);
                   }}
@@ -2306,12 +2516,14 @@ export function DesktopPage({
                     }
                   }}
                 >
-                  <div className="absolute left-2 top-2 z-10 rounded bg-black/60 px-2 py-0.5 text-[10px]">
+                  {advStatistics ? (
+                  <div className="desktop-tile-adv-control absolute left-2 top-2 z-10 rounded bg-black/60 px-2 py-0.5 text-[10px]">
                     {catchingUp ? "Catching up / resyncing" : live ? `Live ${engine === "webrtc" ? "WebRTC" : "VNC"} Connected` : status === "Stalled" ? "Stalled · Reconnecting..." : "Disconnected — last frame"} · {monitorButtonLabel(item, monitors.findIndex((row) => row.id === item.id))} · {item.width}×{item.height}
                   </div>
-                  {featureFlags().viewerLayout && monitor === "all" ? (
+                  ) : null}
+                  {advStatistics && featureFlags().viewerLayout && monitor === "all" ? (
                     <div
-                      className="desktop-monitor-tile-stats absolute right-2 top-2 z-10 rounded bg-black/60 px-2 py-0.5 text-[10px]"
+                      className="desktop-monitor-tile-stats desktop-tile-adv-control absolute right-2 top-2 z-10 rounded bg-black/60 px-2 py-0.5 text-[10px]"
                       title={formatMonitorTileTooltip({
                         encoder: liveStats?.monitorStats?.[String(monitors.findIndex((row) => row.id === item.id))]?.encoder
                           ?? liveStats?.monitorPaths?.[String(monitors.findIndex((row) => row.id === item.id))],
@@ -2332,16 +2544,16 @@ export function DesktopPage({
                         convertPath: liveStats?.monitorStats?.[String(monitors.findIndex((row) => row.id === item.id))]?.convertPath,
                         fallbackReason: liveStats?.monitorStats?.[String(monitors.findIndex((row) => row.id === item.id))]?.fallbackReason,
                       })}
-                      {problemPills.length > 0 ? <span className="desktop-monitor-tile-problem" title={problemPills.map((pill) => pill.title).join(" ")}>{problemPills[0]?.label}</span> : null}
+                      <TileEncodeUpscaleHint monitorId={item.id} />
                     </div>
                   ) : null}
-                  {featureFlags().viewerPriority && outlineMonitor === monitors.findIndex((row) => row.id === item.id) ? (
-                    <div className="absolute bottom-2 right-2 z-10 rounded bg-black/60 px-2 py-0.5 text-[10px] text-[#86efac]">priority</div>
+                  {advStatistics && featureFlags().viewerPriority && outlineMonitor === monitors.findIndex((row) => row.id === item.id) ? (
+                    <div className="desktop-tile-adv-control absolute bottom-2 right-2 z-10 rounded bg-black/60 px-2 py-0.5 text-[10px] text-[#86efac]">priority</div>
                   ) : null}
                   {featureFlags().viewerPriority ? (
                     <button
                       type="button"
-                      className="absolute bottom-2 left-2 z-10 rounded bg-black/60 px-2 py-0.5 text-[10px]"
+                      className="desktop-tile-adv-control absolute bottom-2 left-2 z-10 rounded bg-black/60 px-2 py-0.5 text-[10px]"
                       onClick={(event) => {
                         event.preventDefault();
                         event.stopPropagation();
@@ -2354,6 +2566,8 @@ export function DesktopPage({
                   ) : null}
                   <ZoomViewport
                     wheelZoom={zoomMode}
+                    wheelModifier={zoomWheelModifier}
+                    onWheelZoom={notifyWheelZoom}
                     enabled={viewOnly}
                     className="h-full w-full"
                     zoomLevel={viewerZoom}
@@ -2369,7 +2583,8 @@ export function DesktopPage({
                   </ZoomViewport>
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         ) : null}
         <div
@@ -2378,6 +2593,8 @@ export function DesktopPage({
         >
           <ZoomViewport
             wheelZoom={zoomMode}
+            wheelModifier={zoomWheelModifier}
+            onWheelZoom={notifyWheelZoom}
             enabled={viewOnly}
             className="h-full w-full"
             zoomLevel={viewerZoom}
@@ -2413,6 +2630,8 @@ export function DesktopPage({
             <canvas ref={holdFrameRef} className="desktop-hold-frame" style={{ display: "none" }} aria-hidden="true" />
           </ZoomViewport>
         </div>
+          </div>
+        </div>
         {frozen ? (
           <div className="pointer-events-none absolute inset-0 z-20 flex items-start justify-center bg-black/35 pt-6">
             <span className="status-pill status-pill-disconnected">Disconnected — last frame</span>
@@ -2431,7 +2650,7 @@ export function DesktopPage({
         {!mobile ? (
           <div className="rd-stage-overlay">
             <div className="rd-overlay-tl">
-              {showPreview ? null : (
+              {advStatistics && !showPreview ? (
                 <span className={`status-pill ${catchingUp ? "status-pill-catching" : live ? "status-pill-live" : `status-pill-${status.toLowerCase()}`}`}>
                   {liveViewerStatusLabel({
                     live,
@@ -2444,8 +2663,8 @@ export function DesktopPage({
                     replacedMessage: VIEWER_REPLACED_MESSAGE,
                   })}
                 </span>
-              )}
-              {(live || status === "Stalled") && liveStats ? <span className={`status-pill ${catchingUp ? "status-pill-catching" : "status-pill-live"}`}>{formatLiveStats(liveStats.fps, liveStats.mbps, liveStats.codec ?? "JPEG", liveStats)}</span> : null}
+              ) : null}
+              {advStatistics && (live || status === "Stalled") && liveStats ? <span className={`status-pill ${catchingUp ? "status-pill-catching" : "status-pill-live"}`}>{formatLiveStats(liveStats.fps, liveStats.mbps, liveStats.codec ?? "JPEG", liveStats)}</span> : null}
               {audioSuspended ? (
                 <button
                   type="button"
@@ -2471,11 +2690,13 @@ export function DesktopPage({
                 </span>
               ) : null}
             </div>
-            <div className="rd-overlay-tr">
-              {(live || status === "Stalled") ? problemPills.map((pill) => (
-                <span key={pill.id} className="status-pill status-pill-problem" title={pill.title}>{pill.label}</span>
-              )) : null}
-            </div>
+            {advStatistics ? (
+              <div className="rd-overlay-bc">
+                {(live || status === "Stalled") ? problemPills.map((pill) => (
+                  <span key={pill.id} className="status-pill status-pill-problem" title={pill.title}>{pill.label}</span>
+                )) : null}
+              </div>
+            ) : null}
             <div className="rd-overlay-br" onClick={(event) => event.stopPropagation()}>
               {playerCustomized ? (
                 <RdChip label="Reset size" title="Return the player to its automatic size" onClick={resetPlayerSize} />
@@ -2495,8 +2716,22 @@ export function DesktopPage({
           </div>
         ) : null}
       </div>
+      </div>
+      {!mobile && !theaterLayout ? (
+        <button
+          type="button"
+          className="rd-stage-height-handle"
+          aria-label="Resize stage height"
+          title="Drag to resize the player height. Double-click to reset."
+          onPointerDown={startStageHeightResize}
+          onPointerMove={moveStageHeightResize}
+          onPointerUp={endStageHeightResize}
+          onPointerCancel={endStageHeightResize}
+          onDoubleClick={resetStageHeight}
+        />
+      ) : null}
       {!mobile ? (
-      <div className="rd-remote-bar desktop-toolbar flex flex-wrap items-center gap-1.5">
+      <div ref={remoteBarRef} className="rd-remote-bar desktop-toolbar flex flex-wrap items-center gap-1.5">
         <label className="rd-chip rd-chip-field">
           <RdIcon name="quality" />
           <span>Quality</span>
@@ -2546,16 +2781,7 @@ export function DesktopPage({
         <RdChip icon="eye" label="View-Only" pressed={viewOnly} onClick={() => setViewOnly((prev) => !prev)} />
       </div>
       ) : null}
-      {!mobile ? (
-        <div
-          className="desktop-scroll-room desktop-bottom-margin"
-          style={{ height: theaterMode ? clampBottomMargin(bottomMargin) : desktopScrollRoomPx(bottomMargin, viewportHeight) }}
-          aria-hidden="true"
-        />
-      ) : bottomMargin > 0 ? (
-        <div className="desktop-bottom-margin" style={{ height: bottomMargin }} aria-hidden="true" />
-      ) : null}
-      {sideBySide && !mobile ? (
+      {sideBySide && !mobile && !theaterLayout ? (
         <p className="rd-hint text-xs text-[var(--muted)]">
           Side-by-side keeps every monitor visible without the Windows stagger. Switch back to Native layout for pixel-accurate placement, or pick a single display.
         </p>
@@ -2660,5 +2886,26 @@ function MonitorTile({
     return () => window.cancelAnimationFrame(frame);
   }, [canvas, engine, monitor.id, monitor.width, monitor.height, monitor.x, monitor.y, source, virtual.minX, virtual.minY, virtual.maxX, virtual.maxY]);
 
-  return <canvas ref={canvasRef} data-monitor-tile="1" data-monitor-id={monitor.id} className="desktop-viewer-canvas h-full w-full object-contain" />;
+  return <canvas ref={canvasRef} data-monitor-tile="1" data-monitor-id={monitor.id} className="desktop-viewer-canvas desktop-monitor-tile-canvas" />;
+}
+
+function TileEncodeUpscaleHint({ monitorId }: { monitorId: string }) {
+  const [hint, setHint] = useState<string | null>(null);
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const read = () => {
+      const canvas = document.querySelector(`canvas[data-monitor-id="${monitorId}"]`);
+      if (!(canvas instanceof HTMLCanvasElement)) {
+        setHint(null);
+        return;
+      }
+      const encoded = Number(canvas.dataset.encodedWidth || canvas.width);
+      const dpr = typeof window === "undefined" ? 1 : window.devicePixelRatio || 1;
+      setHint(tileEncodeUpscaleWarning(encoded, canvas.clientWidth, dpr));
+    };
+    read();
+    const timer = window.setInterval(read, 1000);
+    return () => window.clearInterval(timer);
+  }, [monitorId]);
+  return hint ? <span className="desktop-encode-upscale-hint">{hint}</span> : null;
 }

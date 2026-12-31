@@ -108,6 +108,7 @@ export interface WebrtcViewerHandle {
   setClickToTrack: (enabled: boolean) => void;
   setLocalMuted: (muted: boolean) => void;
   setDecodePaused: (paused: boolean) => void;
+  suppressZoomModifierKeys: (keys: string[], holdMs?: number) => void;
   requestPictureInPicture: () => Promise<boolean>;
 }
 
@@ -760,6 +761,8 @@ export async function attachWebrtcViewer(options: {
       const nextHeight = frame.displayHeight || frame.codedHeight;
       if (canvas.width !== nextWidth) canvas.width = nextWidth;
       if (canvas.height !== nextHeight) canvas.height = nextHeight;
+      canvas.dataset.encodedWidth = String(nextWidth);
+      canvas.dataset.encodedHeight = String(nextHeight);
       const ctx = canvas.getContext("2d");
       if (ctx) {
         ctx.imageSmoothingEnabled = true;
@@ -1299,6 +1302,8 @@ export async function attachWebrtcViewer(options: {
   clickTrack.setViewOnly(options.viewOnly);
   let lastMoveAt = 0;
   let macCtrlHeld = false;
+  let suppressRemoteKeysUntil = 0;
+  const suppressedRemoteKeys = new Set<string>();
   const macViewer = isMacViewer();
   const wheelScaler = createWheelScaler();
   const controlRoot: HTMLElement | Window = options.stage ?? canvas;
@@ -1400,9 +1405,22 @@ export async function attachWebrtcViewer(options: {
       if (text) sendControl({ type: "clipboard", text });
     }).catch(() => undefined);
   };
+  const suppressZoomModifierKeys = (keys: string[], holdMs = 400) => {
+    suppressedRemoteKeys.clear();
+    for (const name of keys) suppressedRemoteKeys.add(name);
+    suppressRemoteKeysUntil = Date.now() + holdMs;
+  };
+  const shouldSuppressRemoteKey = (key: string) => {
+    if (Date.now() > suppressRemoteKeysUntil) return false;
+    return suppressedRemoteKeys.has(key);
+  };
   const onKey = (event: Event) => {
     const key = event as KeyboardEvent;
     if (!viewGate.allowsInput() || key.defaultPrevented || isTypingTarget(key.target) || shouldBlockRemoteKeyboard(key.target)) return;
+    if (shouldSuppressRemoteKey(key.key)) {
+      key.preventDefault();
+      return;
+    }
     const down = key.type === "keydown";
     if (macViewer && (key.key === "Meta" || key.key === "OS")) {
       if (!down && macCtrlHeld) {
@@ -1497,6 +1515,7 @@ export async function attachWebrtcViewer(options: {
       hiddenLatest.clear();
       resumeFromBackground();
     },
+    suppressZoomModifierKeys,
     requestPictureInPicture: () => requestViewerPip(options.video ?? null),
     setViewOnly: (next: boolean) => {
       viewGate.setViewOnly(next);

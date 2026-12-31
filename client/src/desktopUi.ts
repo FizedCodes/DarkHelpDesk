@@ -258,6 +258,11 @@ export function stageAspectErrorPx(width: number, height: number, videoWidth: nu
 
 export const BOTTOM_MARGIN_PRESET_PX = 190;
 export const BOTTOM_MARGIN_MAX_PX = 300;
+/** Space below the bottom control bar to the viewport edge in theater layout. */
+export const THEATER_VIEWPORT_BOTTOM_INSET_PX = 50;
+/** @deprecated Use THEATER_VIEWPORT_BOTTOM_INSET_PX; kept for older pins. */
+export const THEATER_BOTTOM_RESERVE_PX = THEATER_VIEWPORT_BOTTOM_INSET_PX;
+export const STAGE_HEIGHT_MIN_PX = 160;
 export const ZOOM_ENCODE_DEBOUNCE_MS = 300;
 
 export function clampBottomMargin(value: unknown): number {
@@ -266,11 +271,107 @@ export function clampBottomMargin(value: unknown): number {
   return Math.max(0, Math.min(BOTTOM_MARGIN_MAX_PX, Math.round(n)));
 }
 
-/** Extra page space so the player can scroll to the top and sit above the burned-in strip. */
+/** Footer space below the connection bar in normal mode (no full-viewport scroll room). */
+export function desktopPageFooterPx(_bottomMargin: number): number {
+  return 0;
+}
+
+/** Legacy alias: normal mode no longer allocates a viewport-sized scroll gutter. */
 export function desktopScrollRoomPx(bottomMargin: number, viewportHeight: number): number {
-  const margin = clampBottomMargin(bottomMargin);
-  const view = Math.max(0, Math.round(viewportHeight) || 0);
-  return Math.max(margin, view > 0 ? view - margin : margin);
+  void viewportHeight;
+  return desktopPageFooterPx(bottomMargin);
+}
+
+export function playerBottomReservePx(options: { theater: boolean; bottomMargin: number }): number {
+  if (options.theater) return 0;
+  return clampBottomMargin(options.bottomMargin);
+}
+
+export function desktopPageScrollSpacerPx(options: { theater: boolean; bottomMargin: number }): number {
+  void options;
+  return 0;
+}
+
+export function fitAspectInBox(boxWidth: number, boxHeight: number, aspect: number): { width: number; height: number } {
+  return playerFitSize({ containerWidth: boxWidth, availableHeight: boxHeight, aspect });
+}
+
+/** Theater dual: each tile is exact aspect at its column width; row spans full width with no vertical letterbox. */
+export function sideBySideTheaterRowLayout(options: {
+  boxWidth: number;
+  monitors: { width: number; height: number }[];
+  splitRatio: number;
+}): { rowWidth: number; rowHeight: number; tiles: { width: number; height: number }[] } {
+  const monitors = options.monitors.filter((m) => m.width > 0 && m.height > 0);
+  const rowWidth = Math.max(1, Math.floor(options.boxWidth));
+  const split = Math.min(0.8, Math.max(0.2, options.splitRatio));
+  if (monitors.length < 2) {
+    const aspect = monitors[0] ? monitors[0].width / monitors[0].height : 16 / 9;
+    const tile = fitAspectAtColumnWidth(rowWidth, aspect);
+    return { rowWidth, rowHeight: tile.height, tiles: [tile] };
+  }
+  const col0 = Math.round(rowWidth * split);
+  const col1 = rowWidth - col0;
+  const aspects = monitors.map((m) => m.width / m.height);
+  const tiles = [
+    fitAspectAtColumnWidth(col0, aspects[0] ?? 16 / 9),
+    fitAspectAtColumnWidth(col1, aspects[1] ?? 16 / 9),
+  ];
+  const rowHeight = Math.max(tiles[0]!.height, tiles[1]!.height);
+  return { rowWidth, rowHeight, tiles };
+}
+
+function fitAspectAtColumnWidth(columnWidth: number, aspect: number): { width: number; height: number } {
+  const width = Math.max(1, Math.floor(columnWidth));
+  const height = Math.max(1, Math.round(width / Math.max(0.01, aspect)));
+  return { width, height };
+}
+
+export function sideBySideRowLayout(options: {
+  boxWidth: number;
+  boxHeight: number;
+  monitors: { width: number; height: number }[];
+  splitRatio: number;
+}): { rowWidth: number; rowHeight: number; tiles: { width: number; height: number }[] } {
+  const monitors = options.monitors.filter((m) => m.width > 0 && m.height > 0);
+  if (monitors.length === 0) {
+    const fit = fitAspectInBox(options.boxWidth, options.boxHeight, 16 / 9);
+    return { rowWidth: fit.width, rowHeight: fit.height, tiles: [fit] };
+  }
+  if (monitors.length === 1) {
+    const aspect = monitors[0]!.width / monitors[0]!.height;
+    const fit = fitAspectInBox(options.boxWidth, options.boxHeight, aspect);
+    return { rowWidth: fit.width, rowHeight: fit.height, tiles: [fit] };
+  }
+  const split = Math.min(0.8, Math.max(0.2, options.splitRatio));
+  const aspects = monitors.map((m) => m.width / m.height);
+  const combined = split * aspects[0]! + (1 - split) * aspects[1]!;
+  const rowHeight = Math.max(1, Math.min(Math.floor(options.boxHeight), Math.floor(options.boxWidth / Math.max(0.01, combined))));
+  const rowWidth = Math.max(1, Math.round(rowHeight * combined));
+  const col0 = Math.round(rowWidth * split);
+  const col1 = rowWidth - col0;
+  const tiles = [
+    fitAspectInBox(col0, rowHeight, aspects[0]!),
+    fitAspectInBox(col1, rowHeight, aspects[1]!),
+  ];
+  return { rowWidth, rowHeight, tiles };
+}
+
+export function clampStageHeightPx(height: number, minHeight: number, maxHeight: number): number {
+  const min = Math.max(STAGE_HEIGHT_MIN_PX, Math.round(minHeight));
+  const max = Math.max(min, Math.round(maxHeight));
+  const value = Math.round(height);
+  if (!Number.isFinite(value)) return 0;
+  if (value <= 0) return 0;
+  return Math.max(min, Math.min(max, value));
+}
+
+/** True when the decoded frame is smaller than the on-screen tile (upscale). */
+export function tileEncodeUpscaleWarning(encodedWidth: number, displayWidth: number, devicePixelRatio = 1): string | null {
+  const w = Math.max(0, Math.round(encodedWidth));
+  const shown = Math.max(0, Math.round(displayWidth * Math.max(1, devicePixelRatio)));
+  if (w < 1 || shown < 1 || w >= shown * 0.98) return null;
+  return `Stream ${w}px wide, shown at ${shown}px`;
 }
 
 export function shouldRequestZoomEncode(options: { now: number; lastInputAt: number; debounceMs?: number }): boolean {
