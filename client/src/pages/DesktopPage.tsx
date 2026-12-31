@@ -15,7 +15,7 @@ import { createReconnectController, VIEWER_REPLACED_MESSAGE, type ReconnectContr
 import { remoteDesktopProgressDetail } from "../webrtcTransport";
 import { closeDesktopAudio, desktopAudioState, subscribeDesktopAudioState, unlockDesktopAudio } from "../desktopAudio";
 import { primaryMonitorId, shouldShowUnmutePrompt } from "../desktopInput";
-import { BOTTOM_MARGIN_PRESET_PX, MIXER_SLIDER_DEBOUNCE_MS, STREAMER_UPDATE_NOTICE, VIEWER_CANVAS_CLASS, ZOOM_ENCODE_DEBOUNCE_MS, activeMonitorTileClass, canRefreshDisplays, clampBottomMargin, desktopScrollRoomPx, formatLiveStats, formatMonitorDisplayName, formatMonitorTileLabel, formatMonitorTileTooltip, holdLastDecodedFrame, holdMixerControls, holdProblemPills, isTypingTarget, liveViewerStatusLabel, mixerControlHeld, mixerDeltaMessages, mixerSliderOnlyChange, monitorPickerVisible, nativeCanvasHidden, readClickToTrack, sideBySideLayoutVisible, singleMonitorStageSize, streamerNeedsUpdate, viewerProblemPills, vncLiveStats, vncSingleMonitorNote, webrtcViewerUsesCrop, writeClickToTrack, type ProblemPill } from "../desktopUi";
+import { BOTTOM_MARGIN_PRESET_PX, MIXER_SLIDER_DEBOUNCE_MS, PROBLEM_PILL_HOLD_MS, STREAMER_UPDATE_NOTICE, VIEWER_CANVAS_CLASS, ZOOM_ENCODE_DEBOUNCE_MS, activeMonitorTileClass, canRefreshDisplays, clampBottomMargin, desktopScrollRoomPx, formatLiveStats, formatMonitorDisplayName, formatMonitorTileLabel, formatMonitorTileTooltip, holdLastDecodedFrame, holdMixerControls, holdProblemPills, isTypingTarget, liveViewerStatusLabel, mixerControlHeld, mixerDeltaMessages, mixerSliderOnlyChange, monitorPickerVisible, nativeCanvasHidden, readClickToTrack, sideBySideLayoutVisible, singleMonitorStageSize, streamerNeedsUpdate, viewerProblemPills, vncLiveStats, vncSingleMonitorNote, webrtcViewerUsesCrop, writeClickToTrack, type ProblemPill } from "../desktopUi";
 import { clampZoom } from "../desktopView";
 import { featureFlags, readFeatureFlagsFromSearch } from "../featureFlags";
 import {
@@ -1399,7 +1399,7 @@ export function DesktopPage({
       const later = holdProblemPills(held.pills, next, problemClearRef.current, Date.now());
       problemClearRef.current = later.clearedAt;
       setProblemPills(later.pills);
-    }, 2000);
+    }, PROBLEM_PILL_HOLD_MS);
     return () => window.clearTimeout(timer);
   }, [liveStats, selected?.status?.latencyMs]);
 
@@ -1555,6 +1555,9 @@ export function DesktopPage({
             })}
           </span>
           {liveStats ? <span className={`status-pill ${catchingUp ? "status-pill-catching" : "status-pill-live"}`}>{formatLiveStats(liveStats.fps, liveStats.mbps, liveStats.codec ?? "JPEG", liveStats)}</span> : null}
+          {problemPills.map((pill) => (
+            <span key={pill.id} className="status-pill status-pill-problem" title={pill.title}>{pill.label}</span>
+          ))}
           {streamerNeedsUpdate(labStreamerHash, liveStats?.streamerHash) ? <span className="text-xs text-[var(--muted)]">{STREAMER_UPDATE_NOTICE}</span> : null}
         </div>
       ) : null}
@@ -2059,6 +2062,7 @@ export function DesktopPage({
                 >
                   <div className="absolute left-2 top-2 z-10 rounded bg-black/60 px-2 py-0.5 text-[10px]">
                     {monitorButtonLabel(item, monitors.findIndex((row) => row.id === item.id))}
+                    {problemPills.length > 0 ? <span className="desktop-monitor-tile-problem" title={problemPills.map((pill) => pill.title).join(" ")}>{problemPills[0]?.label}</span> : null}
                   </div>
                   {featureFlags().viewerPriority && outlineMonitor === monitors.findIndex((row) => row.id === item.id) ? (
                     <div className="absolute bottom-2 right-2 z-10 rounded bg-black/60 px-2 py-0.5 text-[10px] text-[#86efac]">priority</div>

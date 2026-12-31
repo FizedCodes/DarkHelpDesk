@@ -9,6 +9,7 @@ import {
   ZOOM_ENCODE_DEBOUNCE_MS,
   desktopScrollRoomPx,
   displayOverallFps,
+  formatLiveStats,
   holdLastDecodedFrame,
   holdProblemPills,
   shouldRequestZoomEncode,
@@ -73,6 +74,65 @@ describe("v1.24.8 viewer layout, scroll room, and zoom hold", () => {
     expect(held.pills).toHaveLength(6);
     expect(holdProblemPills(pills, [], held.clearedAt, 4000).pills).toHaveLength(0);
     expect(displayOverallFps(42, { 0: 0 })).toBe(42);
+  });
+
+  it("moves problem stats into red pills with tooltips and a 2 s clear hold", async () => {
+    const pills = viewerProblemPills({
+      encodePath: "NVENC CPU",
+      monitorPaths: { "1": "SW" },
+      slowBy: "their CPU",
+      decodeErrors: 3,
+      gap: 5,
+      lagMs: 140,
+      rttMs: 180,
+    });
+    expect(pills.map((pill) => pill.label)).toEqual([
+      "SW encoding",
+      "Slowed by their CPU",
+      "Errors 3",
+      "Frame gaps 5",
+      "Lag 140 ms",
+      "High ping 180 ms",
+    ]);
+    expect(pills.every((pill) => pill.title.length > 20)).toBe(true);
+    expect(viewerProblemPills({ slowBy: "none", lagMs: 100, rttMs: 150, decodeErrors: 0, gap: 0 })).toEqual([]);
+    expect(viewerProblemPills({ slowBy: "our streamer" })[0]?.label).toBe("Slowed by our streamer");
+    expect(viewerProblemPills({ slowBy: "their network" })[0]?.label).toBe("Slowed by their network");
+    const green = formatLiveStats(30, 2.5, "H.264", {
+      viewerLayout: true,
+      encodePath: "SW",
+      capturePath: "DXGI",
+      received: 10,
+      decoded: 9,
+      decodeErrors: 3,
+      gap: 5,
+      lagMs: 140,
+      slowBy: "their network",
+    });
+    expect(green).toContain("30 FPS");
+    expect(green).toContain("2.5 Mbps");
+    expect(green).toContain("H.264");
+    expect(green).toContain("SW");
+    expect(green).toContain("DXGI");
+    expect(green).toContain("rx 10");
+    expect(green).toContain("dec 9");
+    expect(green).not.toContain("Errors");
+    expect(green).not.toContain("Frame gaps");
+    expect(green).not.toContain("Lag ");
+    expect(green).not.toContain("High ping");
+    expect(green).not.toContain("Slowed by");
+    const held = holdProblemPills(pills, [], {}, 1000);
+    expect(held.pills).toHaveLength(6);
+    expect(holdProblemPills(held.pills, [], held.clearedAt, 2999).pills).toHaveLength(6);
+    expect(holdProblemPills(held.pills, [], held.clearedAt, 3000).pills).toHaveLength(0);
+    const page = await readFile(path.join(root, "client/src/pages/DesktopPage.tsx"), "utf8");
+    const css = await readFile(path.join(root, "client/src/index.css"), "utf8");
+    expect(page).toContain("status-pill-problem");
+    expect(page).toContain("title={pill.title}");
+    expect(page).toContain("desktop-monitor-tile-problem");
+    expect(page).toContain("PROBLEM_PILL_HOLD_MS");
+    expect(css).toContain(".status-pill-problem");
+    expect(css).toContain(".desktop-monitor-tile-problem");
   });
 
   it("adds bottom scroll room from the saved margin so the player can clear the burned-in strip", () => {

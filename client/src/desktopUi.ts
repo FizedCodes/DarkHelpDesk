@@ -54,8 +54,7 @@ export function formatLiveStats(
     : "";
   const perMonitor = layout ? "" : formatMonitorFps(extra?.fpsByMonitor, extra?.monitorPaths, extra?.fpsCap, extra?.idle, extra?.activeMonitor);
   const overall = displayOverallFps(fps, extra?.fpsByMonitor);
-  const slowed = layout && extra?.slowBy === "idle" ? " · idle" : "";
-  const base = `${overall} FPS${perMonitor} · ${mbps.toFixed(1)} Mbps · ${codec}${path}${capture}${version}${slowed}`;
+  const base = `${overall} FPS${perMonitor} · ${mbps.toFixed(1)} Mbps · ${codec}${path}${capture}${version}`;
   if (extra?.received == null && extra?.decoded == null) {
     return base;
   }
@@ -86,7 +85,7 @@ export function viewerProblemPills(input: {
     });
   }
   const slow = (input.slowBy ?? "").trim();
-  if (slow === "their network" || slow === "their CPU" || slow === "our streamer") {
+  if (slow && slow !== "none" && slow !== "idle") {
     pills.push({
       id: "slow",
       label: `Slowed by ${slow}`,
@@ -94,7 +93,9 @@ export function viewerProblemPills(input: {
         ? "Round-trip time or send delay is high. The remote link is usually the limit."
         : slow === "their CPU"
           ? "The remote CPU is busy and encoding fell back to software."
-          : "Capture, convert, or encode on the streamer is taking too long.",
+          : slow === "our streamer"
+            ? "Capture, convert, or encode on the streamer is taking too long."
+            : "The stream is slower than the selected frame rate. The tooltip names the side that is behind.",
     });
   }
   if ((input.decodeErrors ?? 0) > 0) {

@@ -10,8 +10,8 @@ const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 describe("v1.24.4 idle watchdog, blacklist, and verdict", () => {
   it("shows idle instead of slowed by our streamer", () => {
     const line = formatLiveStats(2, 0.2, "H.264", { viewerLayout: true, slowBy: "idle" });
-    expect(line).toContain("idle");
     expect(line).not.toContain("slowed by our streamer");
+    expect(line).not.toContain("idle");
     expect(viewerProblemPills({ slowBy: "idle" })).toEqual([]);
     expect(line).not.toContain("slowed by idle");
   });
