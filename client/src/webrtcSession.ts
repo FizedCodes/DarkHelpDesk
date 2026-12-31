@@ -84,6 +84,7 @@ export interface WebrtcViewerHandle {
   setInputContext: (next: { monitors?: DesktopMonitorRect[]; monitor?: string; layout?: "native" | "side" }) => void;
   setClickToTrack: (enabled: boolean) => void;
   setLocalMuted: (muted: boolean) => void;
+  setDecodePaused: (paused: boolean) => void;
 }
 
 export async function attachWebrtcViewer(options: {
@@ -164,6 +165,7 @@ export async function attachWebrtcViewer(options: {
   let lastFps = 1;
   let catchingUp = false;
   let pageHidden = typeof document !== "undefined" && document.visibilityState === "hidden";
+  let decodePaused = false;
   let wasHidden = pageHidden;
   const decodedByMonitor: Record<number, number> = {};
   const receivedByMonitor: Record<number, number> = {};
@@ -713,7 +715,7 @@ export async function attachWebrtcViewer(options: {
     const frame = parseH264Frame(payload);
     if (!frame) return;
     noteReceived(monitorIndex);
-    if (shouldPauseDecode(pageHidden, featureFlags().hiddenTab)) {
+    if (decodePaused || shouldPauseDecode(pageHidden, featureFlags().hiddenTab)) {
       hiddenLatest.set(monitorIndex, { payload, jpeg: false });
       viewerDropped += 1;
       return;
@@ -772,7 +774,7 @@ export async function attachWebrtcViewer(options: {
     }
     if (target === "jpeg") {
       const media = unwrapMonitorMedia(frame.kind, frame.payload);
-      if (shouldPauseDecode(pageHidden, featureFlags().hiddenTab)) {
+      if (decodePaused || shouldPauseDecode(pageHidden, featureFlags().hiddenTab)) {
         hiddenLatest.set(media.monitorIndex, { payload: media.payload, jpeg: true });
         viewerDropped += 1;
         return;
@@ -983,7 +985,7 @@ export async function attachWebrtcViewer(options: {
       options.onStall?.();
       return;
     }
-    if (shouldPauseDecode(pageHidden, featureFlags().hiddenTab)) return;
+    if (decodePaused || shouldPauseDecode(pageHidden, featureFlags().hiddenTab)) return;
     maybeLagResync(now);
     for (const [monitorIndex, state] of monitorDecode) {
       const decision = decodeStallDecision({
@@ -1198,6 +1200,17 @@ export async function attachWebrtcViewer(options: {
       localMuted = muted;
       ensureAudio();
       applyLocalGain();
+    },
+    setDecodePaused: (paused: boolean) => {
+      if (decodePaused === paused) return;
+      decodePaused = paused;
+      if (paused) {
+        wasHidden = true;
+        hiddenLatest.clear();
+        return;
+      }
+      hiddenLatest.clear();
+      resyncLiveVideo();
     },
     setViewOnly: (next: boolean) => {
       viewGate.setViewOnly(next);

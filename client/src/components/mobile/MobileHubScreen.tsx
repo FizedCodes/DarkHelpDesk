@@ -12,7 +12,10 @@ import {
 } from "../../mobileShell";
 import { useHosts } from "../HostContext";
 import { useSilent } from "../SilentContext";
+import { useDesktopSession } from "../DesktopSessionContext";
 import { useIsMobileLandscape } from "../useMobileShell";
+import { featureFlags } from "../../featureFlags";
+import { LIVE_SESSION_RETURN_LABEL, shouldShowLiveSessionReturn } from "../../keepSession";
 import { MobileConsoleTab } from "./MobileConsoleTab";
 import { MobileDesktopTab } from "./MobileDesktopTab";
 import { MobileFixesTab } from "./MobileFixesTab";
@@ -21,6 +24,7 @@ import { MobileToolsTab } from "./MobileToolsTab";
 export function MobileHubScreen() {
   const { visibleHosts, selected, setHost } = useHosts();
   const { silentMode, toggleSilent } = useSilent();
+  const { snapshot } = useDesktopSession();
   const location = useLocation();
   const navigate = useNavigate();
   const [params] = useSearchParams();
@@ -35,6 +39,14 @@ export function MobileHubScreen() {
   const landscape = useIsMobileLandscape();
   const landscapeTheater = landscape && tab === "desktop" && !toolPage && !landscapeUi;
   const latency = host?.status?.latencyMs != null ? `${Math.round(host.status.latencyMs)}ms` : null;
+  const keepLiveDesktop = featureFlags().keepSession && snapshot.live;
+  const showDesktop = Boolean(host && (desktopKept || keepLiveDesktop));
+  const desktopActive = tab === "desktop" && !toolPage;
+  const showReturn = shouldShowLiveSessionReturn({
+    keepSession: featureFlags().keepSession,
+    live: snapshot.live,
+    onDesktop: desktopActive,
+  });
 
   useEffect(() => {
     writeMobileHubTab(tab);
@@ -86,13 +98,18 @@ export function MobileHubScreen() {
         >
           Silent
         </button>
+        {showReturn ? (
+          <button className="mobile-silent-pill is-on" onClick={() => goTab("desktop")}>
+            {LIVE_SESSION_RETURN_LABEL}
+          </button>
+        ) : null}
       </header>
 
       <main className={`mobile-main ${tab === "console" || tab === "desktop" ? "mobile-main-fill" : ""}`}>
-        {host && desktopKept ? (
+        {showDesktop ? (
           <MobileDesktopTab
-            host={host}
-            active={tab === "desktop" && !toolPage}
+            host={host!}
+            active={desktopActive}
             landscapeTheater={landscapeTheater}
             landscapeUi={landscapeUi}
             onToggleLandscapeUi={() => setLandscapeUi((prev) => !prev)}

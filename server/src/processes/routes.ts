@@ -8,6 +8,8 @@ import { isProtectedProcess } from "./guard.js";
 import { parseKillOutput, parseProcessOutput, ProcessParseError } from "./parse.js";
 import { killProcessScript, LOAD_QUERY_SCRIPT, parseLoadOutput, PROCESS_QUERY_SCRIPT } from "./script.js";
 import { queryStreamerControl } from "../remote/webrtc.js";
+import { readFeatureFlags } from "../remote/feature-flags.js";
+import { shouldBlockStreamerKill, streamerQueryConn } from "../remote/keep-session.js";
 import { parseProcessOutput as parseProcesses } from "./parse.js";
 
 const QUERY_TIMEOUT_MS = 20_000;
@@ -112,6 +114,14 @@ export function registerProcessRoutes(app: Express, ctx: AppContext): void {
         res.status(403).json({ error: `${name} (PID ${pid}) is a protected process and cannot be killed`, protected: true });
         return;
       }
+      if (shouldBlockStreamerKill({
+        keepSession: readFeatureFlags().keepSession,
+        liveSession: Boolean(ctx.remote.webrtc.sessionForHost(host.id)),
+        name,
+      })) {
+        res.status(403).json({ error: `${name} (PID ${pid}) is the live remote desktop streamer and cannot be killed`, protected: true });
+        return;
+      }
       const outcome = await ctx.ssh.withSsh(
         host,
         async (conn) => {
@@ -176,9 +186,15 @@ function parseLoadOrPartial(raw: string): SystemLoad {
 }
 
 async function loadFromStreamer(ctx: AppContext, hostId: string, conn: Parameters<typeof execCommand>[0]): Promise<SystemLoad | null> {
-  if (!ctx.remote.webrtc.sessionForHost(hostId)) return null;
+  const live = ctx.remote.webrtc.sessionForHost(hostId);
+  if (!live) return null;
   try {
-    const payload = await queryStreamerControl(conn, "stats");
+    const queryConn = streamerQueryConn({
+      keepSession: readFeatureFlags().keepSession,
+      sessionConn: live.conn,
+      pooledConn: conn,
+    });
+    const payload = await queryStreamerControl(queryConn, "stats");
     return {
       cpuPercent: numberField(payload.cpuPercent),
       ramUsedGb: numberField(payload.ramUsedGb),
@@ -204,9 +220,15 @@ async function processesFromStreamer(
   hostId: string,
   conn: Parameters<typeof execCommand>[0],
 ): Promise<ReturnType<typeof parseProcesses> | null> {
-  if (!ctx.remote.webrtc.sessionForHost(hostId)) return null;
+  const live = ctx.remote.webrtc.sessionForHost(hostId);
+  if (!live) return null;
   try {
-    const payload = await queryStreamerControl(conn, "processes");
+    const queryConn = streamerQueryConn({
+      keepSession: readFeatureFlags().keepSession,
+      sessionConn: live.conn,
+      pooledConn: conn,
+    });
+    const payload = await queryStreamerControl(queryConn, "processes");
     const marker = `DHD_PROCESSES=${JSON.stringify(payload)}`;
     return parseProcesses(marker);
   } catch {

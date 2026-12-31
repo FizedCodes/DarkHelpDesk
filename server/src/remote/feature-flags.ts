@@ -8,6 +8,7 @@ export const FEATURE_FLAG_ENV = {
   gpuConvert: "DHD_GPU_CONVERT",
   stageDiag: "DHD_STAGE_DIAG",
   viewerLayout: "DHD_VIEWER_LAYOUT",
+  keepSession: "DHD_KEEP_SESSION",
 } as const;
 
 export type FeatureFlagName = keyof typeof FEATURE_FLAG_ENV;
@@ -22,6 +23,7 @@ export interface FeatureFlags {
   gpuConvert: boolean;
   stageDiag: boolean;
   viewerLayout: boolean;
+  keepSession: boolean;
 }
 
 export const DEFAULT_FEATURE_FLAGS: FeatureFlags = {
@@ -34,6 +36,7 @@ export const DEFAULT_FEATURE_FLAGS: FeatureFlags = {
   gpuConvert: true,
   stageDiag: true,
   viewerLayout: true,
+  keepSession: true,
 };
 
 export function parseFlagValue(raw: string | undefined, fallback: boolean): boolean {
@@ -62,6 +65,7 @@ export function readFeatureFlags(env: NodeJS.ProcessEnv = process.env): FeatureF
     gpuConvert: parseFlagValue(env[FEATURE_FLAG_ENV.gpuConvert], true),
     stageDiag: parseFlagValue(env[FEATURE_FLAG_ENV.stageDiag], true),
     viewerLayout: parseFlagValue(env[FEATURE_FLAG_ENV.viewerLayout], true),
+    keepSession: parseFlagValue(env[FEATURE_FLAG_ENV.keepSession], true),
   };
 }
 
@@ -75,6 +79,7 @@ const STREAMER_FLAG_ARGS: Array<[keyof FeatureFlags, string]> = [
   ["gpuConvert", "gpu-convert"],
   ["stageDiag", "stage-diag"],
   ["viewerLayout", "viewer-layout"],
+  ["keepSession", "keep-session"],
 ];
 
 /** Extra streamer CLI args. Defaults are ON, so only OFF flags are passed. */

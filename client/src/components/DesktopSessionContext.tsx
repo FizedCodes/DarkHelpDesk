@@ -27,6 +27,7 @@ export interface DesktopSessionSnapshot {
   layout: "native" | "side";
   streamerHash?: string | null;
   streamerVersion?: string | null;
+  sessionId?: string | null;
 }
 
 export interface DesktopSessionActions {
@@ -63,6 +64,7 @@ const emptySnapshot: DesktopSessionSnapshot = {
   layout: "native",
   streamerHash: null,
   streamerVersion: null,
+  sessionId: null,
 };
 
 const DesktopSessionContext = createContext<DesktopSessionContextValue | null>(null);

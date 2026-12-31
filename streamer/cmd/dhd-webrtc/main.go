@@ -31,6 +31,7 @@ func main() {
 	gpuConvert := flag.Bool("gpu-convert", true, "GPU BGRA to NV12 conversion; false restores the v1.22.1 CPU path")
 	stageDiag := flag.Bool("stage-diag", true, "per-stage diagnostics and slowed-by verdict; false restores v1.22.1")
 	viewerLayout := flag.Bool("viewer-layout", true, "v1.23 viewer layout hints; false restores v1.22.1")
+	keepSession := flag.Bool("keep-session", true, "keep a live viewer when a module opens a control tunnel; false restores v1.22.1")
 	flag.Parse()
 
 	base := flags.FromEnv()
@@ -42,7 +43,7 @@ func main() {
 		}
 		return nil
 	}
-	flags.SetCurrent(flags.ApplyCLI(base, pick("audio-jitter", audioJitter), pick("audio-limiter", audioLimiter), pick("mixer-sessions", mixerSessions), pick("hidden-tab", hiddenTab), pick("active-monitor", activeMonitor), pick("monitor-stats", monitorStats), pick("gpu-convert", gpuConvert), pick("stage-diag", stageDiag), pick("viewer-layout", viewerLayout)))
+	flags.SetCurrent(flags.ApplyCLI(base, pick("audio-jitter", audioJitter), pick("audio-limiter", audioLimiter), pick("mixer-sessions", mixerSessions), pick("hidden-tab", hiddenTab), pick("active-monitor", activeMonitor), pick("monitor-stats", monitorStats), pick("gpu-convert", gpuConvert), pick("stage-diag", stageDiag), pick("viewer-layout", viewerLayout), pick("keep-session", keepSession)))
 
 	diag.Init()
 	defer diag.Close()

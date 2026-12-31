@@ -181,7 +181,20 @@ func (s *Server) ListenAndServe() error {
 
 func (s *Server) handle(conn net.Conn) {
 	s.disarmIdleWatch()
-	_ = conn.SetReadDeadline(time.Now().Add(250 * time.Millisecond))
+	helloWait := 250 * time.Millisecond
+	if flags.Current().KeepSession {
+		s.mu.Lock()
+		live := s.active != nil
+		s.mu.Unlock()
+		if live {
+			// Processes/load opens a second loopback tunnel. On ZeroTier the
+			// control hello can miss the 250 ms window; waiting longer lets a
+			// late stats/processes hello stay a control conn instead of
+			// replacing the live viewer. Flag OFF keeps the v1.22.1 250 ms path.
+			helloWait = 2 * time.Second
+		}
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(helloWait))
 	kind, payload, err := protocol.ReadPacket(conn)
 	_ = conn.SetReadDeadline(time.Time{})
 	if err == nil && kind == protocol.TypeJSON {
@@ -1569,6 +1582,7 @@ func featureFlagMap() map[string]bool {
 		"gpuConvert":    cur.GPUConvert,
 		"stageDiag":     cur.StageDiag,
 		"viewerLayout":  cur.ViewerLayout,
+		"keepSession":   cur.KeepSession,
 	}
 }
 

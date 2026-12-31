@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { NavLink, Outlet, useLocation } from "react-router-dom";
+import { Link, NavLink, Outlet, useLocation } from "react-router-dom";
 import { api } from "../api";
 import type { DeviceIdentity } from "../types";
 import { useHosts } from "./HostContext";
@@ -10,6 +10,7 @@ import { useSilent } from "./SilentContext";
 import { readSidebarCollapsed, writeSidebarCollapsed } from "../desktopUi";
 import { APP_VERSION } from "../appVersion";
 import { featureFlags } from "../featureFlags";
+import { LIVE_SESSION_RETURN_LABEL, shouldKeepDesktopMounted, shouldShowLiveSessionReturn, shouldShowMiniPlayer } from "../keepSession";
 import { DesktopPage } from "../pages/DesktopPage";
 import { DesktopMiniPlayer } from "./DesktopMiniPlayer";
 import { useDesktopSession } from "./DesktopSessionContext";
@@ -117,7 +118,17 @@ function DesktopLayout({
   }, [selected?.id, selected?.status?.online]);
 
   const compactChrome = theaterMode && onDesktop;
-  const keepDesktop = desktopKept || snapshot.live;
+  const keepDesktop = shouldKeepDesktopMounted({
+    keepSession: featureFlags().keepSession,
+    desktopKept,
+    live: snapshot.live,
+    onDesktop,
+  });
+  const showReturn = shouldShowLiveSessionReturn({
+    keepSession: featureFlags().keepSession,
+    live: snapshot.live,
+    onDesktop,
+  });
 
   return (
     <ToolsDockProvider>
@@ -135,6 +146,14 @@ function DesktopLayout({
             </div>
           ) : null}
           <div className="mt-1 text-xs text-[var(--muted)]">ZeroTier SSH fleet</div>
+          {showReturn ? (
+            <Link
+              className="mt-2 inline-flex rounded-md border border-[var(--line)] px-2 py-1 text-[11px] text-[var(--accent)]"
+              to={selected ? `/desktop?host=${encodeURIComponent(selected.id)}` : "/desktop"}
+            >
+              {LIVE_SESSION_RETURN_LABEL}
+            </Link>
+          ) : null}
         </div>
         <nav className="flex gap-1 overflow-x-auto px-3 pb-3 md:min-h-0 md:flex-1 md:flex-col md:space-y-1 md:overflow-y-auto">
           {links.map((link) => (
@@ -189,6 +208,11 @@ function DesktopLayout({
                   </span>
                 ) : null}
                 <span className="badge">via {selected?.status?.activeRouteLabel ?? pathLabel}</span>
+                {showReturn ? (
+                  <Link className="badge" to={selected ? `/desktop?host=${encodeURIComponent(selected.id)}` : "/desktop"}>
+                    {LIVE_SESSION_RETURN_LABEL}
+                  </Link>
+                ) : null}
               </>
             )}
           </div>
@@ -223,7 +247,7 @@ function DesktopLayout({
           ›
         </button>
       ) : null}
-        <DesktopMiniPlayer visible={!onDesktop && snapshot.live} />
+        <DesktopMiniPlayer visible={shouldShowMiniPlayer({ keepSession: featureFlags().keepSession, live: snapshot.live, onDesktop })} />
         <LogDrawer />
       </div>
     </ToolsDockProvider>

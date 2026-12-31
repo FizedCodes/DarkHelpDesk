@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"darkhelpdesk/streamer/internal/encode"
+	"darkhelpdesk/streamer/internal/flags"
 	"darkhelpdesk/streamer/internal/mixer"
 	"darkhelpdesk/streamer/internal/protocol"
 )
@@ -191,7 +192,7 @@ func TestSingleActiveViewerReplacesPrevious(t *testing.T) {
 		}
 		replacedCh <- msg
 	}()
-	_ = secondClient.SetDeadline(time.Now().Add(3 * time.Second))
+	_ = secondClient.SetDeadline(time.Now().Add(5 * time.Second))
 	if err := drainUntil(secondClient, "ready"); err != nil {
 		t.Fatal(err)
 	}
@@ -420,13 +421,133 @@ func TestControlHelloDoesNotReplaceViewer(t *testing.T) {
 	<-viewerDone
 }
 
+func TestKeepSessionLateControlHelloDoesNotReplaceViewer(t *testing.T) {
+	flags.ResetForTest()
+	defer flags.ResetForTest()
+
+	srv, err := New(Options{Listen: "127.0.0.1:0", FPS: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	viewerClient, viewerServer := net.Pipe()
+	defer viewerClient.Close()
+	viewerDone := make(chan struct{})
+	go func() {
+		defer close(viewerDone)
+		srv.handle(viewerServer)
+	}()
+	_ = viewerClient.SetDeadline(time.Now().Add(3 * time.Second))
+	if err := drainUntil(viewerClient, "ready"); err != nil {
+		t.Fatal(err)
+	}
+
+	controlClient, controlServer := net.Pipe()
+	defer controlClient.Close()
+	controlDone := make(chan struct{})
+	go func() {
+		defer close(controlDone)
+		srv.handle(controlServer)
+	}()
+	time.Sleep(400 * time.Millisecond)
+	if err := protocol.WriteJSON(controlClient, protocol.Message{Type: "control"}); err != nil {
+		t.Fatal(err)
+	}
+	_ = controlClient.SetDeadline(time.Now().Add(3 * time.Second))
+	if _, err := readUntilType(controlClient, "control"); err != nil {
+		t.Fatal(err)
+	}
+	if err := protocol.WriteJSON(controlClient, protocol.Message{Type: "processes"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readUntilType(controlClient, "processes"); err != nil {
+		t.Fatal(err)
+	}
+
+	_ = viewerClient.SetDeadline(time.Now().Add(400 * time.Millisecond))
+	kind, payload, readErr := protocol.ReadPacket(viewerClient)
+	if readErr == nil && kind == protocol.TypeJSON {
+		got, decErr := protocol.DecodeJSON(payload)
+		if decErr == nil && got.Type == "replaced" {
+			t.Fatal("late Processes control hello must not replace the live viewer")
+		}
+	}
+
+	_ = controlClient.Close()
+	_ = controlServer.Close()
+	_ = viewerClient.Close()
+	_ = viewerServer.Close()
+	<-controlDone
+	<-viewerDone
+}
+
+func TestKeepSessionOffLateHelloStillReplacesViewer(t *testing.T) {
+	off := flags.Defaults()
+	off.KeepSession = false
+	flags.SetCurrent(off)
+	defer flags.ResetForTest()
+
+	srv, err := New(Options{Listen: "127.0.0.1:0", FPS: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	viewerClient, viewerServer := net.Pipe()
+	defer viewerClient.Close()
+	viewerDone := make(chan struct{})
+	go func() {
+		defer close(viewerDone)
+		srv.handle(viewerServer)
+	}()
+	_ = viewerClient.SetDeadline(time.Now().Add(3 * time.Second))
+	if err := drainUntil(viewerClient, "ready"); err != nil {
+		t.Fatal(err)
+	}
+
+	controlClient, controlServer := net.Pipe()
+	defer controlClient.Close()
+	go func() {
+		srv.handle(controlServer)
+	}()
+	time.Sleep(400 * time.Millisecond)
+
+	_ = viewerClient.SetDeadline(time.Now().Add(2 * time.Second))
+	replaced := false
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		kind, payload, readErr := protocol.ReadPacket(viewerClient)
+		if readErr != nil {
+			break
+		}
+		if kind != protocol.TypeJSON {
+			continue
+		}
+		got, decErr := protocol.DecodeJSON(payload)
+		if decErr == nil && got.Type == "replaced" {
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		t.Fatal("v1.22.1 path must still replace the viewer when a late hello misses the 250ms window")
+	}
+
+	_ = controlClient.Close()
+	_ = controlServer.Close()
+	_ = viewerClient.Close()
+	_ = viewerServer.Close()
+	<-viewerDone
+}
+
 func drainUntil(conn net.Conn, want string) error {
 	_, err := readUntilType(conn, want)
 	return err
 }
 
 func readUntilType(conn net.Conn, want string) (protocol.Message, error) {
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		_ = conn.SetDeadline(time.Now().Add(500 * time.Millisecond))
 		kind, payload, err := protocol.ReadPacket(conn)

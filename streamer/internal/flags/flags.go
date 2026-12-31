@@ -20,6 +20,7 @@ const (
 	GPUConvertEnv      = "DHD_GPU_CONVERT"
 	StageDiagEnv       = "DHD_STAGE_DIAG"
 	ViewerLayoutEnv    = "DHD_VIEWER_LAYOUT"
+	KeepSessionEnv     = "DHD_KEEP_SESSION"
 )
 
 // Set is the resolved on/off state for every v1.23.0 feature.
@@ -33,6 +34,7 @@ type Set struct {
 	GPUConvert    bool `json:"gpuConvert"`
 	StageDiag     bool `json:"stageDiag"`
 	ViewerLayout  bool `json:"viewerLayout"`
+	KeepSession   bool `json:"keepSession"`
 }
 
 var (
@@ -52,6 +54,7 @@ func Defaults() Set {
 		GPUConvert:    true,
 		StageDiag:     true,
 		ViewerLayout:  true,
+		KeepSession:   true,
 	}
 }
 
@@ -90,11 +93,12 @@ func FromEnv() Set {
 		GPUConvert:    envOr(GPUConvertEnv, d.GPUConvert),
 		StageDiag:     envOr(StageDiagEnv, d.StageDiag),
 		ViewerLayout:  envOr(ViewerLayoutEnv, d.ViewerLayout),
+		KeepSession:   envOr(KeepSessionEnv, d.KeepSession),
 	}
 }
 
 // ApplyCLI overlays explicit CLI values. Nil pointers leave the env/default value.
-func ApplyCLI(base Set, audioJitter, audioLimiter, mixerSessions, hiddenTab, activeMonitor, monitorStats, gpuConvert, stageDiag, viewerLayout *bool) Set {
+func ApplyCLI(base Set, audioJitter, audioLimiter, mixerSessions, hiddenTab, activeMonitor, monitorStats, gpuConvert, stageDiag, viewerLayout, keepSession *bool) Set {
 	if audioJitter != nil {
 		base.AudioJitter = *audioJitter
 	}
@@ -121,6 +125,9 @@ func ApplyCLI(base Set, audioJitter, audioLimiter, mixerSessions, hiddenTab, act
 	}
 	if viewerLayout != nil {
 		base.ViewerLayout = *viewerLayout
+	}
+	if keepSession != nil {
+		base.KeepSession = *keepSession
 	}
 	return base
 }

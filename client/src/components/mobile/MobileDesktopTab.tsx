@@ -39,6 +39,7 @@ export function MobileDesktopTab({
             <DesktopPage
               persist
               mobile
+              sessionVisible={active}
               landscapeTheater={landscapeTheater}
               landscapeUi={landscapeUi}
               onToggleLandscapeUi={onToggleLandscapeUi}

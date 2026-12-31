@@ -8,6 +8,7 @@ export interface FeatureFlags {
   gpuConvert: boolean;
   stageDiag: boolean;
   viewerLayout: boolean;
+  keepSession: boolean;
 }
 
 export const DEFAULT_FEATURE_FLAGS: FeatureFlags = {
@@ -20,6 +21,7 @@ export const DEFAULT_FEATURE_FLAGS: FeatureFlags = {
   gpuConvert: true,
   stageDiag: true,
   viewerLayout: true,
+  keepSession: true,
 };
 
 const QUERY_KEYS: Array<[keyof FeatureFlags, string]> = [
@@ -32,6 +34,7 @@ const QUERY_KEYS: Array<[keyof FeatureFlags, string]> = [
   ["gpuConvert", "gpu-convert"],
   ["stageDiag", "stage-diag"],
   ["viewerLayout", "viewer-layout"],
+  ["keepSession", "keep-session"],
 ];
 
 function parseQueryFlag(raw: string | null, fallback: boolean): boolean {

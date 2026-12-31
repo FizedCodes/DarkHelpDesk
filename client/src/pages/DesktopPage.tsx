@@ -17,6 +17,7 @@ import { closeDesktopAudio, desktopAudioState, subscribeDesktopAudioState, unloc
 import { primaryMonitorId, shouldShowUnmutePrompt } from "../desktopInput";
 import { MIXER_SLIDER_DEBOUNCE_MS, STREAMER_UPDATE_NOTICE, VIEWER_CANVAS_CLASS, activeMonitorTileClass, canRefreshDisplays, formatLiveStats, formatMonitorTileLabel, holdMixerControls, liveViewerStatusLabel, mixerControlHeld, mixerDeltaMessages, mixerSliderOnlyChange, monitorPickerVisible, nativeCanvasHidden, readClickToTrack, sideBySideLayoutVisible, streamerNeedsUpdate, vncLiveStats, vncSingleMonitorNote, webrtcViewerUsesCrop, writeClickToTrack } from "../desktopUi";
 import { featureFlags } from "../featureFlags";
+import { shouldPauseDecodeWhileAway } from "../keepSession";
 import { decodeCatchingUp } from "../webrtcLiveness";
 import { withHostParam } from "../hostQuery";
 import {
@@ -80,6 +81,7 @@ export function DesktopPage({
   popout = false,
   persist = false,
   mobile = false,
+  sessionVisible = true,
   landscapeTheater = false,
   landscapeUi = false,
   onToggleLandscapeUi,
@@ -87,6 +89,7 @@ export function DesktopPage({
   popout?: boolean;
   persist?: boolean;
   mobile?: boolean;
+  sessionVisible?: boolean;
   landscapeTheater?: boolean;
   landscapeUi?: boolean;
   onToggleLandscapeUi?: () => void;
@@ -97,7 +100,7 @@ export function DesktopPage({
   const location = useLocation();
   const desktopSession = useDesktopSession();
   const theaterMode = desktopSession.theaterMode;
-  const onDesktopRoute = isDesktopViewerRoute({ popout, mobile, pathname: location.pathname });
+  const onDesktopRoute = isDesktopViewerRoute({ popout, mobile, pathname: location.pathname }) && sessionVisible;
   const screenRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -1077,7 +1080,19 @@ export function DesktopPage({
   }, [localMuted]);
 
   useEffect(() => {
+    webrtcRef.current?.setDecodePaused(shouldPauseDecodeWhileAway({
+      keepSession: featureFlags().keepSession,
+      onDesktopRoute,
+      documentHidden: typeof document !== "undefined" && document.visibilityState === "hidden",
+    }));
+  }, [onDesktopRoute, status, sessionVisible]);
+
+  useEffect(() => {
     if (!persist || mobile) return;
+    if (featureFlags().keepSession) {
+      miniPlayerActiveRef.current = false;
+      return;
+    }
     if (shouldEnterMiniPlayer({ persist, mobile, onDesktopRoute, status })) {
       if (!miniPlayerActiveRef.current) {
         savedMonitorRef.current = monitorRef.current;
@@ -1109,6 +1124,7 @@ export function DesktopPage({
         hostName: selected?.name ?? "Remote PC",
         streamerHash: liveStats?.streamerHash ?? null,
         streamerVersion: liveStats?.streamerVersion ?? null,
+        sessionId,
         canvas: canvasRef.current,
         monitors: sortMonitorsByPhysical(monitors),
         monitor,
@@ -1134,7 +1150,7 @@ export function DesktopPage({
         },
       },
     );
-  }, [persist, status, selected?.id, selected?.name, monitors, monitor, mixer, localMuted, viewOnly, engine, layout, liveStats?.streamerHash, liveStats?.streamerVersion]);
+  }, [persist, status, selected?.id, selected?.name, monitors, monitor, mixer, localMuted, viewOnly, engine, layout, liveStats?.streamerHash, liveStats?.streamerVersion, sessionId]);
 
   const loadPreview = async () => {
     if (!selected) return;
