@@ -20,7 +20,7 @@ import { decideAudioRoute } from "../server/src/remote/webrtc-backpressure.js";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-describe("v1.24.5 background playback", () => {
+describe("v1.24.6 background playback", () => {
   it("does not pause or request a keyframe on blur or focus while visible", async () => {
     const visibleBlur = {
       visibilityState: "visible",
@@ -89,12 +89,12 @@ describe("v1.24.5 background playback", () => {
     expect(pipFallbackUsesCanvas(killed)).toBe(true);
   });
 
-  it("bumps the app and streamer to 1.24.5 and uses worker heartbeats", async () => {
-    expect(APP_VERSION).toBe("1.24.5");
+  it("bumps the app and streamer to 1.24.6 and uses worker heartbeats", async () => {
+    expect(APP_VERSION).toBe("1.24.6");
     const version = await readFile(path.join(root, "streamer/internal/version/version.go"), "utf8");
     const session = await readFile(path.join(root, "client/src/webrtcSession.ts"), "utf8");
     const page = await readFile(path.join(root, "client/src/pages/DesktopPage.tsx"), "utf8");
-    expect(version).toContain('Number = "1.24.5"');
+    expect(version).toContain('Number = "1.24.6"');
     expect(session).toContain("startViewerHeartbeat");
     expect(session).toContain("channel.send(text)");
     expect(page).toContain("Pop-out (PiP)");

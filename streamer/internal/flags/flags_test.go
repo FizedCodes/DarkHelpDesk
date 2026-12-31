@@ -4,7 +4,7 @@ import "testing"
 
 func TestDefaultsAreOn(t *testing.T) {
 	d := Defaults()
-	if !d.AudioJitter || !d.AudioLimiter || !d.MixerSessions || !d.HiddenTab || !d.ActiveMonitor || !d.MonitorStats || !d.GPUConvert || !d.StageDiag || !d.ViewerLayout || !d.KeepSession || !d.IdleVerify || !d.ViewerPriority || !d.CPUBackoff || !d.ParallelMonitors || !d.ZeroCopy {
+	if !d.AudioJitter || !d.AudioLimiter || !d.MixerSessions || !d.HiddenTab || !d.ActiveMonitor || !d.MonitorStats || !d.GPUConvert || !d.StageDiag || !d.ViewerLayout || !d.KeepSession || !d.IdleVerify || !d.ViewerPriority || !d.CPUBackoff || !d.ParallelMonitors || !d.ZeroCopy || !d.CrossAdapterShare {
 		t.Fatalf("every v1.23/v1.24 flag must default ON: %+v", d)
 	}
 }
@@ -20,7 +20,7 @@ func TestParseBoolKillSwitch(t *testing.T) {
 
 func TestApplyCLIOverridesEnv(t *testing.T) {
 	off := false
-	got := ApplyCLI(Defaults(), &off, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	got := ApplyCLI(Defaults(), &off, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	if got.AudioJitter {
 		t.Fatal("CLI false must disable audio jitter")
 	}
@@ -31,7 +31,7 @@ func TestApplyCLIOverridesEnv(t *testing.T) {
 
 func TestV124KillSwitches(t *testing.T) {
 	off := false
-	got := ApplyCLI(Defaults(), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, &off, &off)
+	got := ApplyCLI(Defaults(), nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, &off, &off, nil)
 	if got.ParallelMonitors || got.ZeroCopy {
 		t.Fatalf("CLI false must disable v1.24 flags: %+v", got)
 	}

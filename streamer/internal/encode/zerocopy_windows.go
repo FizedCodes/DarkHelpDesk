@@ -13,6 +13,19 @@ import (
 )
 
 func (e *mfEncoder) EncodeCaptured(width, height int, bgra []byte, texture, device uintptr, quality int, needScale bool) (Encoded, error) {
+	if e.allowOtherHW && e.shareEnabled && !e.shareFailed && texture != 0 && device != 0 && !needScale {
+		out, err := e.encodeShared(width, height, texture, device, quality)
+		if err == nil {
+			return out, nil
+		}
+		e.shareFailed = true
+		e.shareActive = false
+		diag.Printf("cross-adapter share failed, falling back to readback: %v", err)
+		if len(bgra) == 0 {
+			return Encoded{}, err
+		}
+		return e.Encode(width, height, bgra, quality)
+	}
 	aware := e.transform != 0 && transformD3D11Aware(e.transform)
 	want := SelectZeroCopy(ZeroCopyInput{
 		FlagOn:         e.zeroCopyEnabled && !e.softwareOnly,
@@ -34,6 +47,127 @@ func (e *mfEncoder) EncodeCaptured(width, height int, bgra []byte, texture, devi
 		return Encoded{}, fmt.Errorf("zero-copy fallback needs a CPU frame")
 	}
 	return e.Encode(width, height, bgra, quality)
+}
+
+func (e *mfEncoder) encodeShared(width, height int, texture, device uintptr, quality int) (Encoded, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	pair := SharePair{
+		CaptureLUID:   deviceAdapterLUID(device),
+		EncoderLUID:   e.encoderLUID,
+		CaptureDriver: adapterDriverVersion(deviceAdapterLUID(device)),
+		EncoderDriver: e.driverVersion,
+		CaptureVendor: e.captureVendor,
+	}
+	if pair.EncoderLUID == 0 {
+		pair.EncoderLUID = e.captureLUID
+	}
+	if pair.EncoderDriver == "" {
+		pair.EncoderDriver = adapterDriverVersion(pair.EncoderLUID)
+	}
+	if !SelectCrossAdapterShare(ShareInput{
+		FlagOn:      e.shareEnabled,
+		CaptureLUID: pair.CaptureLUID,
+		EncoderLUID: pair.EncoderLUID,
+		Blacklisted: SharePairBlacklisted(pair),
+		ProbeFailed: e.shareFailed,
+	}) {
+		return Encoded{}, fmt.Errorf("cross-adapter share not selected capture=%#x encoder=%#x", pair.CaptureLUID, pair.EncoderLUID)
+	}
+	if _, err := ProbeCrossAdapterShare(pair, nil); err != nil {
+		return Encoded{}, err
+	}
+	if err := e.ensureEncoderDevice(); err != nil {
+		return Encoded{}, err
+	}
+	shareStart := time.Now()
+	shared, method, err := e.shareFrame(texture, device, width&^1, height&^1)
+	e.lastShareNs = time.Since(shareStart).Nanoseconds()
+	if err != nil {
+		RememberSharePair(pair)
+		return Encoded{}, err
+	}
+	defer release(shared)
+	e.shareLabel = ShareConvertLabel(e.captureVendor, vendorIDFromName(e.hwName))
+	out, err := e.encodeZeroCopyOnDevice(width, height, shared, quality)
+	if err != nil {
+		return Encoded{}, err
+	}
+	e.shareActive = true
+	if method != "" && e.share != nil && !e.share.logged {
+		diag.Printf("cross-adapter share active method=%s label=%s", method, e.shareLabel)
+	}
+	return out, nil
+}
+
+func vendorIDFromName(name string) uint32 {
+	switch EncoderVendor(name) {
+	case encoderVendorNVENC:
+		return 0x10DE
+	case encoderVendorAMF:
+		return 0x1002
+	case encoderVendorQSV:
+		return 0x8086
+	default:
+		return 0
+	}
+}
+
+func (e *mfEncoder) encodeZeroCopyOnDevice(width, height int, texture uintptr, quality int) (Encoded, error) {
+	width &^= 1
+	height &^= 1
+	if width < 2 || height < 2 {
+		return Encoded{}, fmt.Errorf("frame too small for H.264")
+	}
+	slider := quality
+	if slider > 9 {
+		slider = 6
+	}
+	scale := e.bitrateScale
+	if scale <= 0 {
+		scale = 1
+	}
+	bitrate := BitrateForQualityScaled(slider, e.lowData, width, scale)
+	qualityVsSpeed := QualityVsSpeed(slider)
+	if e.transform == 0 || e.width != width || e.height != height || e.qualityVsSpeed != qualityVsSpeed || e.configuredFPS != e.frameRate() {
+		if err := e.configure(width, height, bitrate, qualityVsSpeed); err != nil {
+			return Encoded{}, err
+		}
+	} else if e.bitrate != bitrate {
+		e.bitrateReadback = applyRateControl(e.transform, bitrate)
+		e.bitrate = bitrate
+	}
+	if !e.hardware || !transformD3D11Aware(e.transform) || !e.d3dAttached {
+		return Encoded{}, fmt.Errorf("hardware MFT is not D3D11-aware")
+	}
+	convertStart := time.Now()
+	nv12, err := e.convertTextureToNV12GPU(width, height, texture)
+	e.lastConvertNs = time.Since(convertStart).Nanoseconds()
+	if err != nil {
+		return Encoded{}, err
+	}
+	keyEvery := e.frameRate() * 2
+	if keyEvery < 30 {
+		keyEvery = 30
+	}
+	key := e.forceKey || e.frames%keyEvery == 0
+	e.forceKey = false
+	if key {
+		_ = codecSetBool(e.transform, guidAVEncVideoForceKeyFrame, true)
+	}
+	annex, err := e.encodeNV12Texture(nv12, width, height, key)
+	if err == errNeedMoreInput || (err == nil && len(annex) == 0) {
+		if key {
+			e.forceKey = true
+		}
+		return Encoded{Codec: "h264", Buffering: true, Width: width, Height: height}, nil
+	}
+	if err != nil || len(annex) == 0 {
+		return Encoded{}, fmt.Errorf("h264 encode failed: %v", err)
+	}
+	e.zeroCopyActive = true
+	e.convertPath = ConvertGPU
+	return e.finishAnnex(annex, key, width, height), nil
 }
 
 func (e *mfEncoder) encodeZeroCopy(width, height int, texture, device uintptr, quality int) (Encoded, error) {

@@ -37,6 +37,7 @@ func main() {
 	cpuBackoff := flag.Bool("cpu-backoff", true, "drop the non-priority monitor to 10 FPS when host CPU stays saturated; false restores the 30 FPS inactive cap")
 	parallelMonitors := flag.Bool("parallel-monitors", true, "capture/convert/encode/send each monitor on its own pipeline; false restores the v1.23 serial loop")
 	zeroCopy := flag.Bool("zero-copy", true, "keep captured frames on the GPU through NV12 convert and hardware encode; false restores the v1.23 readback path")
+	crossAdapterShare := flag.Bool("cross-adapter-share", true, "copy a hybrid-laptop frame GPU-to-GPU onto the encoder adapter; false restores CPU readback")
 	flag.Parse()
 
 	base := flags.FromEnv()
@@ -48,7 +49,7 @@ func main() {
 		}
 		return nil
 	}
-	flags.SetCurrent(flags.ApplyCLI(base, pick("audio-jitter", audioJitter), pick("audio-limiter", audioLimiter), pick("mixer-sessions", mixerSessions), pick("hidden-tab", hiddenTab), pick("active-monitor", activeMonitor), pick("monitor-stats", monitorStats), pick("gpu-convert", gpuConvert), pick("stage-diag", stageDiag), pick("viewer-layout", viewerLayout), pick("keep-session", keepSession), pick("idle-verify", idleVerify), pick("viewer-priority", viewerPriority), pick("cpu-backoff", cpuBackoff), pick("parallel-monitors", parallelMonitors), pick("zero-copy", zeroCopy)))
+	flags.SetCurrent(flags.ApplyCLI(base, pick("audio-jitter", audioJitter), pick("audio-limiter", audioLimiter), pick("mixer-sessions", mixerSessions), pick("hidden-tab", hiddenTab), pick("active-monitor", activeMonitor), pick("monitor-stats", monitorStats), pick("gpu-convert", gpuConvert), pick("stage-diag", stageDiag), pick("viewer-layout", viewerLayout), pick("keep-session", keepSession), pick("idle-verify", idleVerify), pick("viewer-priority", viewerPriority), pick("cpu-backoff", cpuBackoff), pick("parallel-monitors", parallelMonitors), pick("zero-copy", zeroCopy), pick("cross-adapter-share", crossAdapterShare)))
 
 	diag.Init()
 	defer diag.Close()

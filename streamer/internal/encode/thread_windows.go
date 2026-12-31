@@ -165,6 +165,14 @@ func (e *threadEncoder) SetGPUConvert(enabled bool) {
 	}
 }
 
+func (e *threadEncoder) SetCrossAdapterShare(enabled bool) {
+	SetCrossAdapterShare(e.inner, enabled)
+}
+
+func (e *threadEncoder) LastShareNs() int64 {
+	return EncoderShareNs(e.inner)
+}
+
 func (e *threadEncoder) SetZeroCopy(enabled bool) {
 	if setter, ok := e.inner.(interface{ SetZeroCopy(bool) }); ok {
 		setter.SetZeroCopy(enabled)

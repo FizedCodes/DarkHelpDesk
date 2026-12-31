@@ -16,6 +16,7 @@ export interface FeatureFlags {
   parallelMonitors: boolean;
   zeroCopy: boolean;
   pipVideo: boolean;
+  crossAdapterShare: boolean;
 }
 
 export const DEFAULT_FEATURE_FLAGS: FeatureFlags = {
@@ -36,6 +37,7 @@ export const DEFAULT_FEATURE_FLAGS: FeatureFlags = {
   parallelMonitors: true,
   zeroCopy: true,
   pipVideo: true,
+  crossAdapterShare: true,
 };
 
 const QUERY_KEYS: Array<[keyof FeatureFlags, string]> = [
@@ -56,6 +58,7 @@ const QUERY_KEYS: Array<[keyof FeatureFlags, string]> = [
   ["parallelMonitors", "parallel-monitors"],
   ["zeroCopy", "zero-copy"],
   ["pipVideo", "pip-video"],
+  ["crossAdapterShare", "cross-adapter-share"],
 ];
 
 function parseQueryFlag(raw: string | null, fallback: boolean): boolean {

@@ -97,6 +97,7 @@ export function formatMonitorEncodePath(encoder?: string, convertPath?: string):
   if (!encoder && !convertPath) return "";
   if (encoder === "SW" || encoder === "JPEG" || encoder === "pending") return encoder;
   if (encoder?.includes(" · ")) return encoder;
+  if (convertPath?.startsWith("GPU shared")) return encoder ? `${encoder.replace(/ CPU$/, "")} · ${convertPath}` : convertPath;
   const name = encoder?.replace(/ CPU$/, "") ?? "";
   const convert = convertPath === "GPU" ? "readback" : convertPath === "CPU" ? "CPU" : convertPath;
   if (name && convert) return `${name} · ${convert}`;

@@ -11,6 +11,7 @@ const diagWindow = 3 * time.Second
 type StageSample struct {
 	CaptureNs  int64
 	ConvertNs  int64
+	ShareNs    int64
 	EncodeNs   int64
 	SendWaitNs int64
 	Convert    string
@@ -52,6 +53,7 @@ func (r *rollingStage) trim(now time.Time) {
 type StageWindow struct {
 	CaptureMs   float64 `json:"captureMs"`
 	ConvertMs   float64 `json:"convertMs"`
+	ShareMs     float64 `json:"shareMs"`
 	ConvertPath string  `json:"convertPath"`
 	EncodeMs    float64 `json:"encodeMs"`
 	Encoder     string  `json:"encoder"`
@@ -73,7 +75,7 @@ func (r *rollingStage) snapshot(now time.Time) StageWindow {
 		out.Idle = true
 		return out
 	}
-	var capture, convert, encode, wait []float64
+	var capture, convert, share, encode, wait []float64
 	var bytes int
 	for _, sample := range r.samples {
 		if sample.Captured {
@@ -83,6 +85,7 @@ func (r *rollingStage) snapshot(now time.Time) StageWindow {
 		if sample.Encoded {
 			out.Encoded++
 			convert = append(convert, float64(sample.ConvertNs)/1e6)
+			share = append(share, float64(sample.ShareNs)/1e6)
 			encode = append(encode, float64(sample.EncodeNs)/1e6)
 		}
 		if sample.Sent {
@@ -108,6 +111,7 @@ func (r *rollingStage) snapshot(now time.Time) StageWindow {
 	}
 	if out.Encoded > 0 {
 		out.ConvertMs = medianMs(convert)
+		out.ShareMs = medianMs(share)
 		out.EncodeMs = medianMs(ignoreResetOutliers(encode))
 	}
 	if out.Sent > 0 {

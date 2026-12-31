@@ -111,11 +111,16 @@ func TileConvertName(convert string) string {
 	switch convert {
 	case ConvertGPUZeroCopy:
 		return "GPU zero-copy"
+	case ConvertGPUShared:
+		return ConvertGPUShared
 	case "GPU", "readback":
 		return "readback"
 	case "CPU", "":
 		return "CPU"
 	default:
+		if len(convert) >= len(ConvertGPUShared) && convert[:len(ConvertGPUShared)] == ConvertGPUShared {
+			return convert
+		}
 		return convert
 	}
 }

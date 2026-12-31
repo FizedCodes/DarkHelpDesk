@@ -165,6 +165,8 @@ type fallbackEncoder struct {
 	startupSkipApplied   bool
 	persistedMatchedBan  bool
 	persistedOtherBan    bool
+	shareOn              bool
+	shareFailed          bool
 }
 
 func (e *fallbackEncoder) SetLowData(lowData bool) {
@@ -210,6 +212,24 @@ func (e *fallbackEncoder) SetGPUConvert(enabled bool) {
 	SetGPUConvert(e.softwareH264, enabled)
 }
 
+func (e *fallbackEncoder) SetCrossAdapterShare(enabled bool) {
+	e.mu.Lock()
+	e.shareOn = enabled
+	if !enabled {
+		e.shareFailed = true
+	}
+	e.mu.Unlock()
+	SetCrossAdapterShare(e.hardware, enabled)
+	SetCrossAdapterShare(e.otherHW, enabled)
+}
+
+func (e *fallbackEncoder) LastShareNs() int64 {
+	e.mu.Lock()
+	enc := e.activeH264()
+	e.mu.Unlock()
+	return EncoderShareNs(enc)
+}
+
 func (e *fallbackEncoder) SetZeroCopy(enabled bool) {
 	e.mu.Lock()
 	e.zeroCopyOn = enabled
@@ -228,7 +248,8 @@ func (e *fallbackEncoder) EncodeCaptured(width, height int, bgra []byte, texture
 	e.maybeRetryH264Locked()
 	e.maybeStepUpLocked()
 	e.applyStartupBlacklistOnceLocked()
-	if e.zeroCopyFailed || e.usingSoftware || e.usingJPEG || !e.zeroCopyOn {
+	sharePath := e.shareOn && !e.shareFailed && e.ladder.Rung == RungOtherHWCPU
+	if (e.zeroCopyFailed || e.usingSoftware || e.usingJPEG || !e.zeroCopyOn) && !sharePath {
 		texture, device = 0, 0
 	}
 	e.noteFormatLocked(width, height)
@@ -255,6 +276,17 @@ func (e *fallbackEncoder) EncodeCaptured(width, height int, bgra []byte, texture
 			}
 			if err == nil && (out.Buffering || len(out.Bytes) == 0) {
 				return e.noteBufferingLocked(encoder, width, height, "zero-copy buffering")
+			}
+			if sharePath {
+				e.shareFailed = true
+				e.fallbackReason = "cross-adapter share failed"
+				if err != nil {
+					e.fallbackReason = "cross-adapter share failed: " + err.Error()
+				}
+				if len(bgra) == 0 {
+					return Encoded{}, err
+				}
+				return e.encodeH264Locked(encoder, width, height, bgra, quality, true)
 			}
 			why := "zero-copy encode failed"
 			if err != nil {
@@ -365,7 +397,15 @@ func (e *fallbackEncoder) ConvertPath() string {
 }
 
 func (e *fallbackEncoder) convertPathLocked() string {
-	if e.usingJPEG || e.usingSoftware || e.ladder.Rung == RungSoftware || e.ladder.Rung == RungJPEG || e.ladder.Rung == RungOtherHWCPU {
+	if e.usingJPEG || e.usingSoftware || e.ladder.Rung == RungSoftware || e.ladder.Rung == RungJPEG {
+		return "CPU"
+	}
+	if e.ladder.Rung == RungOtherHWCPU {
+		if e.shareOn && !e.shareFailed {
+			if path := EncoderConvertPath(e.otherHW); path != "" && path != "CPU" {
+				return path
+			}
+		}
 		return "CPU"
 	}
 	if e.gpuConvertOff || !e.gpuConvertOn {

@@ -25,7 +25,8 @@ const (
 	ViewerPriorityEnv   = "DHD_VIEWER_PRIORITY"
 	CPUBackoffEnv       = "DHD_CPU_BACKOFF"
 	ParallelMonitorsEnv = "DHD_PARALLEL_MONITORS"
-	ZeroCopyEnv         = "DHD_ZERO_COPY"
+	ZeroCopyEnv              = "DHD_ZERO_COPY"
+	CrossAdapterShareEnv     = "DHD_CROSS_ADAPTER_SHARE"
 )
 
 // Set is the resolved on/off state for every v1.23.0 feature.
@@ -44,7 +45,8 @@ type Set struct {
 	ViewerPriority   bool `json:"viewerPriority"`
 	CPUBackoff       bool `json:"cpuBackoff"`
 	ParallelMonitors bool `json:"parallelMonitors"`
-	ZeroCopy         bool `json:"zeroCopy"`
+	ZeroCopy            bool `json:"zeroCopy"`
+	CrossAdapterShare   bool `json:"crossAdapterShare"`
 }
 
 var (
@@ -69,7 +71,8 @@ func Defaults() Set {
 		ViewerPriority:   true,
 		CPUBackoff:       true,
 		ParallelMonitors: true,
-		ZeroCopy:         true,
+		ZeroCopy:          true,
+		CrossAdapterShare: true,
 	}
 }
 
@@ -113,12 +116,13 @@ func FromEnv() Set {
 		ViewerPriority:   envOr(ViewerPriorityEnv, d.ViewerPriority),
 		CPUBackoff:       envOr(CPUBackoffEnv, d.CPUBackoff),
 		ParallelMonitors: envOr(ParallelMonitorsEnv, d.ParallelMonitors),
-		ZeroCopy:         envOr(ZeroCopyEnv, d.ZeroCopy),
+		ZeroCopy:          envOr(ZeroCopyEnv, d.ZeroCopy),
+		CrossAdapterShare: envOr(CrossAdapterShareEnv, d.CrossAdapterShare),
 	}
 }
 
 // ApplyCLI overlays explicit CLI values. Nil pointers leave the env/default value.
-func ApplyCLI(base Set, audioJitter, audioLimiter, mixerSessions, hiddenTab, activeMonitor, monitorStats, gpuConvert, stageDiag, viewerLayout, keepSession, idleVerify, viewerPriority, cpuBackoff, parallelMonitors, zeroCopy *bool) Set {
+func ApplyCLI(base Set, audioJitter, audioLimiter, mixerSessions, hiddenTab, activeMonitor, monitorStats, gpuConvert, stageDiag, viewerLayout, keepSession, idleVerify, viewerPriority, cpuBackoff, parallelMonitors, zeroCopy, crossAdapterShare *bool) Set {
 	if audioJitter != nil {
 		base.AudioJitter = *audioJitter
 	}
@@ -163,6 +167,9 @@ func ApplyCLI(base Set, audioJitter, audioLimiter, mixerSessions, hiddenTab, act
 	}
 	if zeroCopy != nil {
 		base.ZeroCopy = *zeroCopy
+	}
+	if crossAdapterShare != nil {
+		base.CrossAdapterShare = *crossAdapterShare
 	}
 	return base
 }

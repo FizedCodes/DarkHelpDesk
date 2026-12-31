@@ -115,3 +115,18 @@ func EncoderConvertNs(enc Encoder) int64 {
 	}
 	return 0
 }
+
+// SetCrossAdapterShare enables or disables GPU-to-GPU sharing onto another adapter.
+func SetCrossAdapterShare(enc Encoder, enabled bool) {
+	if setter, ok := enc.(interface{ SetCrossAdapterShare(bool) }); ok {
+		setter.SetCrossAdapterShare(enabled)
+	}
+}
+
+// EncoderShareNs is the last cross-adapter GPU copy duration when the encoder reports it.
+func EncoderShareNs(enc Encoder) int64 {
+	if reporter, ok := enc.(interface{ LastShareNs() int64 }); ok {
+		return reporter.LastShareNs()
+	}
+	return 0
+}

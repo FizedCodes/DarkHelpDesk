@@ -100,6 +100,11 @@ func (e *mfEncoder) releaseD3D() {
 	e.d3dAttached = false
 	e.d3dResetToken = 0
 	e.zeroCopyActive = false
+	e.shareActive = false
+	if e.share != nil {
+		e.share.close()
+		e.share = nil
+	}
 }
 
 func createD3D11DeviceOnAdapter(luid uint64) (uintptr, uintptr, error) {

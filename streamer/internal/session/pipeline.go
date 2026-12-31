@@ -326,6 +326,7 @@ func (s *Server) encodeAndSendMonitor(writer *packetWriter, mon capture.MonitorF
 	s.setMonitorFPSCap(mon.Index, fpsCap)
 	encode.SetGPUConvert(encoder, flags.Current().GPUConvert)
 	encode.SetZeroCopy(encoder, flags.Current().ZeroCopy && !s.monitorReadback(mon.Index))
+	encode.SetCrossAdapterShare(encoder, flags.Current().CrossAdapterShare && !s.monitorReadback(mon.Index))
 	if mon.Frame.AdapterLUID != 0 {
 		encode.BindAdapter(encoder, mon.Frame.AdapterLUID, mon.Frame.AdapterVendor)
 		s.mu.Lock()
@@ -426,7 +427,7 @@ func (s *Server) encodeAndSendMonitor(writer *packetWriter, mon capture.MonitorF
 	}
 	atomic.AddUint64(&s.counterFor(mon.Index).sent, 1)
 	atomic.AddUint64(&s.counterFor(mon.Index).bytes, uint64(len(payload)))
-	s.noteMonitorSentStats(mon.Index, len(payload), encodeNs, encode.EncoderConvertNs(encoder), encoder, captureNs, sendNs)
+	s.noteMonitorSentStats(mon.Index, len(payload), encodeNs, encode.EncoderConvertNs(encoder), encode.EncoderShareNs(encoder), encoder, captureNs, sendNs)
 	s.mu.Lock()
 	if s.bytesWindow == nil {
 		s.bytesWindow = map[int]uint64{}

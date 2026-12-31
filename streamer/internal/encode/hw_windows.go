@@ -87,6 +87,12 @@ type mfEncoder struct {
 	driverVersion     string
 	lastFormatW       int
 	lastFormatH       int
+	share             *shareSession
+	shareEnabled      bool
+	shareActive       bool
+	shareFailed       bool
+	lastShareNs       int64
+	shareLabel        string
 }
 
 func (e *mfEncoder) SetLowData(lowData bool) {
@@ -153,6 +159,9 @@ func (e *mfEncoder) LastConvertNs() int64 {
 }
 
 func (e *mfEncoder) ConvertPath() string {
+	if e.shareActive && e.shareLabel != "" {
+		return e.shareLabel
+	}
 	if e.zeroCopyActive {
 		return ConvertGPUZeroCopy
 	}
@@ -160,6 +169,21 @@ func (e *mfEncoder) ConvertPath() string {
 		return "GPU"
 	}
 	return "CPU"
+}
+
+func (e *mfEncoder) SetCrossAdapterShare(enabled bool) {
+	e.mu.Lock()
+	e.shareEnabled = enabled
+	if !enabled {
+		e.shareActive = false
+	}
+	e.mu.Unlock()
+}
+
+func (e *mfEncoder) LastShareNs() int64 {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.lastShareNs
 }
 
 func (e *mfEncoder) SetZeroCopy(enabled bool) {

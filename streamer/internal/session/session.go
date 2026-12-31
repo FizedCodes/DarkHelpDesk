@@ -77,6 +77,8 @@ type Server struct {
 	viewerPrioritySet  bool
 	cpuBackoff         CPUBackoff
 	cpuBackoffOn       bool
+	gameLoadLogged     bool
+	gameLoadSeen       bool
 	lastBackoffAt      time.Time
 	lastBackoffCPU     float64
 	fpsCap             map[int]int
@@ -181,10 +183,11 @@ func New(opt Options) (*Server, error) {
 	}
 	encode.SetGPUConvert(enc, flags.Current().GPUConvert)
 	encode.SetZeroCopy(enc, flags.Current().ZeroCopy)
+	encode.SetCrossAdapterShare(enc, flags.Current().CrossAdapterShare)
 	if flags.Current().ZeroCopy {
 		capture.SetZeroCopy(cap, true)
 	}
-	diag.Printf("session flags gpuConvert=%v zeroCopy=%v parallelMonitors=%v", flags.Current().GPUConvert, flags.Current().ZeroCopy, flags.Current().ParallelMonitors)
+	diag.Printf("session flags gpuConvert=%v zeroCopy=%v parallelMonitors=%v crossAdapterShare=%v", flags.Current().GPUConvert, flags.Current().ZeroCopy, flags.Current().ParallelMonitors, flags.Current().CrossAdapterShare)
 	return srv, nil
 }
 
@@ -334,7 +337,7 @@ func (s *Server) logCounters() {
 			snap = stage.snapshot(time.Now())
 		}
 		s.mu.Unlock()
-		diag.Printf("stage mon=%d captureMs=%.1f convertMs=%.1f encodeMs=%.1f sendMs=%.1f", index, snap.CaptureMs, snap.ConvertMs, snap.EncodeMs, snap.SendWaitMs)
+		diag.Printf("stage mon=%d captureMs=%.1f convertMs=%.1f shareMs=%.1f encodeMs=%.1f sendMs=%.1f", index, snap.CaptureMs, snap.ConvertMs, snap.ShareMs, snap.EncodeMs, snap.SendWaitMs)
 	}
 }
 
@@ -856,6 +859,7 @@ func (s *Server) pumpMediaSerial(writer *packetWriter, done <-chan struct{}) {
 				encoder := s.encoderFor(mon.Index, forceJPEG)
 				encode.SetGPUConvert(encoder, flags.Current().GPUConvert)
 				encode.SetZeroCopy(encoder, flags.Current().ZeroCopy && !s.monitorReadback(mon.Index))
+				encode.SetCrossAdapterShare(encoder, flags.Current().CrossAdapterShare && !s.monitorReadback(mon.Index))
 				if mon.Frame.AdapterLUID != 0 {
 					encode.BindAdapter(encoder, mon.Frame.AdapterLUID, mon.Frame.AdapterVendor)
 					s.mu.Lock()
@@ -956,7 +960,7 @@ func (s *Server) pumpMediaSerial(writer *packetWriter, done <-chan struct{}) {
 				}
 				atomic.AddUint64(&s.counterFor(mon.Index).sent, 1)
 				atomic.AddUint64(&s.counterFor(mon.Index).bytes, uint64(len(payload)))
-				s.noteMonitorSentStats(mon.Index, len(payload), encodeNs, encode.EncoderConvertNs(encoder), encoder, s.monitorCaptureNs(mon.Index), sendNs)
+				s.noteMonitorSentStats(mon.Index, len(payload), encodeNs, encode.EncoderConvertNs(encoder), encode.EncoderShareNs(encoder), encoder, s.monitorCaptureNs(mon.Index), sendNs)
 				s.mu.Lock()
 				if s.bytesWindow == nil {
 					s.bytesWindow = map[int]uint64{}
@@ -1006,7 +1010,8 @@ func (s *Server) encoderFor(index int, jpeg bool) encode.Encoder {
 	enc := encode.Open()
 	encode.SetGPUConvert(enc, flags.Current().GPUConvert)
 	encode.SetZeroCopy(enc, flags.Current().ZeroCopy)
-	diag.Printf("monitor encoder mon=%d gpuConvert=%v zeroCopy=%v", index, flags.Current().GPUConvert, flags.Current().ZeroCopy)
+	encode.SetCrossAdapterShare(enc, flags.Current().CrossAdapterShare)
+	diag.Printf("monitor encoder mon=%d gpuConvert=%v zeroCopy=%v crossAdapterShare=%v", index, flags.Current().GPUConvert, flags.Current().ZeroCopy, flags.Current().CrossAdapterShare)
 	s.encoders[index] = enc
 	return enc
 }
@@ -1108,7 +1113,8 @@ func (s *Server) noteEncodeFallback(index int, encoder encode.Encoder, gpu captu
 		s.mu.Unlock()
 	}
 	path := encode.EncoderPath(encoder)
-	if gpu.Valid() && (zeroCopyFailed || path == "SW" || path == "JPEG") {
+	shareFailed := reason != "" && (reason == "cross-adapter share failed" || len(reason) >= 24 && reason[:24] == "cross-adapter share fail")
+	if gpu.Valid() && (zeroCopyFailed || shareFailed || path == "SW" || path == "JPEG") {
 		capture.SetMonitorZeroCopy(s.cap, index, false)
 		diag.Printf("zero-copy mon=%d fell back to readback: %v", index, err)
 		s.mu.Lock()
@@ -1306,7 +1312,20 @@ func (s *Server) observeCPUBackoff(now time.Time, priority int) bool {
 }
 
 func (s *Server) gameLoadActive() bool {
-	return s.cpuBackoffActive() || capture.ForegroundGameActive()
+	on := s.cpuBackoffActive() || capture.ForegroundGameActive()
+	s.mu.Lock()
+	changed := on != s.gameLoadLogged || !s.gameLoadSeen
+	s.gameLoadLogged = on
+	s.gameLoadSeen = true
+	s.mu.Unlock()
+	if changed {
+		if on {
+			diag.Printf("game-cap on")
+		} else {
+			diag.Printf("game-cap off")
+		}
+	}
+	return on
 }
 
 func encoderIsSoftware(encoder encode.Encoder) bool {
@@ -1851,7 +1870,8 @@ func featureFlagMap() map[string]bool {
 		"viewerPriority":   cur.ViewerPriority,
 		"cpuBackoff":       cur.CPUBackoff,
 		"parallelMonitors": cur.ParallelMonitors,
-		"zeroCopy":         cur.ZeroCopy,
+		"zeroCopy":          cur.ZeroCopy,
+		"crossAdapterShare": cur.CrossAdapterShare,
 	}
 }
 
@@ -1892,7 +1912,7 @@ func (s *Server) monitorCaptureNs(index int) int64 {
 	return s.lastCaptureNs
 }
 
-func (s *Server) noteMonitorSentStats(index, bytes int, encodeNs, convertNs int64, encoder encode.Encoder, captureNs, sendNs int64) {
+func (s *Server) noteMonitorSentStats(index, bytes int, encodeNs, convertNs, shareNs int64, encoder encode.Encoder, captureNs, sendNs int64) {
 	now := time.Now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1922,6 +1942,7 @@ func (s *Server) noteMonitorSentStats(index, bytes int, encodeNs, convertNs int6
 		Bytes:      bytes,
 		CaptureNs:  captureNs,
 		ConvertNs:  convertNs,
+		ShareNs:    shareNs,
 		EncodeNs:   encodeNs,
 		SendWaitNs: sendNs,
 		Convert:    encode.EncoderConvertPath(encoder),
@@ -1959,7 +1980,7 @@ func (s *Server) attachDiag(msg *protocol.Message) {
 		stats[key] = map[string]any{
 			"fps": snap.FPS, "bitrateKbps": snap.BitrateKbps, "idle": snap.Idle,
 			"encoder": snap.Encoder, "convertPath": snap.ConvertPath,
-			"fallbackReason": s.fallbackReason[index],
+			"fallbackReason": s.fallbackReason[index], "shareMs": snap.ShareMs,
 		}
 		diagMap[key] = snap
 		sentFPS += snap.FPS
