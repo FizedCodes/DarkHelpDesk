@@ -5,6 +5,7 @@ import { useLocation } from "react-router-dom";
 import { api, archiveRawUrl } from "../api";
 import { AudioMixer, DEFAULT_MIXER, type MixerState } from "../components/AudioMixer";
 import { RdChip, RdIcon } from "../components/RdChip";
+import { withHostParam } from "../hostQuery";
 import { useDesktopSession } from "../components/DesktopSessionContext";
 import { useHostPicker } from "../components/HostPicker";
 import { useHosts } from "../components/HostContext";
@@ -16,7 +17,7 @@ import { createReconnectController, VIEWER_REPLACED_MESSAGE, type ReconnectContr
 import { remoteDesktopProgressDetail } from "../webrtcTransport";
 import { closeDesktopAudio, desktopAudioState, subscribeDesktopAudioState, unlockDesktopAudio } from "../desktopAudio";
 import { primaryMonitorId, shouldShowUnmutePrompt } from "../desktopInput";
-import { BOTTOM_MARGIN_PRESET_PX, MIXER_SLIDER_DEBOUNCE_MS, PROBLEM_PILL_HOLD_MS, STREAMER_UPDATE_NOTICE, VIEWER_CANVAS_CLASS, ZOOM_ENCODE_DEBOUNCE_MS, activeMonitorTileClass, canRefreshDisplays, clampBottomMargin, desktopScrollRoomPx, formatLiveStats, formatMonitorDisplayName, formatMonitorTileLabel, formatMonitorTileTooltip, holdLastDecodedFrame, holdMixerControls, holdProblemPills, isTypingTarget, liveViewerStatusLabel, mixerControlHeld, mixerDeltaMessages, mixerSliderOnlyChange, monitorPickerVisible, nativeCanvasHidden, playerFitSize, playerSizeAtWidth, readClickToTrack, resizedPlayerSize, sideBySideLayoutVisible, streamerNeedsUpdate, viewerProblemPills, vncLiveStats, vncSingleMonitorNote, webrtcViewerUsesCrop, writeClickToTrack, type ProblemPill } from "../desktopUi";
+import { BOTTOM_MARGIN_MAX_PX, BOTTOM_MARGIN_PRESET_PX, MIXER_SLIDER_DEBOUNCE_MS, PROBLEM_PILL_HOLD_MS, STREAMER_UPDATE_NOTICE, VIEWER_CANVAS_CLASS, ZOOM_ENCODE_DEBOUNCE_MS, activeMonitorTileClass, canRefreshDisplays, clampBottomMargin, desktopScrollRoomPx, formatLiveStats, formatMonitorDisplayName, formatMonitorTileLabel, formatMonitorTileTooltip, holdLastDecodedFrame, holdMixerControls, holdProblemPills, isTypingTarget, liveViewerStatusLabel, mixerControlHeld, mixerDeltaMessages, mixerSliderOnlyChange, monitorPickerVisible, nativeCanvasHidden, playerFitSize, playerSizeAtWidth, readClickToTrack, resizedPlayerSize, sideBySideLayoutVisible, streamerNeedsUpdate, viewerProblemPills, vncLiveStats, vncSingleMonitorNote, webrtcViewerUsesCrop, writeClickToTrack, type ProblemPill } from "../desktopUi";
 import { clampZoom } from "../desktopView";
 import { featureFlags, readFeatureFlagsFromSearch } from "../featureFlags";
 import {
@@ -212,7 +213,27 @@ export function DesktopPage({
   const [viewZoomed, setViewZoomed] = useState(false);
   const [splitRatio, setSplitRatio] = useState(SPLIT_DEFAULT);
   const [fitMode, setFitMode] = useState<FitMode>("window");
+  const [theaterPlayer, setTheaterPlayer] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [moreAlignRight, setMoreAlignRight] = useState(true);
+  const moreRef = useRef<HTMLDivElement>(null);
   const [bottomMargin, setBottomMargin] = useState(BOTTOM_MARGIN_PRESET_PX);
+  useEffect(() => {
+    if (!moreOpen) return;
+    const onPointerDown = (event: Event) => {
+      if (moreRef.current?.contains(event.target as Node)) return;
+      setMoreOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMoreOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [moreOpen]);
   const [zoomMode, setZoomMode] = useState(false);
   const [viewportHeight, setViewportHeight] = useState(() => (typeof window === "undefined" ? 800 : window.innerHeight));
   const [viewerZoom, setViewerZoom] = useState(1);
@@ -263,6 +284,7 @@ export function DesktopPage({
   const qualityTouched = useRef(false);
   const [preview, setPreview] = useState(true);
   const [previewCache, setPreviewCache] = useState<CachedCapture | null>(null);
+  const [previewBusy, setPreviewBusy] = useState(false);
   const [controlsOpen, setControlsOpen] = useState(false);
   const [landscapePillDimmed, setLandscapePillDimmed] = useState(false);
   const mobilePrimaryApplied = useRef(false);
@@ -399,6 +421,9 @@ export function DesktopPage({
     setMixerOpen(false);
     setSplitRatio(SPLIT_DEFAULT);
     setFitMode("window");
+    setTheaterPlayer(false);
+    setPlayerWidthPref(0);
+    setDualWidthPref(0);
     prefsReadyRef.current = false;
     prefsLoadRef.current = null;
     savedMixerPrefsRef.current = null;
@@ -467,6 +492,7 @@ export function DesktopPage({
       if (typeof prefs.playerWidth === "number") setPlayerWidthPref(Math.max(0, Math.round(prefs.playerWidth)));
       if (typeof prefs.dualWidth === "number") setDualWidthPref(Math.max(0, Math.round(prefs.dualWidth)));
       if (prefs.fitMode === "width" || prefs.fitMode === "window") setFitMode(prefs.fitMode);
+      if (typeof prefs.theaterPlayer === "boolean") setTheaterPlayer(prefs.theaterPlayer);
       if (prefs.bottomMargin != null) setBottomMargin(clampBottomMargin(prefs.bottomMargin));
       prefsReadyRef.current = true;
     });
@@ -1254,6 +1280,27 @@ export function DesktopPage({
     );
   }, [persist, status, selected?.id, selected?.name, monitors, monitor, mixer, localMuted, viewOnly, engine, layout, liveStats?.streamerHash, liveStats?.streamerVersion, sessionId]);
 
+  const loadPreview = async () => {
+    if (!selected) return;
+    setPreview(true);
+    setPreviewBusy(true);
+    try {
+      const cache = await api<{ latest: CachedCapture | null }>(`/api/hosts/${selected.id}/screenshots/cache`);
+      if (cache.latest) {
+        setPreviewCache(cache.latest);
+        return;
+      }
+      await grabScreenshot();
+    } finally {
+      setPreviewBusy(false);
+    }
+  };
+  const toggleTheaterPlayer = () => {
+    const next = !theaterPlayer;
+    setTheaterPlayer(next);
+    if (selected?.id) void saveViewerPrefs(selected.id, { theaterPlayer: next });
+  };
+
   const orderedMonitors = useMemo(() => sortMonitorsByPhysical(monitors), [monitors]);
   const previewMonitors = previewCache?.metadata?.monitors ?? [];
   const selectedMonitor = orderedMonitors.find((item) => item.id === monitor);
@@ -1276,6 +1323,15 @@ export function DesktopPage({
         }
       : undefined;
 
+  const previewEntries = (previewMonitors.length > 0 ? previewMonitors : orderedMonitors).map((item, index) => ({
+    item,
+    file: "file" in item ? (item as MonitorLayout).file : previewCache?.files[index],
+  }));
+  const liveMonitorIds = new Set(monitors.map((row) => row.id));
+  const matchedPreviewEntries = previewEntries.filter((entry) => liveMonitorIds.has(entry.item.id));
+  const previewTiles = matchedPreviewEntries.length > 0 ? matchedPreviewEntries : previewEntries;
+
+  const popoutHref = selected ? withHostParam("/desktop", selected.id, { popout: "1" }) : "/desktop?popout=1";
   const sideBySide = layout === "side" && monitor === "all" && monitors.length > 1;
   const nativeTiles = layout === "native" && monitor === "all" && monitors.length > 1 && engine === "webrtc";
   const monitorBoxes = orderedMonitors;
@@ -1487,11 +1543,12 @@ export function DesktopPage({
   const hideNativeCanvas = nativeCanvasHidden({ sideBySide: sideBySide || nativeTiles, showPreview });
 
   const singleStageView = !mobile && (monitor !== "all" || orderedMonitors.length <= 1);
-  const stageAspect = singleStageView
+  const previewOnlyAspect = !live && monitors.length === 0 && previewTiles.length > 0 ? combinedMonitorAspect(previewTiles.map((entry) => entry.item)) : null;
+  const stageAspect = previewOnlyAspect ?? (singleStageView
     ? (videoSize.width || selectedMonitor?.width || orderedMonitors[0]?.width || 16) / (videoSize.height || selectedMonitor?.height || orderedMonitors[0]?.height || 9)
-    : combinedMonitorAspect(orderedMonitors) || 16 / 9;
+    : combinedMonitorAspect(orderedMonitors) || 16 / 9);
   const stageFit = playerFitSize({ containerWidth: stageBox.width || 1280, availableHeight: playerAvailableHeight, aspect: stageAspect });
-  const stageSize = resizedPlayerSize({ fit: stageFit, aspect: stageAspect, requestedWidth: singleStageView ? playerWidthPref : dualWidthPref });
+  const stageSize = theaterPlayer ? stageFit : resizedPlayerSize({ fit: stageFit, aspect: stageAspect, requestedWidth: singleStageView ? playerWidthPref : dualWidthPref });
   const playerCustomized = (singleStageView ? playerWidthPref : dualWidthPref) > 0;
 
   const startPlayerResize = (event: PointerEvent<HTMLButtonElement>) => {
@@ -1500,11 +1557,19 @@ export function DesktopPage({
     event.preventDefault();
     event.stopPropagation();
     event.currentTarget.setPointerCapture(event.pointerId);
+    const startWidth = stage.getBoundingClientRect().width;
+    if (theaterPlayer) {
+      const width = Math.round(startWidth);
+      if (singleStageView) setPlayerWidthPref(width);
+      else setDualWidthPref(width);
+      setTheaterPlayer(false);
+      if (selected?.id) void saveViewerPrefs(selected.id, { theaterPlayer: false, ...(singleStageView ? { playerWidth: width } : { dualWidth: width }) });
+    }
     playerDragRef.current = {
       pointerId: event.pointerId,
       startX: event.clientX,
       lastX: event.clientX,
-      startWidth: stage.getBoundingClientRect().width,
+      startWidth,
       fit: stageFit,
       aspect: stageAspect,
       dual: !singleStageView,
@@ -1722,14 +1787,10 @@ export function DesktopPage({
         <RdChip icon="zoomOut" label="Zoom out" onClick={() => bumpViewerZoom(-1)} />
         <RdChip
           icon="fit"
-          label="Fit"
-          pressed={fitMode === "window"}
-          title={fitMode === "window" ? "Fit to window" : "Fit to width"}
-          onClick={() => {
-            const next = fitMode === "window" ? "width" : "window";
-            setFitMode(next);
-            if (selected?.id) void saveViewerPrefs(selected.id, { fitMode: next, splitRatio });
-          }}
+          label="Theater"
+          pressed={theaterPlayer}
+          title={theaterPlayer ? "Theater on: the player fills the content area. Click to restore your size." : "Theater: fill the content area above the bottom margin"}
+          onClick={toggleTheaterPlayer}
         />
         <RdChip
           icon="fullscreen"
@@ -1749,16 +1810,37 @@ export function DesktopPage({
             <option value={60}>60</option>
           </select>
         </label>
-        {monitorBoxes.map((item, index) => (
-          <RdChip
-            key={item.id}
-            icon="display"
-            label={`Display ${index + 1}`}
-            title={`${monitorButtonLabel(item, index)} · ${item.width}×${item.height}`}
-            pressed={monitor === item.id}
-            onClick={() => setMonitor(item.id)}
-          />
-        ))}
+        {monitorBoxes.length === 1 ? (
+          <span className="rd-chip rd-chip-static" title={`${monitorButtonLabel(monitorBoxes[0], 0)} · ${monitorBoxes[0].width}×${monitorBoxes[0].height}`}>
+            <RdIcon name="display" />
+            <span>{monitorButtonLabel(monitorBoxes[0], 0)}</span>
+          </span>
+        ) : monitorBoxes.length > 1 ? (
+          <label className="rd-chip rd-chip-field rd-chip-display" title="Choose a display or Side-by-side">
+            <RdIcon name="display" />
+            <select
+              className="input"
+              aria-label="Display"
+              value={monitor === "all" ? (layout === "native" ? "native" : "side") : monitor}
+              onChange={(event) => {
+                if (event.target.value === "side") {
+                  setLayout("side");
+                  setMonitor("all");
+                  return;
+                }
+                setMonitor(event.target.value);
+              }}
+            >
+              {monitorBoxes.map((item, index) => (
+                <option key={item.id} value={item.id}>
+                  {monitorButtonLabel(item, index)}
+                </option>
+              ))}
+              <option value="side">Side-by-side</option>
+              {monitor === "all" && layout === "native" ? <option value="native" disabled>Native layout</option> : null}
+            </select>
+          </label>
+        ) : null}
         {monitors.length === 0 ? (
           <span className="text-xs text-[var(--muted)]">
             {detecting
@@ -1781,6 +1863,110 @@ export function DesktopPage({
           </>
         ) : null}
         <RdChip icon="mixer" label="Audio Mixer" onClick={() => setMixerOpen(true)} />
+        <div ref={moreRef} className="rd-more">
+          <RdChip
+            icon="more"
+            label="More"
+            pressed={moreOpen}
+            title="Pop out, priority, zoom reset, engine, preview and bottom margin"
+            onClick={() => {
+              if (!moreOpen) setMoreAlignRight((moreRef.current?.getBoundingClientRect().left ?? 0) > window.innerWidth / 2);
+              setMoreOpen((prev) => !prev);
+            }}
+          />
+          {moreOpen ? (
+            <div className={`rd-more-menu ${moreAlignRight ? "" : "is-left"}`} role="group" aria-label="More controls">
+              <div className="rd-more-section">
+                <div className="rd-more-title">Viewer</div>
+                <div className="rd-more-row">
+                  {!popout ? (
+                    <a className="btn" href={popoutHref} target="_blank" rel="noreferrer">
+                      Pop out
+                    </a>
+                  ) : null}
+                  {featureFlags().pipVideo ? (
+                    <button className="btn" type="button" onClick={() => void webrtcRef.current?.requestPictureInPicture()}>
+                      Pop-out (PiP)
+                    </button>
+                  ) : null}
+                  <button className="btn" type="button" onClick={() => void loadPreview()} disabled={!selected || previewBusy}>
+                    {previewBusy ? "Loading preview…" : "Preview"}
+                  </button>
+                  <button
+                    className="btn"
+                    type="button"
+                    onClick={() => {
+                      holdVisibleFrame();
+                      setViewerZoom(1);
+                      requestZoomKeyframe(selectedMonitorIndex);
+                    }}
+                  >
+                    Reset zoom
+                  </button>
+                </div>
+              </div>
+              <div className="rd-more-section">
+                <div className="rd-more-title">Remote Desktop engine</div>
+                <div className="engine-toggle" role="group" aria-label="Remote Desktop engine">
+                  <button type="button" className={engine === "webrtc" ? "active" : ""} onClick={() => setEngine("webrtc")}>
+                    WebRTC
+                  </button>
+                  <button type="button" className={engine === "vnc" ? "active" : ""} onClick={() => setEngine("vnc")}>
+                    VNC
+                  </button>
+                </div>
+              </div>
+              {featureFlags().viewerPriority ? (
+                <div className="rd-more-section">
+                  <div className="rd-more-title">Priority: {priorityModeLabel(priorityMode)}</div>
+                  <div className="rd-more-row" role="group" aria-label="Priority monitor">
+                    {(["auto", "follow", "pin"] as PriorityMode[]).map((mode) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        className={`btn ${priorityMode === mode ? "btn-accent" : ""}`}
+                        aria-pressed={priorityMode === mode}
+                        onClick={() => setPriorityMode(mode)}
+                      >
+                        {priorityModeLabel(mode)}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+              <div className="rd-more-section">
+                <div className="rd-more-title">Bottom margin</div>
+                <div className="rd-more-row">
+                  <label className="rd-more-field">
+                    <input
+                      className="input w-20"
+                      type="number"
+                      min={0}
+                      max={BOTTOM_MARGIN_MAX_PX}
+                      value={bottomMargin}
+                      onChange={(event) => {
+                        const next = clampBottomMargin(event.target.value);
+                        setBottomMargin(next);
+                        if (selected?.id) void saveViewerPrefs(selected.id, { bottomMargin: next, splitRatio, fitMode });
+                      }}
+                    />
+                    <span>px</span>
+                  </label>
+                  <button
+                    type="button"
+                    className="btn text-xs"
+                    onClick={() => {
+                      setBottomMargin(BOTTOM_MARGIN_PRESET_PX);
+                      if (selected?.id) void saveViewerPrefs(selected.id, { bottomMargin: BOTTOM_MARGIN_PRESET_PX, splitRatio, fitMode });
+                    }}
+                  >
+                    2 in (190 px)
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : null}
+        </div>
       </div>
       )}
       {mobile && controlsOpen ? portalMobileSheet(
@@ -1886,16 +2072,6 @@ export function DesktopPage({
           </button>
         </div>
       ) : null}
-      {connecting || ((status === "Live" || status === "Connecting") && !hasFrame && engine === "webrtc") ? (
-        <div className="desktop-stage-loader rd-status-row">
-          <StageLoader
-            active={true}
-            stages={DESKTOP_STAGES}
-            percent={progress?.percent}
-            detail={remoteDesktopProgressDetail(engine)}
-          />
-        </div>
-      ) : null}
       <div
         ref={stageRef}
         className={`${mobile ? "panel" : ""} desktop-stage relative flex min-h-0 flex-1 flex-col overflow-hidden ${mobile ? "" : fitMode === "window" ? "desktop-stage-fit-window desktop-stage-fit-width" : "desktop-stage-fit-width"} ${!mobile && (monitor !== "all" || orderedMonitors.length <= 1) ? "desktop-stage-single" : ""} ${live ? "desktop-live" : "desktop-preview"}`}
@@ -1905,17 +2081,16 @@ export function DesktopPage({
         }}
       >
         {showPreview ? (
-          <div className="absolute inset-0 z-10 flex items-start overflow-x-auto overflow-y-hidden">
-            {(previewMonitors.length > 0 ? previewMonitors : orderedMonitors).length > 0 ? (
-              (previewMonitors.length > 0 ? previewMonitors : orderedMonitors).map((item, index, all) => {
-                const file = "file" in item ? (item as MonitorLayout).file : previewCache?.files[index];
-                const hidden = monitor !== "all" && all.some((row) => row.id === monitor) && item.id !== monitor;
+          <div className="absolute inset-0 z-10 flex items-stretch overflow-hidden">
+            {previewTiles.length > 0 ? (
+              previewTiles.map(({ item, file }) => {
+                const hidden = monitor !== "all" && previewTiles.some((row) => row.item.id === monitor) && item.id !== monitor;
                 if (hidden) return null;
                 return (
                   <div
                     key={item.id}
-                    className="relative min-w-0 flex-1 self-start overflow-hidden bg-[#10161f]"
-                    style={{ aspectRatio: `${item.width || 16} / ${item.height || 9}` }}
+                    className="relative h-full min-w-0 overflow-hidden bg-[#10161f]"
+                    style={{ flex: `${(item.width || 16) / (item.height || 9)} 1 0` }}
                   >
                     <div className="absolute left-2 top-2 z-10 rounded bg-black/60 px-2 py-0.5 text-[10px]">
                       Preview · Disconnected · {item.width}×{item.height}
@@ -1925,14 +2100,14 @@ export function DesktopPage({
                       <img src={screenshotCacheUrl(selected.id, "latest", file)} alt={item.name} className="absolute inset-0 h-full w-full object-contain" />
                     ) : (
                       <div className="flex h-full items-center justify-center px-4 text-center text-sm text-[var(--muted)]">
-                        No cached screenshot yet. Press Preview.
+                        No cached screenshot yet. Use Grab Screenshot.
                       </div>
                     )}
                   </div>
                 );
               })
             ) : (
-              <div className="relative min-h-[240px] min-w-[280px] flex-1 overflow-hidden rounded border border-[#3d4b61] bg-[#10161f]">
+              <div className="relative h-full w-full overflow-hidden bg-[#10161f]">
                 <div className="absolute left-2 top-2 z-10 rounded bg-black/60 px-2 py-0.5 text-[10px]">Preview · Disconnected</div>
                 <div className="flex h-full items-center justify-center px-4 text-center text-sm text-[var(--muted)]">
                   No cached screenshot yet. Use Grab Screenshot.
@@ -2230,6 +2405,16 @@ export function DesktopPage({
         {frozen ? (
           <div className="pointer-events-none absolute inset-0 z-20 flex items-start justify-center bg-black/35 pt-6">
             <span className="status-pill status-pill-disconnected">Disconnected — last frame</span>
+          </div>
+        ) : null}
+        {connecting || ((status === "Live" || status === "Connecting") && !hasFrame && engine === "webrtc") ? (
+          <div className="desktop-stage-loader">
+            <StageLoader
+              active={true}
+              stages={DESKTOP_STAGES}
+              percent={progress?.percent}
+              detail={remoteDesktopProgressDetail(engine)}
+            />
           </div>
         ) : null}
         {!mobile ? (

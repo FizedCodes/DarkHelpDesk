@@ -20,7 +20,8 @@ export type RdIconName =
   | "cursor"
   | "mic"
   | "speaker"
-  | "eye";
+  | "eye"
+  | "more";
 
 const ICON_PATHS: Record<RdIconName, string[]> = {
   power: ["M12 3v8", "M6.3 6.3a8 8 0 1 0 11.4 0"],
@@ -43,6 +44,7 @@ const ICON_PATHS: Record<RdIconName, string[]> = {
   mic: ["M9 3h6v11a3 3 0 0 1-6 0z", "M5 11a7 7 0 0 0 14 0", "M12 18v3"],
   speaker: ["M4 9h4l5-4v14l-5-4H4z", "M16 9a4 4 0 0 1 0 6"],
   eye: ["M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z", "M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z"],
+  more: ["M5 12h.01", "M12 12h.01", "M19 12h.01"],
 };
 
 export function RdIcon({ name }: { name: RdIconName }) {
