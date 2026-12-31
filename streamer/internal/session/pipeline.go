@@ -190,7 +190,11 @@ func (s *Server) runMonitorPipeline(writer *packetWriter, done, stop <-chan stru
 		}
 		writer.SetFrameBudget(frameBudgetBytes(slider, fps))
 
+		if scope, ok := s.cap.(interface{ SetCaptureScope(string) }); ok {
+			scope.SetCaptureScope(monitor)
+		}
 		if !s.monitorWanted(monitor, index) {
+			s.releaseMonitorEncoder(index)
 			next = time.Now().Add(50 * time.Millisecond)
 		} else {
 			captureStarted := time.Now()
@@ -282,6 +286,9 @@ func (s *Server) encodeAndSendMonitor(writer *packetWriter, mon capture.MonitorF
 	if !encodeNow && s.monitorNeedsMinRefresh(mon.Index, activeIndex, now) {
 		encodeNow = true
 	}
+	if !encodeNow && s.backgroundDeliveryDue(allView, mon.Index, activeIndex, now, fpsCap) {
+		encodeNow = true
+	}
 	s.setMonitorActive(mon.Index, encodeNow && dirty)
 	idleFlag := !dirty && s.monitorIdleNow(mon.Index)
 	if flags.Current().MonitorStats {
@@ -302,7 +309,7 @@ func (s *Server) encodeAndSendMonitor(writer *packetWriter, mon capture.MonitorF
 		return
 	}
 	congested := writer.IsCongested()
-	if congested && !pending && s.monitorSent(mon.Index) {
+	if congested && !pending && s.monitorSent(mon.Index) && !s.backgroundDeliveryDue(allView, mon.Index, activeIndex, now, fpsCap) {
 		if dirty {
 			s.markMonitorPendingDirty(mon.Index)
 		}
@@ -336,6 +343,7 @@ func (s *Server) encodeAndSendMonitor(writer *packetWriter, mon capture.MonitorF
 	encode.SetMotionActive(encoder, dirty || RecentMotion(now, s.monitorLastMotion(mon.Index)))
 	if mon.Frame.AdapterLUID != 0 {
 		encode.BindAdapter(encoder, mon.Frame.AdapterLUID, mon.Frame.AdapterVendor)
+		s.logMonitorEncoder(mon.Index, mon.Frame.AdapterLUID, mon.Frame.AdapterVendor, encoder)
 		s.mu.Lock()
 		if s.monitorLUID == nil {
 			s.monitorLUID = map[int]uint64{}
@@ -346,7 +354,7 @@ func (s *Server) encodeAndSendMonitor(writer *packetWriter, mon capture.MonitorF
 	if setter, ok := encoder.(interface{ SetAllowOtherHW(bool) }); ok {
 		// Prefer the adapter that owns this display. Cross-adapter encode is the fallback
 		// only when this capture adapter has no hardware encoder of its own.
-		setter.SetAllowOtherHW(!encode.CaptureAdapterHasHardware(mon.Frame.AdapterLUID, mon.Frame.AdapterVendor) && s.hybridAdapters())
+		setter.SetAllowOtherHW(encode.AllowCrossAdapterEncode(mon.Frame.AdapterVendor, s.hybridAdapters()))
 	}
 	if setter, ok := encoder.(interface{ SetLowData(bool) }); ok {
 		setter.SetLowData(low)

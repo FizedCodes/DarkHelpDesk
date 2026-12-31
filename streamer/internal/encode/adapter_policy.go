@@ -84,6 +84,41 @@ func CaptureAdapterHasHardware(luid uint64, vendor uint32) bool {
 	}
 }
 
+// AllowCrossAdapterEncode is true when this capture adapter should keep a
+// different GPU's encoder as the fallback. Intel and AMD displays try their
+// own encoder first, then NVENC. An NVIDIA-owned display stays on NVENC and
+// falls back to software only after that encoder fails.
+func AllowCrossAdapterEncode(vendor uint32, hybrid bool) bool {
+	if !hybrid {
+		return false
+	}
+	switch vendor {
+	case 0x10DE:
+		return false
+	case 0x8086, 0x1002:
+		return true
+	default:
+		return true
+	}
+}
+
+// AdapterVendorLabel is the short name logged with the chosen encoder.
+func AdapterVendorLabel(vendor uint32) string {
+	switch vendor {
+	case 0x10DE:
+		return "NVIDIA"
+	case 0x8086:
+		return "Intel"
+	case 0x1002:
+		return "AMD"
+	default:
+		if vendor == 0 {
+			return "unknown"
+		}
+		return "GPU"
+	}
+}
+
 // OtherAdapterEncodeAvailable is true when a physical hardware encoder exists
 // besides the adapter that owns the captured output.
 func OtherAdapterEncodeAvailable(adapters []PhysicalAdapter) bool {

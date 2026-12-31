@@ -266,6 +266,7 @@ export function DesktopPage({
   const [zoomWheelModifier, setZoomWheelModifier] = useState<ZoomWheelModifier>(() => readZoomWheelModifier());
   const [viewportHeight, setViewportHeight] = useState(() => (typeof window === "undefined" ? 800 : window.innerHeight));
   const [viewerZoom, setViewerZoom] = useState(1);
+  const [tileZoom, setTileZoom] = useState<Record<string, number>>({});
   const [stageBox, setStageBox] = useState({ width: 0, height: 0 });
   const [stageTop, setStageTop] = useState(0);
   const [playerWidthPref, setPlayerWidthPref] = useState(0);
@@ -1414,8 +1415,24 @@ export function DesktopPage({
     webrtcRef.current?.suppressZoomModifierKeys(remoteKeysForZoomModifier(zoomWheelModifier));
   }, [zoomWheelModifier]);
 
+  const showSideBySideZoomTarget = () => {
+    if (monitor !== "all" || orderedMonitors.length < 2) return "";
+    const pinned = (outlineMonitor != null ? monitors[outlineMonitor] : undefined) ?? orderedMonitors[0];
+    return pinned?.id ?? "";
+  };
   const bumpViewerZoom = (direction: 1 | -1) => {
     holdVisibleFrame();
+    const tileId = showSideBySideZoomTarget();
+    if (tileId) {
+      setTileZoom((prev) => {
+        const next = clampZoom((prev[tileId] ?? 1) + direction * 0.25);
+        tileZoomRef.current[tileId] = next;
+        setViewZoomed(next > 1 || Object.entries(tileZoomRef.current).some(([id, value]) => id !== tileId && value > 1));
+        return { ...prev, [tileId]: next };
+      });
+      requestZoomKeyframe(monitors.findIndex((row) => row.id === tileId));
+      return;
+    }
     setViewerZoom((prev) => clampZoom(prev + direction * 0.25));
     requestZoomKeyframe(selectedMonitorIndex);
   };
@@ -1662,8 +1679,8 @@ export function DesktopPage({
       ? theaterDual
         ? sideBySideTheaterRowLayout({ boxWidth: theaterContentWidth, monitors: monitorDims, splitRatio })
         : sideBySideRowLayout({
-            boxWidth: stageOuterWidthNormal,
-            boxHeight: stageOuterHeightNormal,
+            boxWidth: Math.max(1, stageBox.width || stageOuterWidthNormal),
+            boxHeight: stageHeightPref > 0 ? stageOuterHeightNormal : playerAvailableHeight,
             monitors: monitorDims,
             splitRatio,
           })
@@ -1676,7 +1693,13 @@ export function DesktopPage({
       ? { width: dualRow.rowWidth, height: dualRow.rowHeight }
       : fitAspectInBox(stageOuterWidthNormal, stageOuterHeightNormal, stageAspect);
   const stageOuterHeight = theaterLayout ? contentFrame.height : stageHeightPref > 0 ? stageOuterHeightNormal : contentFrame.height;
-  const stageOuterWidth = theaterLayout ? theaterContentWidth : stageHeightPref > 0 ? stageOuterWidthNormal : contentFrame.width;
+  const stageOuterWidth = theaterLayout
+    ? theaterContentWidth
+    : dualRow
+      ? Math.max(1, stageBox.width || contentFrame.width)
+      : stageHeightPref > 0
+        ? stageOuterWidthNormal
+        : contentFrame.width;
   const playerCustomized = (singleStageView ? playerWidthPref : dualWidthPref) > 0;
 
   const startPlayerResize = (event: PointerEvent<HTMLButtonElement>) => {
@@ -2083,6 +2106,9 @@ export function DesktopPage({
                     onClick={() => {
                       holdVisibleFrame();
                       setViewerZoom(1);
+                      setTileZoom({});
+                      tileZoomRef.current = {};
+                      setViewZoomed(false);
                       requestZoomKeyframe(selectedMonitorIndex);
                     }}
                   >
@@ -2400,11 +2426,11 @@ export function DesktopPage({
                     onWheelZoom={notifyWheelZoom}
                     enabled={viewOnly}
                     className="h-full w-full"
-                    zoomLevel={viewerZoom}
+                    zoomLevel={tileZoom[item.id] ?? 1}
                     onZoomChange={(zoom) => {
                       holdVisibleFrame();
                       tileZoomRef.current[item.id] = zoom;
-                      setViewerZoom(zoom);
+                      setTileZoom((prev) => (prev[item.id] === zoom ? prev : { ...prev, [item.id]: zoom }));
                       setViewZoomed(Object.values(tileZoomRef.current).some((value) => value > 1));
                       requestZoomKeyframe(monitors.findIndex((row) => row.id === item.id));
                     }}
@@ -2549,6 +2575,7 @@ export function DesktopPage({
                           ?? liveStats?.monitorPaths?.[String(monitors.findIndex((row) => row.id === item.id))],
                         convertPath: liveStats?.monitorStats?.[String(monitors.findIndex((row) => row.id === item.id))]?.convertPath,
                         fallbackReason: liveStats?.monitorStats?.[String(monitors.findIndex((row) => row.id === item.id))]?.fallbackReason,
+                        adapter: item.adapterVendor === 0x10de ? "NVIDIA" : item.adapterVendor === 0x8086 ? "Intel" : item.adapterVendor === 0x1002 ? "AMD" : undefined,
                       })}
                       <TileEncodeUpscaleHint monitorId={item.id} />
                     </div>
@@ -2576,11 +2603,11 @@ export function DesktopPage({
                     onWheelZoom={notifyWheelZoom}
                     enabled={viewOnly}
                     className="h-full w-full"
-                    zoomLevel={viewerZoom}
+                    zoomLevel={tileZoom[item.id] ?? 1}
                     onZoomChange={(zoom) => {
                       holdVisibleFrame();
                       tileZoomRef.current[item.id] = zoom;
-                      setViewerZoom(zoom);
+                      setTileZoom((prev) => (prev[item.id] === zoom ? prev : { ...prev, [item.id]: zoom }));
                       setViewZoomed(Object.values(tileZoomRef.current).some((value) => value > 1));
                       requestZoomKeyframe(monitors.findIndex((row) => row.id === item.id));
                     }}

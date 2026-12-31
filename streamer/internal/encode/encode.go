@@ -445,8 +445,19 @@ func (e *fallbackEncoder) LastConvertNs() int64 {
 
 func (e *fallbackEncoder) BindAdapter(luid uint64, vendor uint32) {
 	e.mu.Lock()
+	changed := e.captureLUID != luid || e.captureVendor != vendor
 	e.captureLUID = luid
 	e.captureVendor = vendor
+	if changed && luid != 0 {
+		// A software rung chosen before the capture adapter was known must not
+		// stick after the owning adapter is bound.
+		e.usingSoftware = false
+		e.usingJPEG = false
+		e.ladder.Rung = RungMatchedHWCPU
+		e.ladder.MatchedFailed = false
+		e.fallbackReason = ""
+		e.reason = ""
+	}
 	e.mu.Unlock()
 	BindAdapter(e.hardware, luid, vendor)
 	e.mu.Lock()

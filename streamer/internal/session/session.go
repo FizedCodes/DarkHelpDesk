@@ -69,6 +69,7 @@ type Server struct {
 	fairness           *FairnessController
 	lastJPEGAt         map[int]time.Time
 	monitorLUID        map[int]uint64
+	encoderLog         map[int]string
 	bytesWindow        map[int]uint64
 	targetKbps         map[int]int
 	activeTrack        *capture.ActiveMonitorTracker
@@ -724,6 +725,9 @@ func (s *Server) pumpMediaSerial(writer *packetWriter, done <-chan struct{}) {
 				setter.SetFPS(fps)
 			}
 			captureStarted := time.Now()
+			if scope, ok := s.cap.(interface{ SetCaptureScope(string) }); ok {
+				scope.SetCaptureScope(monitor)
+			}
 			frames, err := s.cap.CaptureMonitors(monitor)
 			captureNs := time.Since(captureStarted).Nanoseconds()
 			if err == nil {
@@ -881,6 +885,9 @@ func (s *Server) pumpMediaSerial(writer *packetWriter, done <-chan struct{}) {
 				if !encodeNow && s.monitorNeedsMinRefresh(mon.Index, activeIndex, now) {
 					encodeNow = true
 				}
+				if !encodeNow && s.backgroundDeliveryDue(allView, mon.Index, activeIndex, now, fpsCap) {
+					encodeNow = true
+				}
 				if !encodeNow {
 					atomic.AddUint64(&s.counterFor(mon.Index).skipIdle, 1)
 					continue
@@ -891,7 +898,7 @@ func (s *Server) pumpMediaSerial(writer *packetWriter, done <-chan struct{}) {
 					}
 					continue
 				}
-				if congested && !pending && s.monitorSent(mon.Index) {
+				if congested && !pending && s.monitorSent(mon.Index) && !s.backgroundDeliveryDue(allView, mon.Index, activeIndex, now, fpsCap) {
 					if dirty {
 						s.markMonitorPendingDirty(mon.Index)
 					}
@@ -915,6 +922,7 @@ func (s *Server) pumpMediaSerial(writer *packetWriter, done <-chan struct{}) {
 				encode.SetMotionActive(encoder, dirty || RecentMotion(now, s.monitorLastMotion(mon.Index)))
 				if mon.Frame.AdapterLUID != 0 {
 					encode.BindAdapter(encoder, mon.Frame.AdapterLUID, mon.Frame.AdapterVendor)
+					s.logMonitorEncoder(mon.Index, mon.Frame.AdapterLUID, mon.Frame.AdapterVendor, encoder)
 					s.mu.Lock()
 					if s.monitorLUID == nil {
 						s.monitorLUID = map[int]uint64{}
@@ -923,7 +931,7 @@ func (s *Server) pumpMediaSerial(writer *packetWriter, done <-chan struct{}) {
 					s.mu.Unlock()
 				}
 				if setter, ok := encoder.(interface{ SetAllowOtherHW(bool) }); ok {
-					setter.SetAllowOtherHW(!encode.CaptureAdapterHasHardware(mon.Frame.AdapterLUID, mon.Frame.AdapterVendor) && hybrid)
+					setter.SetAllowOtherHW(encode.AllowCrossAdapterEncode(mon.Frame.AdapterVendor, hybrid))
 				}
 				if setter, ok := encoder.(interface{ SetLowData(bool) }); ok {
 					setter.SetLowData(item.lowData)
@@ -1067,6 +1075,66 @@ func (s *Server) encoderFor(index int, jpeg bool) encode.Encoder {
 	diag.Printf("monitor encoder mon=%d gpuConvert=%v zeroCopy=%v crossAdapterShare=%v", index, flags.Current().GPUConvert, flags.Current().ZeroCopy, flags.Current().CrossAdapterShare)
 	s.encoders[index] = enc
 	return enc
+}
+
+func (s *Server) releaseMonitorEncoder(index int) {
+	if index <= 0 {
+		return
+	}
+	s.mu.Lock()
+	enc := s.encoders[index]
+	if enc != nil {
+		delete(s.encoders, index)
+	}
+	s.mu.Unlock()
+	if enc != nil {
+		enc.Close()
+		diag.Printf("stopped encoder mon=%d for single-monitor view", index)
+	}
+}
+
+func (s *Server) logMonitorEncoder(index int, luid uint64, vendor uint32, encoder encode.Encoder) {
+	path := encode.TilePath(encoder)
+	reason := encode.FallbackReason(encoder)
+	if (path == "SW" || path == "JPEG") && reason == "" {
+		reason = "software encoder active"
+	}
+	line := encode.AdapterVendorLabel(vendor) + " " + path
+	if reason != "" {
+		line += " · " + reason
+	}
+	s.mu.Lock()
+	if s.encoderLog == nil {
+		s.encoderLog = map[int]string{}
+	}
+	prev := s.encoderLog[index]
+	s.encoderLog[index] = line
+	if (path == "SW" || path == "JPEG") && s.fallbackReason[index] == "" {
+		if s.fallbackReason == nil {
+			s.fallbackReason = map[int]string{}
+		}
+		s.fallbackReason[index] = reason
+	}
+	s.mu.Unlock()
+	if prev != line {
+		diag.Printf("monitor encoder mon=%d adapter=%s luid=%#x vendor=%#x encoder=%s reason=%s", index, encode.AdapterVendorLabel(vendor), luid, vendor, path, reason)
+	}
+}
+
+func (s *Server) backgroundDeliveryDue(allView bool, index, active int, now time.Time, fpsCap int) bool {
+	if !allView || index == active || fpsCap <= 0 {
+		return false
+	}
+	s.mu.Lock()
+	last := time.Time{}
+	if s.lastSentAt != nil {
+		last = s.lastSentAt[index]
+	}
+	s.mu.Unlock()
+	if last.IsZero() {
+		return true
+	}
+	return now.Sub(last) >= time.Second/time.Duration(fpsCap)
 }
 
 func (s *Server) requestMonitorKeyframe(index int) {
@@ -2208,6 +2276,9 @@ func (s *Server) attachDiag(msg *protocol.Message) {
 		sentFPS += snap.FPS
 		if snap.Encoder == "SW" || snap.Encoder == "software" {
 			software = true
+			if s.fallbackReason[index] == "" {
+				s.fallbackReason[index] = "software encoder active"
+			}
 		}
 	}
 	s.sentWindow = map[int]int{}

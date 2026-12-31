@@ -288,12 +288,10 @@ func openHardwareOnThread() (Encoder, error) {
 	if err := mfStartup(); err != nil {
 		return nil, err
 	}
-	enc := &mfEncoder{}
-	if err := enc.openTransform(); err != nil {
-		mfShutdown()
-		return nil, err
-	}
-	return enc, nil
+	// Do not activate an MFT until BindAdapter knows which GPU owns the display.
+	// Opening with LUID 0 selected the first NVENC and could consume the
+	// NVIDIA session before the NVIDIA display was bound.
+	return &mfEncoder{}, nil
 }
 
 func (e *mfEncoder) openTransform() error {
@@ -307,7 +305,12 @@ func (e *mfEncoder) openTransform() error {
 		transform, err = e.activateHardwareH264()
 		hardware = err == nil
 		if err != nil {
-			diag.Printf("hardware H.264 MFT unavailable: %v", err)
+			diag.Printf("hardware H.264 MFT unavailable captureLUID=%#x vendor=%#x: %v", e.captureLUID, e.captureVendor, err)
+			if e.captureLUID != 0 || e.captureVendor != 0 {
+				// Keep the failure on the hardware encoder so the ladder can
+				// try the other adapter and record why software was chosen.
+				return err
+			}
 			transform, err = activateSoftwareH264()
 		}
 	}
@@ -873,9 +876,9 @@ func (e *mfEncoder) activateHardwareH264() (uintptr, error) {
 	if e.captureLUID != 0 && !e.allowOtherHW {
 		chosen, reason, ok = SelectHardwareEncoder(cands, e.captureLUID, e.captureVendor)
 	}
-	if e.captureLUID == 0 && !e.allowOtherHW {
-		// Keep PR #19 first-activatable selection until the capture adapter is known.
-		ok = false
+	if e.captureLUID == 0 && e.captureVendor == 0 && !e.allowOtherHW {
+		releaseHeld()
+		return 0, fmt.Errorf("capture adapter not bound")
 	}
 	if ok {
 		diag.Printf("encoder select name=%q captureLUID=%#x mftLUID=%#x vendor=%#x reason=%s", chosen.Name, e.captureLUID, chosen.AdapterLUID, wantVendor, reason)

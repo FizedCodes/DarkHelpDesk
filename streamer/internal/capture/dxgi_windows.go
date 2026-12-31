@@ -48,6 +48,7 @@ type dxgiCapturer struct {
 	zeroCopy        bool
 	independent     bool
 	monitorReadback map[int]bool
+	scopeMonitor    string
 }
 
 type dxgiDevice struct {
@@ -56,6 +57,76 @@ type dxgiDevice struct {
 	context uintptr
 	luid    uint64
 	vendor  uint32
+}
+
+// SetCaptureScope limits Desktop Duplication to one monitor, or "all".
+// Unused outputs release their duplication until Dual asks for them again.
+func (c *dxgiCapturer) SetCaptureScope(monitorID string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if monitorID == "" {
+		monitorID = "all"
+	}
+	if c.scopeMonitor == monitorID && len(c.outputs) > 0 {
+		return
+	}
+	c.scopeMonitor = monitorID
+	c.applyCaptureScopeLocked()
+}
+
+func (c *dxgiCapturer) outputIDLocked(index int) string {
+	mons := c.fallback.Monitors()
+	if index < 0 || index >= len(c.outputs) {
+		return ""
+	}
+	item := c.outputs[index]
+	id := monitorIDForRect(mons, item.x, item.y, item.width, item.height)
+	if id == "" && index < len(mons) {
+		id = mons[index].ID
+	}
+	return id
+}
+
+func (c *dxgiCapturer) applyCaptureScopeLocked() {
+	if len(c.outputs) == 0 {
+		return
+	}
+	wantAll := c.scopeMonitor == "" || c.scopeMonitor == "all"
+	active := 0
+	for i := range c.outputs {
+		id := c.outputIDLocked(i)
+		want := wantAll || id == c.scopeMonitor
+		out := &c.outputs[i]
+		out.mu.Lock()
+		if !want {
+			if out.dup != 0 {
+				release(out.dup)
+				out.dup = 0
+			}
+			out.paused = true
+			out.filled = false
+		} else {
+			out.paused = false
+			if !out.gdi && out.dup == 0 && out.output1 != 0 && out.device != 0 {
+				if err := c.recreateDuplication(out); err != nil {
+					diag.Errorf("resume capture mon=%s: %v", id, err)
+				}
+			}
+			active++
+		}
+		out.mu.Unlock()
+	}
+	mode := "dxgi-multi"
+	if !wantAll {
+		mode = "dxgi-single"
+	}
+	if c.partial && wantAll {
+		mode = "dxgi-partial"
+	}
+	if c.logged != mode {
+		c.logged = mode
+		diag.Printf("capture=%s outputs=%d adapters=%d scope=%s", mode, active, len(c.devices), c.scopeMonitor)
+	}
 }
 
 func (c *dxgiCapturer) SetFPS(fps int) {
@@ -104,6 +175,7 @@ type dxgiOutput struct {
 	adapterLUID   uint64
 	adapterVendor uint32
 	monitorHandle uintptr
+	paused        bool
 	dirtyBuf      []byte
 	moveBuf       []byte
 	mu            sync.Mutex
@@ -201,7 +273,9 @@ func (c *dxgiCapturer) Capture(monitorID string) (Frame, error) {
 		} else {
 			c.ready = true
 			c.partial = c.hasGDIOutputs()
-			if c.partial {
+			if c.scopeMonitor != "" && c.scopeMonitor != "all" {
+				c.logMode("dxgi-single", nil)
+			} else if c.partial {
 				c.logMode("dxgi-partial", nil)
 			} else {
 				c.logMode("dxgi-multi", nil)
@@ -239,7 +313,9 @@ func (c *dxgiCapturer) CaptureMonitors(monitorID string) ([]MonitorFrame, error)
 		} else {
 			c.ready = true
 			c.partial = c.hasGDIOutputs()
-			if c.partial {
+			if c.scopeMonitor != "" && c.scopeMonitor != "all" {
+				c.logMode("dxgi-single", nil)
+			} else if c.partial {
 				c.logMode("dxgi-partial", nil)
 			} else {
 				c.logMode("dxgi-multi", nil)
@@ -290,6 +366,8 @@ func (c *dxgiCapturer) logMode(mode string, err error) {
 	}
 	c.logged = mode
 	switch mode {
+	case "dxgi-single":
+		diag.Printf("capture=dxgi-single outputs=1 adapters=%d scope=%s", len(c.devices), c.scopeMonitor)
 	case "dxgi-multi":
 		diag.Printf("capture=dxgi-multi outputs=%d adapters=%d", len(c.outputs), len(c.devices))
 	case "dxgi-partial":
@@ -313,7 +391,8 @@ func (c *dxgiCapturer) initLocked() error {
 	}
 	c.outputs = outputs
 	c.devices = devices
-	if c.dxgiOutputCount() == 0 {
+	c.applyCaptureScopeLocked()
+	if c.dxgiOutputCount() == 0 && (c.scopeMonitor == "" || c.scopeMonitor == "all") {
 		c.releaseDXGI()
 		return fmt.Errorf("dxgi duplicated 0 of %d monitors", len(c.fallback.Monitors()))
 	}
@@ -456,10 +535,9 @@ func (c *dxgiCapturer) captureDXGIMonitors(monitorID string) ([]MonitorFrame, er
 		}
 		index := monitorIndexByID(mons, id)
 		if !wantAll && id != monitorID {
-			if item.gdi {
-				continue
-			}
-			_ = c.refreshOutput(item, timeout)
+			continue
+		}
+		if item.paused {
 			continue
 		}
 		if item.gdi {

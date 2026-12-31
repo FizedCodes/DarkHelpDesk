@@ -44,3 +44,15 @@ func TestSingleIntelOutputStillTriesNVENCWhenNVIDIAIsPresent(t *testing.T) {
 		t.Fatal("two Intel adapters are not an other-vendor encoder")
 	}
 }
+
+func TestHybridEncodePolicyKeepsNVIDIAOnNVENC(t *testing.T) {
+	if AllowCrossAdapterEncode(0x10DE, true) {
+		t.Fatal("an NVIDIA display must stay on NVENC")
+	}
+	if !AllowCrossAdapterEncode(0x8086, true) {
+		t.Fatal("an Intel display may fall back to NVENC")
+	}
+	if AllowCrossAdapterEncode(0x8086, false) {
+		t.Fatal("a single-adapter host has no cross-adapter fallback")
+	}
+}

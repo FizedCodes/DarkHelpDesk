@@ -355,15 +355,28 @@ export function sideBySideRowLayout(options: {
   }
   const split = Math.min(0.8, Math.max(0.2, options.splitRatio));
   const aspects = monitors.map((m) => m.width / m.height);
-  const combined = split * aspects[0]! + (1 - split) * aspects[1]!;
-  const rowHeight = Math.max(1, Math.min(Math.floor(options.boxHeight), Math.floor(options.boxWidth / Math.max(0.01, combined))));
-  const rowWidth = Math.max(1, Math.round(rowHeight * combined));
-  const col0 = Math.round(rowWidth * split);
-  const col1 = rowWidth - col0;
-  const tiles = [
-    fitAspectInBox(col0, rowHeight, aspects[0]!),
-    fitAspectInBox(col1, rowHeight, aspects[1]!),
+  // Fill the stage width. Each tile keeps its own aspect, so two 16:9
+  // displays make a row about twice as wide as one display. A height cap
+  // (the drag handle) scales that row down only when it would overflow.
+  let rowWidth = Math.max(1, Math.floor(options.boxWidth));
+  let col0 = Math.round(rowWidth * split);
+  let col1 = rowWidth - col0;
+  let tiles = [
+    fitAspectAtColumnWidth(col0, aspects[0]!),
+    fitAspectAtColumnWidth(col1, aspects[1]!),
   ];
+  let rowHeight = Math.max(tiles[0]!.height, tiles[1]!.height);
+  if (options.boxHeight > 0 && rowHeight > options.boxHeight) {
+    const scale = options.boxHeight / rowHeight;
+    rowWidth = Math.max(1, Math.floor(rowWidth * scale));
+    col0 = Math.max(1, Math.round(rowWidth * split));
+    col1 = Math.max(1, rowWidth - col0);
+    tiles = [
+      fitAspectAtColumnWidth(col0, aspects[0]!),
+      fitAspectAtColumnWidth(col1, aspects[1]!),
+    ];
+    rowHeight = Math.max(tiles[0]!.height, tiles[1]!.height);
+  }
   return { rowWidth, rowHeight, tiles };
 }
 
@@ -413,6 +426,7 @@ export function formatMonitorTileLabel(options: {
   encoder?: string;
   convertPath?: string;
   fallbackReason?: string;
+  adapter?: string;
 }): string {
   const bits = [`${Math.max(0, Math.round(options.fps ?? 0))} FPS`];
   if (options.cap != null) bits.push(`cap ${options.cap}`);
@@ -420,6 +434,12 @@ export function formatMonitorTileLabel(options: {
   if (options.bitrateKbps != null) bits.push(`${Math.max(0, Math.round(options.bitrateKbps))} kbps`);
   const path = formatMonitorEncodePath(options.encoder, options.convertPath);
   if (path) bits.push(path);
+  if (options.adapter) bits.push(options.adapter);
+  if (options.fallbackReason && (options.encoder === "SW" || options.encoder === "JPEG" || path === "SW" || path.startsWith("SW"))) {
+    bits.push(options.fallbackReason);
+  } else if ((options.encoder === "SW" || path === "SW") && !options.fallbackReason) {
+    bits.push("software fallback, reason missing");
+  }
   return bits.join(" · ");
 }
 

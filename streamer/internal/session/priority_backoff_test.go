@@ -62,11 +62,11 @@ func TestGameLoadCapsNonPriorityAndSoftwareMonitor(t *testing.T) {
 	if got := MonitorFPSCapForLoad(true, 1, 0, 60, InactiveFPSCap, true, false); got != 10 {
 		t.Fatalf("non-priority game-load cap=%d want 10", got)
 	}
-	if got := MonitorFPSCapForLoad(true, 1, 0, 60, InactiveFPSCap, true, true); got != 5 {
-		t.Fatalf("software non-priority cap=%d want 5", got)
+	if got := MonitorFPSCapForLoad(true, 1, 0, 60, InactiveFPSCap, true, true); got != 10 {
+		t.Fatalf("software non-priority cap=%d want 10", got)
 	}
-	if !SkipIdleNonPriority(true, 1, 0, false, false) {
-		t.Fatal("idle non-priority monitor must be skipped under game load")
+	if SkipIdleNonPriority(true, 1, 0, false, false) {
+		t.Fatal("background tile must keep delivering frames under game load")
 	}
 	if SkipIdleNonPriority(true, 0, 0, false, false) {
 		t.Fatal("priority monitor must not be skipped")

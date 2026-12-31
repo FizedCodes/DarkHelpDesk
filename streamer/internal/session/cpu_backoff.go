@@ -5,7 +5,7 @@ import "time"
 const (
 	CPUBackoffEnter     = 75.0
 	CPUBackoffExit      = 65.0
-	GameLoadSoftwareFPS = 5
+	GameLoadSoftwareFPS = 10
 	CPUBackoffEnterHold = 3 * time.Second
 	CPUBackoffExitHold  = 10 * time.Second
 	CPUBackoffFPS       = 10
@@ -58,7 +58,7 @@ func MonitorFPSCapWithBackoff(allView bool, index, active, requested, inactiveCa
 }
 
 // MonitorFPSCapForLoad caps the non-priority monitor under CPU backoff or a foreground game.
-// Software H.264 on that monitor is capped to 5 FPS.
+// The background tile stays at about 10 FPS so it keeps delivering frames.
 func MonitorFPSCapForLoad(allView bool, index, active, requested, inactiveCap int, load bool, software bool) int {
 	if requested <= 0 {
 		requested = 60
@@ -84,7 +84,14 @@ func MonitorFPSCapForLoad(allView bool, index, active, requested, inactiveCap in
 
 // SkipIdleNonPriority reports whether a unchanged non-priority monitor should be skipped under game load.
 func SkipIdleNonPriority(load bool, index, active int, dirty, pending bool) bool {
-	return load && index != active && !dirty && !pending
+	// Background tiles keep their low cap. Skipping every unchanged frame
+	// dropped the non-priority tile to 0 FPS.
+	_ = load
+	_ = index
+	_ = active
+	_ = dirty
+	_ = pending
+	return false
 }
 
 // ApplyCPUBackoffShares scales non-priority bitrate by 10/30 while backoff is on.

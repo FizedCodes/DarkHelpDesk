@@ -25,11 +25,11 @@ func (e *mfEncoder) ensureD3DManager() error {
 		return nil
 	}
 	device, context, err := createD3D11DeviceOnAdapter(e.captureLUID)
-	if err != nil {
+	if err != nil && e.captureLUID == 0 {
 		device, context, err = createD3D11Device()
 	}
 	if err != nil {
-		return err
+		return fmt.Errorf("D3D11 device on capture adapter %#x: %w", e.captureLUID, err)
 	}
 	var resetToken uint32
 	var manager uintptr

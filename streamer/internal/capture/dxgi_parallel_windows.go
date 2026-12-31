@@ -31,7 +31,9 @@ func (c *dxgiCapturer) PrepareIndependentCapture() error {
 		} else {
 			c.ready = true
 			c.partial = c.hasGDIOutputs()
-			if c.partial {
+			if c.scopeMonitor != "" && c.scopeMonitor != "all" {
+				c.logMode("dxgi-single", nil)
+			} else if c.partial {
 				c.logMode("dxgi-partial", nil)
 			} else {
 				c.logMode("dxgi-multi", nil)
@@ -193,6 +195,9 @@ func (c *dxgiCapturer) CaptureMonitorIndex(index int) (MonitorFrame, error) {
 
 	out.mu.Lock()
 	defer out.mu.Unlock()
+	if out.paused {
+		return MonitorFrame{}, fmt.Errorf("monitor %d capture paused", index)
+	}
 
 	id := monitorIDForRect(mons, out.x, out.y, out.width, out.height)
 	if id == "" && outIndex < len(mons) {
