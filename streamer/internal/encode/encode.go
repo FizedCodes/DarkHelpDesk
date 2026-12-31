@@ -286,7 +286,10 @@ func (e *fallbackEncoder) encodeH264Locked(encoder Encoder, srcW, srcH int, src 
 		e.fails = 0
 		return out, nil
 	}
-	if err == errNeedMoreInput {
+	if err == errNeedMoreInput || MFTNeedInputTimeout(err) {
+		if MFTNeedInputTimeout(err) {
+			NoteMFTNeedInputTimeout()
+		}
 		e.fails = 0
 		return Encoded{Codec: "h264", Buffering: true, Width: width, Height: height}, nil
 	}

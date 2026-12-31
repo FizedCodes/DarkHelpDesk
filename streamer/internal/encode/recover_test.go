@@ -54,8 +54,11 @@ func TestHardwareFallbackAfterRepeatedFailuresThenRetry(t *testing.T) {
 }
 
 func TestTransientHardwareErrorDetectsTimeoutAndProcessOutput(t *testing.T) {
-	if !TransientHardwareError(errString("timed out waiting for MFT event 601")) {
-		t.Fatal("MFT event timeout must be treated as transient")
+	if TransientHardwareError(errString("timed out waiting for MFT event 601")) {
+		t.Fatal("MFT event 601 timeout must drop the frame, not rebuild NVENC")
+	}
+	if !MFTNeedInputTimeout(errString("timed out waiting for MFT event 601")) {
+		t.Fatal("event 601 must be recognized as a NeedInput wait timeout")
 	}
 	if !TransientHardwareError(errString("ProcessOutput 0x8000FFFF")) {
 		t.Fatal("Intel QSV ProcessOutput 0x8000FFFF must be treated as transient")

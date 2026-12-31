@@ -626,7 +626,10 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 				default:
 				}
 			}
-			waitFPS := paceFPS
+			waitFPS := fps
+			if idle {
+				waitFPS = paceFPS
+			}
 			if waitFPS <= 0 {
 				waitFPS = fps
 			}
@@ -635,9 +638,6 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 			if wait < 0 {
 				next = time.Now()
 				wait = 0
-			}
-			if dirty {
-				next = time.Now()
 			}
 			timer.Reset(wait)
 			select {
@@ -653,34 +653,6 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 		defer diag.Recover("encode")
 		defer wg.Done()
 		scaleBufs := map[int][]byte{}
-		type monitorEncodeJob struct {
-			item      capturedBatch
-			mon       capture.MonitorFrame
-			i         int
-			shares    []float64
-			tag       bool
-			quality   int
-			forceJPEG bool
-			now       time.Time
-		}
-		jobs := map[int]chan monitorEncodeJob{}
-		var workers sync.WaitGroup
-		ensureWorker := func(index int) chan monitorEncodeJob {
-			if ch, ok := jobs[index]; ok {
-				return ch
-			}
-			ch := make(chan monitorEncodeJob, 1)
-			jobs[index] = ch
-			workers.Add(1)
-			go func() {
-				defer diag.Recover("encode-monitor")
-				defer workers.Done()
-				for job := range ch {
-					s.encodeAndSendMonitor(writer, job.item, job.mon, job.i, job.shares, job.tag, false, job.quality, job.forceJPEG, job.now, scaleBufs)
-				}
-			}()
-			return ch
-		}
 		for item := range latestCap {
 			writer.SetFrameBudget(frameBudgetBytes(item.quality, item.fps))
 			quality := item.quality
@@ -709,27 +681,12 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 				s.fairness.SetShares(EqualShares(indexes))
 			}
 			tag := item.monitor == "" || item.monitor == "all" || len(item.frames) > 1
+			// One encode goroutine, matching PR #19. Per-monitor workers plus a
+			// shared capture D3D device stalled NeedInput on a single adapter.
 			for i, mon := range item.frames {
-				ch := ensureWorker(mon.Index)
-				job := monitorEncodeJob{item: item, mon: mon, i: i, shares: shares, tag: tag, quality: quality, forceJPEG: forceJPEG, now: now}
-				select {
-				case dropped := <-ch:
-					if dropped.mon.Frame.Dirty || s.monitorPendingDirty(dropped.mon.Index) {
-						atomic.AddUint64(&s.counterFor(dropped.mon.Index).skipReplace, 1)
-						s.markMonitorPendingDirty(dropped.mon.Index)
-					}
-				default:
-				}
-				select {
-				case ch <- job:
-				default:
-				}
+				s.encodeAndSendMonitor(writer, item, mon, i, shares, tag, false, quality, forceJPEG, now, scaleBufs)
 			}
 		}
-		for _, ch := range jobs {
-			close(ch)
-		}
-		workers.Wait()
 	}()
 
 	wg.Wait()
@@ -868,14 +825,7 @@ func (s *Server) bindMonitorAdapter(index int, luid uint64, vendor uint32) {
 	if already {
 		return
 	}
-	enc := s.encoderFor(index, false)
-	encode.BindEncoderAdapter(enc, luid, vendor)
-	if src, ok := s.cap.(interface {
-		AdapterDevice(uint64) (uintptr, uintptr)
-	}); ok {
-		device, context := src.AdapterDevice(luid)
-		encode.BindCaptureDevice(enc, device, context)
-	}
+	encode.BindEncoderAdapter(s.encoderFor(index, false), luid, vendor)
 	s.mu.Lock()
 	if s.boundAdapter == nil {
 		s.boundAdapter = map[int]uint64{}

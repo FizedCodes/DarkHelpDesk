@@ -74,7 +74,10 @@ func TestHardwareTimeoutDoesNotFallBackOnFirstFailure(t *testing.T) {
 		t.Fatal("consecutive=1 must not switch to software H.264")
 	}
 	if !out.Buffering {
-		t.Fatalf("first hardware timeout should recreate and retry, got %+v", out)
+		t.Fatalf("first event 601 timeout should drop the frame, got %+v", out)
+	}
+	if len(enc.recovery.RateRecreates) != 0 {
+		t.Fatal("event 601 must not recreate the hardware encoder")
 	}
 }
 
@@ -93,14 +96,14 @@ func TestHardwareTimeoutFallsBackToSoftwareH264(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if !enc.recovery.RateLimited {
-		t.Fatal("repeated hardware timeouts must trip the recreate rate limit")
+	if enc.usingSoftware {
+		t.Fatal("repeated event 601 timeouts must not fall back to software H.264")
 	}
-	if len(enc.recovery.RateRecreates) > RecreateRateLimit() {
-		t.Fatalf("hardware recreates=%d exceeded limit %d", len(enc.recovery.RateRecreates), RecreateRateLimit())
+	if len(enc.recovery.RateRecreates) != 0 || enc.recovery.RateLimited {
+		t.Fatal("event 601 must not consume the hardware recreate budget")
 	}
 	if out.JPEG {
-		t.Fatalf("rate-limited hardware timeouts must stay on H.264: %+v", out)
+		t.Fatalf("event 601 timeouts must stay on hardware H.264: %+v", out)
 	}
 }
 

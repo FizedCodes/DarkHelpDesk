@@ -12,7 +12,6 @@ import (
 	"unsafe"
 
 	"darkhelpdesk/streamer/internal/diag"
-	"darkhelpdesk/streamer/internal/gpusync"
 	"darkhelpdesk/streamer/internal/protocol"
 	"darkhelpdesk/streamer/internal/winptr"
 	"github.com/go-ole/go-ole"
@@ -96,8 +95,7 @@ type dxgiOutput struct {
 	fresh         bool
 	adapterLUID   uint64
 	adapterVendor uint32
-	gpuTex        [3]uintptr
-	gpuFront      int
+	gpuTex        uintptr
 	gpuW          int
 	gpuH          int
 	recovery      CaptureRecovery
@@ -502,7 +500,7 @@ func (c *dxgiCapturer) captureDXGIMonitors(monitorID string) ([]MonitorFrame, er
 			item.recovered = false
 			c.needKey = true
 		}
-		gpuTex := item.gpuTex[item.gpuFront]
+		gpuTex := item.gpuTex
 		if item.gdi {
 			gpuTex = 0
 		}
@@ -646,23 +644,16 @@ func (c *dxgiCapturer) refreshOutput(out *dxgiOutput, timeout uintptr) error {
 		out.staging = staging
 		out.cache = make([]byte, width*height*4)
 	}
-	if TextureNeedsRecreate(out.gpuTex[0] != 0, out.gpuW, out.gpuH, width, height) {
-		releaseGPUTextures(out)
-		ok := true
-		for i := 0; i < len(out.gpuTex); i++ {
-			gpuTex, gpuErr := createDefaultBGRA(out.device, width, height)
-			if gpuErr != nil {
-				ok = false
-				break
-			}
-			out.gpuTex[i] = gpuTex
+	if TextureNeedsRecreate(out.gpuTex != 0, out.gpuW, out.gpuH, width, height) {
+		if out.gpuTex != 0 {
+			release(out.gpuTex)
+			out.gpuTex = 0
 		}
-		if ok {
+		gpuTex, gpuErr := createDefaultBGRA(out.device, width, height)
+		if gpuErr == nil {
+			out.gpuTex = gpuTex
 			out.gpuW, out.gpuH = width, height
-			out.gpuFront = 0
 			diag.Printf("capture recreate GPU texture monitor=%d,%d %dx%d", out.x, out.y, width, height)
-		} else {
-			releaseGPUTextures(out)
 		}
 	}
 	if sizeChanged {
@@ -670,15 +661,8 @@ func (c *dxgiCapturer) refreshOutput(out *dxgiOutput, timeout uintptr) error {
 		c.needKey = true
 	}
 	out.width, out.height = width, height
-	if out.gpuTex[0] != 0 {
-		back := (out.gpuFront + 1) % len(out.gpuTex)
-		if out.gpuTex[back] == 0 {
-			back = out.gpuFront
-		}
-		gpusync.Lock(out.adapterLUID)
-		comCall(out.context, 47, out.gpuTex[back], tex)
-		gpusync.Unlock(out.adapterLUID)
-		out.gpuFront = back
+	if out.gpuTex != 0 {
+		comCall(out.context, 47, out.gpuTex, tex)
 	}
 	comCall(out.context, 47, out.staging, tex) // CopyResource
 
@@ -796,16 +780,7 @@ func createD3DDeviceOnAdapter(adapter uintptr) (uintptr, uintptr, error) {
 	if adapter != 0 {
 		driver = d3dDriverTypeUnknown
 	}
-	device, context, err := createD3DDeviceWithFlags(create, adapter, driver, 0x20|0x800) // BGRA + video
-	if err != nil {
-		diag.Printf("D3D11CreateDevice with video support failed: %v", err)
-		device, context, err = createD3DDeviceWithFlags(create, adapter, driver, 0x20)
-	}
-	if err != nil {
-		return 0, 0, err
-	}
-	enableD3D11Multithread(device)
-	return device, context, nil
+	return createD3DDeviceWithFlags(create, adapter, driver, 0x20) // BGRA support
 }
 
 func createD3DDeviceWithFlags(create *windows.LazyProc, adapter, driver uintptr, flags uint32) (uintptr, uintptr, error) {
@@ -833,16 +808,6 @@ func createD3DDeviceWithFlags(create *windows.LazyProc, adapter, driver uintptr,
 		return 0, 0, fmt.Errorf("D3D11CreateDevice 0x%x", hr)
 	}
 	return device, context, nil
-}
-
-func enableD3D11Multithread(device uintptr) {
-	iid := guid(0x9b7e4e00, 0x342c, 0x4106, 0xa1, 0x9f, 0x4f, 0x27, 0x04, 0xf6, 0x89, 0xf0)
-	var mt uintptr
-	if hr := comCall(device, 0, uintptr(unsafe.Pointer(&iid)), uintptr(unsafe.Pointer(&mt))); hr != 0 || mt == 0 {
-		return
-	}
-	defer release(mt)
-	comCall(mt, 5, 1) // ID3D11Multithread::SetMultithreadProtected(TRUE)
 }
 
 func createDXGIFactory1() (uintptr, error) {
@@ -1137,13 +1102,10 @@ func releaseGPUTextures(out *dxgiOutput) {
 	if out == nil {
 		return
 	}
-	for i := range out.gpuTex {
-		if out.gpuTex[i] != 0 {
-			release(out.gpuTex[i])
-			out.gpuTex[i] = 0
-		}
+	if out.gpuTex != 0 {
+		release(out.gpuTex)
+		out.gpuTex = 0
 	}
-	out.gpuFront = 0
 	out.gpuW, out.gpuH = 0, 0
 }
 

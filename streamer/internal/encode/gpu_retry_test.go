@@ -19,8 +19,15 @@ func TestGPUConvertTimeoutDoesNotDowngradeOnFirst601(t *testing.T) {
 		t.Fatal("second 601 must still retry GPU convert")
 	}
 	ladder.NoteGPUConvertFailure(err)
-	if ladder.AllowGPUConvert() || ladder.Rung != RungMatchedHWCPU {
-		t.Fatalf("repeated 601 timeouts may leave GPU convert, rung=%s", ladder.Rung)
+	if !ladder.AllowGPUConvert() || ladder.Rung != RungMatchedHWGPU {
+		t.Fatalf("event 601 must keep GPU convert, rung=%s", ladder.Rung)
+	}
+}
+
+func TestMFTTimeoutLogCountsWithoutPanic(t *testing.T) {
+	ResetMFTNeedInputTimeoutLog()
+	if NoteMFTNeedInputTimeout() != 1 || NoteMFTNeedInputTimeout() != 2 {
+		t.Fatalf("timeout count=%d", MFTNeedInputTimeoutCount())
 	}
 }
 

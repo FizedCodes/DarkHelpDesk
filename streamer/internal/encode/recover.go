@@ -34,8 +34,19 @@ func TransientHardwareError(err error) bool {
 	if strings.Contains(msg, "need_more_input") || strings.Contains(msg, "need more input") || strings.Contains(msg, "0xc00d6d72") {
 		return false
 	}
+	if strings.Contains(msg, "timed out waiting for mft event 601") {
+		return false
+	}
 	return strings.Contains(msg, "timed out waiting for mft event") ||
 		strings.Contains(msg, "processoutput 0x8000ffff")
+}
+
+// MFTNeedInputTimeout reports an async encoder wait for METransformNeedInput.
+func MFTNeedInputTimeout(err error) bool {
+	if err == nil {
+		return false
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "timed out waiting for mft event 601")
 }
 
 func (r *HWRecovery) pruneRate(now time.Time) {

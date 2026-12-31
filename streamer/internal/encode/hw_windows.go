@@ -12,7 +12,6 @@ import (
 	"golang.org/x/sys/windows"
 
 	"darkhelpdesk/streamer/internal/diag"
-	"darkhelpdesk/streamer/internal/gpusync"
 	"darkhelpdesk/streamer/internal/winptr"
 )
 
@@ -309,13 +308,7 @@ func (e *mfEncoder) Encode(width, height int, bgra []byte, quality int) (Encoded
 		if e.srcDevice != 0 && e.d3dDevice != 0 && e.srcDevice != e.d3dDevice {
 			src = 0
 		}
-		luid := e.captureLUID
-		if luid == 0 {
-			luid = e.adapterLUID
-		}
-		gpusync.Lock(luid)
 		tex, convErr := e.convertBGRAToNV12GPU(width, height, bgra, src)
-		gpusync.Unlock(luid)
 		if convErr == nil {
 			nv12Tex = tex
 		} else {
@@ -343,20 +336,11 @@ func (e *mfEncoder) Encode(width, height int, bgra []byte, quality int) (Encoded
 		_ = codecSetBool(e.transform, guidAVEncVideoForceKeyFrame, true)
 	}
 	annex, err := e.encodeNV12Input(nv12, nv12Tex, key)
-	if err != nil && nv12Tex != 0 && err != errNeedMoreInput {
-		if GPUConvertShouldDowngrade(err) {
-			diag.Printf("convert=CPU-convert DXGI sample rejected: %v", err)
-			e.gpuConvert = false
-			e.convertChosen = true
-			e.ladder.NoteGPUReject()
-		} else {
-			diag.Printf("convert=GPU-convert transient MFT timeout, keeping GPU convert: %v", err)
-			e.ladder.NoteGPUConvertFailure(err)
-			if !e.ladder.AllowGPUConvert() {
-				e.gpuConvert = false
-				e.convertChosen = true
-			}
-		}
+	if err != nil && nv12Tex != 0 && err != errNeedMoreInput && GPUConvertShouldDowngrade(err) {
+		diag.Printf("convert=CPU-convert DXGI sample rejected: %v", err)
+		e.gpuConvert = false
+		e.convertChosen = true
+		e.ladder.NoteGPUReject()
 		e.nv12Buf = BGRAToNV12Into(e.nv12Buf, width, height, bgra)
 		nv12 = e.nv12Buf
 		nv12Tex = 0
@@ -364,7 +348,11 @@ func (e *mfEncoder) Encode(width, height int, bgra []byte, quality int) (Encoded
 	}
 	if err == errNeedMoreInput {
 		// Normal async encoder back-pressure; do not rebuild the MFT.
-	} else if err != nil && e.hardware && (isNeedInputTimeout(err) || TransientHardwareError(err)) {
+	} else if isNeedInputTimeout(err) || MFTNeedInputTimeout(err) {
+		NoteMFTNeedInputTimeout()
+		e.forceKey = true
+		return Encoded{Codec: "h264", Buffering: true, Width: width, Height: height}, nil
+	} else if err != nil && e.hardware && TransientHardwareError(err) {
 		recreate, fallback, backoff := e.recovery.NoteFailure(time.Now())
 		diag.Errorf("hardware encoder transient failure consecutive=%d recreate=%v fallback=%v: %v", e.recovery.Consecutive, recreate, fallback, err)
 		if e.recovery.RateLimited && !recreate && !fallback {
