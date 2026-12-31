@@ -89,7 +89,7 @@ function DesktopLayout({
   }, [onDesktop]);
 
   useEffect(() => {
-    if (theaterMode) setSidebarCollapsed(true);
+    setSidebarCollapsed(theaterMode ? true : readSidebarCollapsed());
   }, [theaterMode]);
 
   useEffect(() => {

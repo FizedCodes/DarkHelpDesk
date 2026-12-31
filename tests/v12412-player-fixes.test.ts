@@ -10,6 +10,10 @@ async function readText(relative: string): Promise<string> {
   return readFile(path.join(root, relative), "utf8");
 }
 
+async function readPage(): Promise<string> {
+  return readText("client/src/pages/DesktopPage.tsx");
+}
+
 function block(text: string, startMarker: string, endMarker: string): string {
   const start = text.indexOf(startMarker);
   expect(start, startMarker).toBeGreaterThanOrEqual(0);
@@ -70,6 +74,16 @@ describe("v1.24.12 desktop layout source", () => {
     const end = block(page, "const endPlayerResize = (event", "const resetPlayerSize = () => {");
     expect(end).toContain("const width = usablePlayerWidthPref(size.width);");
     expect(end).toContain("if (!width) return;");
+  });
+
+  it("ties Theater to sidebar-hidden mode and restores the saved sidebar state when it turns off", async () => {
+    const page = await readPage();
+    const toggle = block(page, "const toggleTheaterPlayer = () => {", "const orderedMonitors");
+    expect(toggle).toContain("setTheaterPlayerMode(next);");
+    const setter = block(page, "const setTheaterPlayerMode = (next: boolean) => {", "\n  };");
+    expect(setter).toContain("setTheaterMode(next);");
+    const layout = await readText("client/src/components/Layout.tsx");
+    expect(layout).toContain("setSidebarCollapsed(theaterMode ? true : readSidebarCollapsed());");
   });
 
   it("puts the view bar above the player in theater and trims the extra scroll room", async () => {

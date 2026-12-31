@@ -139,6 +139,7 @@ export function DesktopPage({
   const location = useLocation();
   const desktopSession = useDesktopSession();
   const theaterMode = desktopSession.theaterMode;
+  const setTheaterMode = desktopSession.setTheaterMode;
   const onDesktopRoute = isDesktopViewerRoute({ popout, mobile, pathname: location.pathname }) && sessionVisible;
   const screenRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -215,6 +216,10 @@ export function DesktopPage({
   const [splitRatio, setSplitRatio] = useState(SPLIT_DEFAULT);
   const [fitMode, setFitMode] = useState<FitMode>("window");
   const [theaterPlayer, setTheaterPlayer] = useState(false);
+  const setTheaterPlayerMode = (next: boolean) => {
+    setTheaterPlayer(next);
+    setTheaterMode(next);
+  };
   const [moreOpen, setMoreOpen] = useState(false);
   const [moreAlignRight, setMoreAlignRight] = useState(true);
   const moreRef = useRef<HTMLDivElement>(null);
@@ -422,7 +427,7 @@ export function DesktopPage({
     setMixerOpen(false);
     setSplitRatio(SPLIT_DEFAULT);
     setFitMode("window");
-    setTheaterPlayer(false);
+    setTheaterPlayerMode(false);
     setPlayerWidthPref(0);
     setDualWidthPref(0);
     prefsReadyRef.current = false;
@@ -493,7 +498,7 @@ export function DesktopPage({
       setPlayerWidthPref(usablePlayerWidthPref(prefs.playerWidth));
       setDualWidthPref(usablePlayerWidthPref(prefs.dualWidth));
       if (prefs.fitMode === "width" || prefs.fitMode === "window") setFitMode(prefs.fitMode);
-      if (typeof prefs.theaterPlayer === "boolean") setTheaterPlayer(prefs.theaterPlayer);
+      if (typeof prefs.theaterPlayer === "boolean") setTheaterPlayerMode(prefs.theaterPlayer);
       if (prefs.bottomMargin != null) setBottomMargin(clampBottomMargin(prefs.bottomMargin));
       prefsReadyRef.current = true;
     });
@@ -1298,7 +1303,7 @@ export function DesktopPage({
   };
   const toggleTheaterPlayer = () => {
     const next = !theaterPlayer;
-    setTheaterPlayer(next);
+    setTheaterPlayerMode(next);
     if (selected?.id) void saveViewerPrefs(selected.id, { theaterPlayer: next });
   };
 
@@ -1565,7 +1570,7 @@ export function DesktopPage({
       const width = Math.round(startWidth);
       if (singleStageView) setPlayerWidthPref(width);
       else setDualWidthPref(width);
-      setTheaterPlayer(false);
+      setTheaterPlayerMode(false);
       if (selected?.id) void saveViewerPrefs(selected.id, { theaterPlayer: false, ...(singleStageView ? { playerWidth: width } : { dualWidth: width }) });
     }
     playerDragRef.current = {
@@ -1795,7 +1800,7 @@ export function DesktopPage({
           icon="fit"
           label="Theater"
           pressed={theaterPlayer}
-          title={theaterPlayer ? "Theater on: the player fills the content area. Click to restore your size." : "Theater: fill the content area above the bottom margin"}
+          title={theaterPlayer ? "Theater on: sidebar hidden, the player fills the content area. Click to restore your size and the sidebar." : "Theater: hide the sidebar and fill the content area above the bottom margin"}
           onClick={toggleTheaterPlayer}
         />
         <RdChip

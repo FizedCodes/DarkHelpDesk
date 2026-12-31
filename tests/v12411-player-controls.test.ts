@@ -24,10 +24,10 @@ describe("v1.24.11 player controls", () => {
     expect(page).not.toContain('label="Fit"');
     expect(page).toContain('label="Theater"');
     const toggle = block(page, "const toggleTheaterPlayer = () => {", "const orderedMonitors");
-    expect(toggle).toContain("setTheaterPlayer(next);");
+    expect(toggle).toContain("setTheaterPlayerMode(next);");
     expect(toggle).toContain("saveViewerPrefs(selected.id, { theaterPlayer: next })");
     expect(page).toContain("const stageSize = theaterPlayer ? stageFit : resizedPlayerSize(");
-    expect(page).toContain('if (typeof prefs.theaterPlayer === "boolean") setTheaterPlayer(prefs.theaterPlayer);');
+    expect(page).toContain('if (typeof prefs.theaterPlayer === "boolean") setTheaterPlayerMode(prefs.theaterPlayer);');
   });
 
   it("keeps Theater to client-side sizing: no stream, encode or keyframe calls", async () => {
@@ -42,7 +42,7 @@ describe("v1.24.11 player controls", () => {
     const page = await readPage();
     const start = block(page, "const startPlayerResize", "const movePlayerResize");
     expect(start).toContain("if (theaterPlayer) {");
-    expect(start).toContain("setTheaterPlayer(false);");
+    expect(start).toContain("setTheaterPlayerMode(false);");
     expect(start).toContain("const startWidth = stage.getBoundingClientRect().width;");
   });
 
