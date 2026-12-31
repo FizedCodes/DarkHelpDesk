@@ -270,10 +270,10 @@ describe("v1.24.8 viewer layout, scroll room, and zoom hold", () => {
     expect(session).toContain("Date.now() - audioReportAt >= 10000");
   });
 
-  it("bumps the viewer to 1.24.11", async () => {
-    expect(APP_VERSION).toBe("1.24.11");
+  it("bumps the viewer to 1.24.12", async () => {
+    expect(APP_VERSION).toBe("1.24.12");
     const version = await readFile(path.join(root, "streamer/internal/version/version.go"), "utf8");
-    expect(version).toContain('Number = "1.24.11"');
+    expect(version).toContain('Number = "1.24.12"');
   });
 
   it("keeps the player under the viewport minus the bottom margin and the controls in two bars", async () => {
