@@ -499,6 +499,8 @@ class DhdPcmJitterProcessor extends AudioWorkletProcessor {
     this.playedSamples = 0;
     this.lastPlayed = 0;
     this.stuckSince = 0;
+    this.overflowMs = 0;
+    this.rttMs = 0;
     this.reportAt = 0;
     this.maxSamples = Math.round(sampleRate * 0.3) * 2;
     this.port.onmessage = (event) => {
@@ -511,6 +513,11 @@ class DhdPcmJitterProcessor extends AudioWorkletProcessor {
         this.holdR = 0;
         this.concealMs = 0;
         this.stuckSince = 0;
+        this.overflowMs = 0;
+        return;
+      }
+      if (typeof event.data.rttMs === "number") {
+        this.rttMs = event.data.rttMs;
         return;
       }
       const chunk = event.data;
@@ -518,8 +525,9 @@ class DhdPcmJitterProcessor extends AudioWorkletProcessor {
       if (this.lastArrival > 0) {
         const delta = Math.max(0, now - this.lastArrival);
         this.jitterMs = this.jitterMs * 0.8 + Math.abs(delta - 20) * 0.2;
-        const stressed = this.jitterMs > 18;
-        const next = stressed ? Math.max(80, Math.min(300, 80 + this.jitterMs)) : Math.max(40, Math.min(80, 40 + this.jitterMs));
+        const rtt = this.rttMs || 0;
+        const stressed = this.jitterMs > 18 || rtt > 150;
+        const next = stressed ? Math.max(80, Math.min(300, 80 + this.jitterMs + Math.min(140, rtt / 3))) : Math.max(40, Math.min(80, 40 + this.jitterMs));
         this.targetMs = this.targetMs * 0.85 + next * 0.15;
       }
       this.lastArrival = now;
@@ -528,7 +536,9 @@ class DhdPcmJitterProcessor extends AudioWorkletProcessor {
       while (this.queuedSamples > this.maxSamples && this.queue.length > 1) {
         const dropped = this.queue.shift();
         this.queuedSamples -= dropped.length;
+        this.overflowMs += 20;
       }
+      if (this.queuedSamples <= this.maxSamples) this.overflowMs = 0;
     };
   }
   fillMs() {
@@ -586,7 +596,7 @@ class DhdPcmJitterProcessor extends AudioWorkletProcessor {
       this.stuckSince = 0;
       this.lastPlayed = this.playedSamples;
     }
-    if (this.concealMs > 500 || (this.stuckSince && now - this.stuckSince > 500)) {
+    if (this.concealMs > 500 || this.overflowMs > 500 || (this.stuckSince && now - this.stuckSince > 500)) {
       this.queue = [];
       this.queuedSamples = 0;
       this.primed = false;
@@ -615,6 +625,17 @@ registerProcessor("dhd-pcm-jitter", DhdPcmJitterProcessor);
 `;
 
 let viewerAudioCounters: JitterCounters = { underruns: 0, concealedGaps: 0, bufferDepthMs: 0 };
+let viewerAudioRttMs = 0;
+let viewerAudioPort: MessagePort | null = null;
+
+export function noteViewerAudioRtt(rttMs: number): void {
+  viewerAudioRttMs = Math.max(0, rttMs);
+  try {
+    viewerAudioPort?.postMessage({ rttMs: viewerAudioRttMs });
+  } catch {
+    // The worklet may already be closed.
+  }
+}
 
 export function readViewerAudioCounters(): JitterCounters {
   return { ...viewerAudioCounters };
@@ -793,15 +814,19 @@ export async function createWorkletPlayer(ctx: AudioContext, destination: AudioN
     URL.revokeObjectURL(url);
   }
   const node = new AudioWorkletNode(ctx, jitterOn ? "dhd-pcm-jitter" : PCM_WORKLET_NAME, { outputChannelCount: [2] });
+  viewerAudioPort = node.port;
+  const resampler = createPcmResamplerState();
   node.port.onmessage = (event) => {
     const data = event.data as JitterCounters | null;
     if (data && typeof data.underruns === "number") viewerAudioCounters = data;
     if (data && (data as { resync?: boolean }).resync) {
+      resampler.pending = new Float32Array(0);
+      resampler.phase = 0;
       try { console.info("audio resync"); } catch { /* ignore */ }
     }
   };
   node.connect(destination);
-  const resampler = createPcmResamplerState();
+  if (viewerAudioRttMs > 0) noteViewerAudioRtt(viewerAudioRttMs);
   return {
     play: (packet) => {
       const resampled = resamplePcmPacket(packet, ctx.sampleRate, resampler);

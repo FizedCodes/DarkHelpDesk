@@ -1368,16 +1368,21 @@ export function DesktopPage({
     const measure = () => {
       const style = node ? getComputedStyle(node) : null;
       const pad = style ? (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0) : 0;
-      const width = Math.max(1, (node?.clientWidth || window.innerWidth) - pad);
+      const width = (node?.clientWidth || window.innerWidth) - pad;
+      if (width < 160) return;
       setStageBox({ width, height: window.innerHeight });
     };
-    measure();
-    const observer = typeof ResizeObserver === "undefined" || !node ? null : new ResizeObserver(measure);
+    const measureSoon = () => {
+      measure();
+      window.requestAnimationFrame(measure);
+    };
+    measureSoon();
+    const observer = typeof ResizeObserver === "undefined" || !node ? null : new ResizeObserver(measureSoon);
     if (node && observer) observer.observe(node);
-    window.addEventListener("resize", measure);
+    window.addEventListener("resize", measureSoon);
     return () => {
       observer?.disconnect();
-      window.removeEventListener("resize", measure);
+      window.removeEventListener("resize", measureSoon);
     };
   }, [mixerOpen, wideViewport]);
 
@@ -1972,9 +1977,9 @@ export function DesktopPage({
       ) : null}
       <div
         ref={stageRef}
-        className={`panel desktop-stage relative flex min-h-0 flex-1 flex-col overflow-hidden ${theaterMode || mobile ? "" : fitMode === "window" ? "desktop-stage-fit-window desktop-stage-fit-width" : "desktop-stage-fit-width"} ${!mobile && !theaterMode && (monitor !== "all" || orderedMonitors.length <= 1) ? "desktop-stage-single" : ""} ${live ? "desktop-live" : "desktop-preview"}`}
+        className={`panel desktop-stage relative flex min-h-0 flex-1 flex-col overflow-hidden ${mobile ? "" : fitMode === "window" ? "desktop-stage-fit-window desktop-stage-fit-width" : "desktop-stage-fit-width"} ${!mobile && (monitor !== "all" || orderedMonitors.length <= 1) ? "desktop-stage-single" : ""} ${live ? "desktop-live" : "desktop-preview"}`}
         style={
-          !mobile && !theaterMode && (monitor !== "all" || orderedMonitors.length <= 1)
+          !mobile && (monitor !== "all" || orderedMonitors.length <= 1)
             ? (() => {
                 const videoWidth = videoSize.width || selectedMonitor?.width || orderedMonitors[0]?.width || 16;
                 const videoHeight = videoSize.height || selectedMonitor?.height || orderedMonitors[0]?.height || 9;
@@ -1986,7 +1991,7 @@ export function DesktopPage({
                 });
                 return { width: fitted.width, height: fitted.height, maxWidth: "100%", aspectRatio: `${videoWidth} / ${videoHeight}`, marginLeft: "auto", marginRight: "auto" };
               })()
-            : !mobile && !theaterMode
+            : !mobile
               ? { aspectRatio: String(combinedMonitorAspect(orderedMonitors) || 16 / 9), width: "100%", height: "auto" }
               : undefined
         }

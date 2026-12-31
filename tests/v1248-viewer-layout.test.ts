@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { APP_VERSION } from "../client/src/appVersion.js";
 import { AdaptiveJitterBuffer, concealHeldSample, jitterTargetMs, shouldResyncAudio } from "../client/src/audioJitter.js";
+import { PCM_WORKLET_JITTER_SOURCE } from "../client/src/webrtcAudio.js";
 import {
   BOTTOM_MARGIN_PRESET_PX,
   ZOOM_ENCODE_DEBOUNCE_MS,
@@ -57,6 +58,7 @@ describe("v1.24.8 viewer layout, scroll room, and zoom hold", () => {
     const css = await readFile(path.join(root, "client/src/index.css"), "utf8");
     expect(page).toContain("desktop-stage-single");
     expect(page).toContain("singleMonitorStageSize");
+    expect(page).not.toContain("!mobile && !theaterMode && (monitor !== \"all\"");
     expect(page).toContain("marginLeft: \"auto\"");
     expect(css).toMatch(/\.desktop-page\.rd-player-first > \.desktop-stage\.desktop-stage-single \{[^}]*min-width:\s*0/s);
     expect(css).toMatch(/\.desktop-stage-single \.desktop-viewer-canvas[\s\S]*?object-fit:\s*fill/);
@@ -176,19 +178,35 @@ describe("v1.24.8 viewer layout, scroll room, and zoom hold", () => {
     expect(drawn).toBe(true);
   });
 
-  it("fades concealment to silence and resyncs a stuck audio buffer", () => {
+  it("fades concealment to silence and resyncs a stuck audio buffer", async () => {
     expect(concealHeldSample(0.8, 20)).toBeGreaterThan(0);
     expect(concealHeldSample(0.8, 60)).toBe(0);
+    let held = 0.8;
+    for (let ms = 0; ms <= 80; ms += 1) {
+      held = concealHeldSample(held, ms);
+      if (ms >= 60) expect(held).toBe(0);
+    }
     const buffer = new AdaptiveJitterBuffer(48000);
     buffer.primed = true;
     buffer.holdL = 0.7;
     buffer.holdR = 0.7;
+    const heard: number[] = [];
+    for (let i = 0; i < 48000 * 0.08; i += 1) heard.push(buffer.pullFrame().left);
+    expect(heard.slice(Math.ceil(48000 * 0.06)).every((sample) => sample === 0)).toBe(true);
     for (let i = 0; i < 48000 * 0.6; i += 1) buffer.pullFrame();
     expect(Math.abs(buffer.holdL)).toBe(0);
     expect(buffer.resyncs).toBeGreaterThan(0);
     expect(shouldResyncAudio({ concealMs: 600, underrunMs: 0, overflowMs: 0, playbackStuckMs: 0, packetsArriving: true })).toBe(true);
+    expect(shouldResyncAudio({ concealMs: 0, underrunMs: 0, overflowMs: 0, playbackStuckMs: 600, packetsArriving: true })).toBe(true);
+    expect(shouldResyncAudio({ concealMs: 0, underrunMs: 0, overflowMs: 600, playbackStuckMs: 0, packetsArriving: true })).toBe(true);
     expect(jitterTargetMs(2, 40)).toBeLessThanOrEqual(80);
     expect(jitterTargetMs(40, 300)).toBeGreaterThan(80);
+    expect(jitterTargetMs(4, 306)).toBeGreaterThan(80);
+    expect(PCM_WORKLET_JITTER_SOURCE).toContain("this.concealMs >= 60");
+    expect(PCM_WORKLET_JITTER_SOURCE).toContain("rtt > 150");
+    expect(PCM_WORKLET_JITTER_SOURCE).toContain("this.overflowMs > 500");
+    const audio = await readFile(path.join(root, "client/src/webrtcAudio.ts"), "utf8");
+    expect(audio).toContain('console.info("audio resync")');
   });
 
   it("bumps the viewer to 1.24.8", async () => {

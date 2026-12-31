@@ -70,6 +70,7 @@ import {
   iceStateNeedsGrace,
   decodeAdpcmFrame,
   noteDesktopAudioPacket,
+  noteViewerAudioRtt,
   parsePcm16Frame,
   resetDesktopAudioDiagnostics,
   setDesktopAudioContextState,
@@ -620,6 +621,7 @@ export async function attachWebrtcViewer(options: {
     if (payload.featureFlags) setFeatureFlags(resolveViewerFeatureFlags(payload.featureFlags as never));
     if (payload.type === "pong" && pingSentAt > 0) {
       viewerRttMs = Math.max(0, Date.now() - pingSentAt);
+      noteViewerAudioRtt(viewerRttMs);
     }
     if (payload.type === "ready" || payload.type === "pong" || payload.type === "status" || payload.type === "active" || payload.locked != null || payload.captureWarning || typeof payload.activeMonitor === "number") {
       options.onStatus?.(payload);

@@ -47,6 +47,7 @@ type wasapiCapturer struct {
 	cachedMic      int
 	cachedDetected string
 	autoMix        []*loopClient
+	lastDriftLog   time.Time
 	notify         *wca.IMMNotificationClient
 	devicesDirty   bool
 	lastMicID      string
@@ -1078,6 +1079,7 @@ func (c *wasapiCapturer) drainCaptureLocked() {
 			} else {
 				item.fifo.Push(DecodeToCanonical(raw, item.format))
 			}
+			c.noteDesktopDrift(item.fifo.CorrectDesktopDrift(CanonicalChunkFrames*CanonicalChannels*4), &item.fifo)
 		}
 	} else {
 		desktop, flags, err := readClient(c.capture, c.loopFormat)
@@ -1094,10 +1096,7 @@ func (c *wasapiCapturer) drainCaptureLocked() {
 		} else {
 			c.loopFIFO.Push(DecodeToCanonical(desktop, c.loopFormat))
 		}
-		ppm := c.loopFIFO.CorrectDesktopDrift(CanonicalChunkFrames * CanonicalChannels * 4)
-		if ppm > 2000 || ppm < -2000 {
-			diag.Printf("desktop drift ppm=%.0f fifo=%d overflow=%d", ppm, c.loopFIFO.Len(), c.loopFIFO.Overflows)
-		}
+		c.noteDesktopDrift(c.loopFIFO.CorrectDesktopDrift(CanonicalChunkFrames*CanonicalChannels*4), &c.loopFIFO)
 	}
 	if c.captureMicOn && c.micOpen {
 		micRaw, flags, err := readClient(c.micCapture, c.micFormat)
@@ -1167,6 +1166,14 @@ func (c *wasapiCapturer) recoverMicLocked() {
 	if err := c.openMic(device); err != nil {
 		diag.Errorf("mic reopen failed device=%s: %v", device, err)
 	}
+}
+
+func (c *wasapiCapturer) noteDesktopDrift(ppm float64, fifo *SampleFIFO) {
+	if time.Since(c.lastDriftLog) < 5*time.Second {
+		return
+	}
+	c.lastDriftLog = time.Now()
+	diag.Printf("desktop drift ppm=%.0f fifo=%d overflow=%d", ppm, fifo.Len(), fifo.Overflows)
 }
 
 func (c *wasapiCapturer) takeDesktopChunksLocked(master int, muted bool) [][]int16 {
