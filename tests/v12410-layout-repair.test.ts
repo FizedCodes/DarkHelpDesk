@@ -151,8 +151,7 @@ describe("v1.24.11 Remote Desktop layout", () => {
     expect(page).toContain('${theaterMode ? "rd-theater" : ""}');
     expect(page).toContain("const measureStageTop = useCallback(() => {");
     expect(page).toContain('window.addEventListener("resize", measureStageTop);');
-    expect(css).toMatch(/\.desktop-page\.rd-player-first\.rd-theater > \.desktop-stage \{[^}]*order:\s*0/s);
-    expect(css).toMatch(/\.desktop-page\.rd-player-first\.rd-theater > \.rd-top-bar \{[^}]*order:\s*1/s);
+    expect(css).not.toMatch(/\.desktop-page\.rd-player-first\.rd-theater > \.rd-top-bar \{[^}]*order:\s*1/s);
     const viewport = 1080;
     const stageTop = 57;
     const bottomMargin = 190;
@@ -162,9 +161,9 @@ describe("v1.24.11 Remote Desktop layout", () => {
     expect(size.width).toBeLessThan(1897);
   });
 
-  it("bumps the app and streamer to 1.24.11", async () => {
-    expect(APP_VERSION).toBe("1.24.11");
+  it("bumps the app and streamer to 1.24.12", async () => {
+    expect(APP_VERSION).toBe("1.24.12");
     const version = await readFile(path.join(root, "streamer/internal/version/version.go"), "utf8");
-    expect(version).toContain('Number = "1.24.11"');
+    expect(version).toContain('Number = "1.24.12"');
   });
 });

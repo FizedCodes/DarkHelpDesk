@@ -436,16 +436,32 @@ select {
 .rd-overlay-tl {
   top: 0.5rem;
   left: 0.5rem;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  overflow: hidden;
+  min-width: 0;
   max-width: 70%;
 }
 
 .rd-overlay-tr {
   top: 0.5rem;
   right: 0.5rem;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   justify-content: flex-end;
+  overflow: hidden;
+  min-width: 0;
   max-width: 40%;
+}
+
+.rd-overlay-tl > *,
+.rd-overlay-tr > * {
+  flex: 0 0 auto;
+  max-width: 100%;
+}
+
+@container (max-width: 640px) {
+  .rd-overlay-tl {
+    max-width: 58%;
+  }
 }
 
 .rd-overlay-br {
@@ -500,6 +516,10 @@ select {
   font-size: 0.78rem;
   font-weight: 650;
   border: 1px solid var(--line);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
 }
 
 .status-pill-live,
@@ -882,6 +902,7 @@ select {
 }
 
 .desktop-page.rd-player-first > .desktop-stage {
+  container-type: inline-size;
   max-width: 100%;
   margin-left: auto;
   margin-right: auto;
@@ -904,14 +925,6 @@ select {
 
 .desktop-page.rd-player-first > .desktop-scroll-room {
   order: 3;
-}
-
-.desktop-page.rd-player-first.rd-theater > .desktop-stage {
-  order: 0;
-}
-
-.desktop-page.rd-player-first.rd-theater > .rd-top-bar {
-  order: 1;
 }
 
 .desktop-scroll-room {

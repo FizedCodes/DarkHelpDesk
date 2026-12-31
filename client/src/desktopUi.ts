@@ -200,20 +200,29 @@ export function playerSizeAtWidth(options: {
   width: number;
   fit: { width: number; height: number };
   aspect: number;
+  maxWidth?: number;
 }): { width: number; height: number } {
   const aspect = Number.isFinite(options.aspect) && options.aspect > 0 ? options.aspect : 16 / 9;
   const minWidth = Math.min(PLAYER_MIN_WIDTH_PX, options.fit.width);
-  const width = Math.round(Math.max(minWidth, Math.min(options.fit.width, options.width)));
-  return { width, height: Math.min(options.fit.height, Math.round(width / aspect)) };
+  const cap = options.maxWidth && options.maxWidth > 0 ? Math.max(minWidth, Math.floor(options.maxWidth)) : options.fit.width;
+  const width = Math.round(Math.max(minWidth, Math.min(cap, options.width)));
+  const height = Math.round(width / aspect);
+  return options.maxWidth ? { width, height } : { width, height: Math.min(options.fit.height, height) };
 }
 
 export function resizedPlayerSize(options: {
   fit: { width: number; height: number };
   aspect: number;
   requestedWidth: number;
+  maxWidth?: number;
 }): { width: number; height: number } {
   if (!(options.requestedWidth > 0)) return options.fit;
-  return playerSizeAtWidth({ width: options.requestedWidth, fit: options.fit, aspect: options.aspect });
+  return playerSizeAtWidth({ width: options.requestedWidth, fit: options.fit, aspect: options.aspect, maxWidth: options.maxWidth });
+}
+
+export function usablePlayerWidthPref(value: unknown): number {
+  const width = typeof value === "number" && Number.isFinite(value) ? Math.round(value) : 0;
+  return width >= PLAYER_MIN_WIDTH_PX ? width : 0;
 }
 
 export function singleMonitorStageSize(options: {

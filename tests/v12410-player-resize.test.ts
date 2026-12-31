@@ -79,10 +79,10 @@ describe("player resize is display-side only", () => {
   it("saves the size per host through the viewer prefs, with a reset that clears it", async () => {
     const page = await readPage();
     const handlers = handlerSource(page);
-    expect(handlers).toContain("saveViewerPrefs(selected.id, drag.dual ? { dualWidth: size.width } : { playerWidth: size.width })");
+    expect(handlers).toContain("saveViewerPrefs(selected.id, drag.dual ? { dualWidth: width } : { playerWidth: width })");
     expect(handlers).toContain("saveViewerPrefs(selected.id, singleStageView ? { playerWidth: 0 } : { dualWidth: 0 })");
-    expect(page).toContain("setPlayerWidthPref(Math.max(0, Math.round(prefs.playerWidth)));");
-    expect(page).toContain("setDualWidthPref(Math.max(0, Math.round(prefs.dualWidth)));");
+    expect(page).toContain("setPlayerWidthPref(usablePlayerWidthPref(prefs.playerWidth));");
+    expect(page).toContain("setDualWidthPref(usablePlayerWidthPref(prefs.dualWidth));");
   });
 
   it("persists the widths through the server schema and the client type", async () => {

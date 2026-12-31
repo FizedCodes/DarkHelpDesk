@@ -17,7 +17,7 @@ import { createReconnectController, VIEWER_REPLACED_MESSAGE, type ReconnectContr
 import { remoteDesktopProgressDetail } from "../webrtcTransport";
 import { closeDesktopAudio, desktopAudioState, subscribeDesktopAudioState, unlockDesktopAudio } from "../desktopAudio";
 import { primaryMonitorId, shouldShowUnmutePrompt } from "../desktopInput";
-import { BOTTOM_MARGIN_MAX_PX, BOTTOM_MARGIN_PRESET_PX, MIXER_SLIDER_DEBOUNCE_MS, PROBLEM_PILL_HOLD_MS, STREAMER_UPDATE_NOTICE, VIEWER_CANVAS_CLASS, ZOOM_ENCODE_DEBOUNCE_MS, activeMonitorTileClass, canRefreshDisplays, clampBottomMargin, desktopScrollRoomPx, formatLiveStats, formatMonitorDisplayName, formatMonitorTileLabel, formatMonitorTileTooltip, holdLastDecodedFrame, holdMixerControls, holdProblemPills, isTypingTarget, liveViewerStatusLabel, mixerControlHeld, mixerDeltaMessages, mixerSliderOnlyChange, monitorPickerVisible, nativeCanvasHidden, playerFitSize, playerSizeAtWidth, readClickToTrack, resizedPlayerSize, sideBySideLayoutVisible, streamerNeedsUpdate, viewerProblemPills, vncLiveStats, vncSingleMonitorNote, webrtcViewerUsesCrop, writeClickToTrack, type ProblemPill } from "../desktopUi";
+import { BOTTOM_MARGIN_MAX_PX, BOTTOM_MARGIN_PRESET_PX, MIXER_SLIDER_DEBOUNCE_MS, PROBLEM_PILL_HOLD_MS, STREAMER_UPDATE_NOTICE, VIEWER_CANVAS_CLASS, ZOOM_ENCODE_DEBOUNCE_MS, activeMonitorTileClass, canRefreshDisplays, clampBottomMargin, desktopScrollRoomPx, formatLiveStats, formatMonitorDisplayName, formatMonitorTileLabel, formatMonitorTileTooltip, holdLastDecodedFrame, holdMixerControls, holdProblemPills, isTypingTarget, liveViewerStatusLabel, mixerControlHeld, mixerDeltaMessages, mixerSliderOnlyChange, monitorPickerVisible, nativeCanvasHidden, playerFitSize, playerSizeAtWidth, readClickToTrack, resizedPlayerSize, sideBySideLayoutVisible, usablePlayerWidthPref, streamerNeedsUpdate, viewerProblemPills, vncLiveStats, vncSingleMonitorNote, webrtcViewerUsesCrop, writeClickToTrack, type ProblemPill } from "../desktopUi";
 import { clampZoom } from "../desktopView";
 import { featureFlags, readFeatureFlagsFromSearch } from "../featureFlags";
 import {
@@ -103,6 +103,7 @@ type PlayerDrag = {
   lastX: number;
   startWidth: number;
   fit: { width: number; height: number };
+  maxWidth: number;
   aspect: number;
   dual: boolean;
   frame: number;
@@ -489,8 +490,8 @@ export function DesktopPage({
         }
       }
       if (typeof prefs.splitRatio === "number") setSplitRatio(clampSplitRatio(prefs.splitRatio));
-      if (typeof prefs.playerWidth === "number") setPlayerWidthPref(Math.max(0, Math.round(prefs.playerWidth)));
-      if (typeof prefs.dualWidth === "number") setDualWidthPref(Math.max(0, Math.round(prefs.dualWidth)));
+      setPlayerWidthPref(usablePlayerWidthPref(prefs.playerWidth));
+      setDualWidthPref(usablePlayerWidthPref(prefs.dualWidth));
       if (prefs.fitMode === "width" || prefs.fitMode === "window") setFitMode(prefs.fitMode);
       if (typeof prefs.theaterPlayer === "boolean") setTheaterPlayer(prefs.theaterPlayer);
       if (prefs.bottomMargin != null) setBottomMargin(clampBottomMargin(prefs.bottomMargin));
@@ -1430,7 +1431,7 @@ export function DesktopPage({
 
   const measureStageTop = useCallback(() => {
     const node = stageRef.current;
-    if (!node) return;
+    if (!node || node.getClientRects().length === 0) return;
     setStageTop(Math.round(node.getBoundingClientRect().top + scrollOffsetAbove(node)));
   }, []);
 
@@ -1456,6 +1457,7 @@ export function DesktopPage({
     const measure = () => {
       const style = node ? getComputedStyle(node) : null;
       const pad = style ? (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0) : 0;
+      if (node && node.getClientRects().length === 0) return;
       const width = (node?.clientWidth || window.innerWidth) - pad;
       if (width < 160) return;
       setStageBox({ width, height: window.innerHeight });
@@ -1473,7 +1475,7 @@ export function DesktopPage({
       observer?.disconnect();
       window.removeEventListener("resize", measureSoon);
     };
-  }, [mixerOpen, wideViewport]);
+  }, [mixerOpen, wideViewport, onDesktopRoute]);
 
   useEffect(() => {
     const next = viewerProblemPills({
@@ -1548,7 +1550,8 @@ export function DesktopPage({
     ? (videoSize.width || selectedMonitor?.width || orderedMonitors[0]?.width || 16) / (videoSize.height || selectedMonitor?.height || orderedMonitors[0]?.height || 9)
     : combinedMonitorAspect(orderedMonitors) || 16 / 9);
   const stageFit = playerFitSize({ containerWidth: stageBox.width || 1280, availableHeight: playerAvailableHeight, aspect: stageAspect });
-  const stageSize = theaterPlayer ? stageFit : resizedPlayerSize({ fit: stageFit, aspect: stageAspect, requestedWidth: singleStageView ? playerWidthPref : dualWidthPref });
+  const playerMaxWidth = stageBox.width || stageFit.width;
+  const stageSize = theaterPlayer ? stageFit : resizedPlayerSize({ fit: stageFit, aspect: stageAspect, requestedWidth: singleStageView ? playerWidthPref : dualWidthPref, maxWidth: playerMaxWidth });
   const playerCustomized = (singleStageView ? playerWidthPref : dualWidthPref) > 0;
 
   const startPlayerResize = (event: PointerEvent<HTMLButtonElement>) => {
@@ -1571,6 +1574,7 @@ export function DesktopPage({
       lastX: event.clientX,
       startWidth,
       fit: stageFit,
+      maxWidth: playerMaxWidth,
       aspect: stageAspect,
       dual: !singleStageView,
       frame: 0,
@@ -1586,7 +1590,7 @@ export function DesktopPage({
       drag.frame = 0;
       const stage = stageRef.current;
       if (!stage) return;
-      const size = playerSizeAtWidth({ width: drag.startWidth + drag.lastX - drag.startX, fit: drag.fit, aspect: drag.aspect });
+      const size = playerSizeAtWidth({ width: drag.startWidth + drag.lastX - drag.startX, fit: drag.fit, aspect: drag.aspect, maxWidth: drag.maxWidth });
       stage.style.width = `${size.width}px`;
       stage.style.height = `${size.height}px`;
     });
@@ -1598,10 +1602,12 @@ export function DesktopPage({
     if (drag.frame) window.cancelAnimationFrame(drag.frame);
     stageRef.current?.classList.remove("is-resizing");
     if (drag.lastX === drag.startX) return;
-    const size = playerSizeAtWidth({ width: drag.startWidth + drag.lastX - drag.startX, fit: drag.fit, aspect: drag.aspect });
-    if (drag.dual) setDualWidthPref(size.width);
-    else setPlayerWidthPref(size.width);
-    if (selected?.id) void saveViewerPrefs(selected.id, drag.dual ? { dualWidth: size.width } : { playerWidth: size.width });
+    const size = playerSizeAtWidth({ width: drag.startWidth + drag.lastX - drag.startX, fit: drag.fit, aspect: drag.aspect, maxWidth: drag.maxWidth });
+    const width = usablePlayerWidthPref(size.width);
+    if (!width) return;
+    if (drag.dual) setDualWidthPref(width);
+    else setPlayerWidthPref(width);
+    if (selected?.id) void saveViewerPrefs(selected.id, drag.dual ? { dualWidth: width } : { playerWidth: width });
   };
   const resetPlayerSize = () => {
     if (singleStageView) setPlayerWidthPref(0);
@@ -2538,7 +2544,7 @@ export function DesktopPage({
       {!mobile ? (
         <div
           className="desktop-scroll-room desktop-bottom-margin"
-          style={{ height: desktopScrollRoomPx(bottomMargin, viewportHeight) }}
+          style={{ height: theaterMode ? clampBottomMargin(bottomMargin) : desktopScrollRoomPx(bottomMargin, viewportHeight) }}
           aria-hidden="true"
         />
       ) : bottomMargin > 0 ? (
