@@ -167,6 +167,13 @@ func (e *fallbackEncoder) ConvertPath() string {
 	return EncoderConvertPath(enc)
 }
 
+func (e *fallbackEncoder) LastConvertNs() int64 {
+	e.mu.Lock()
+	enc := e.activeH264()
+	e.mu.Unlock()
+	return EncoderConvertNs(enc)
+}
+
 func (e *fallbackEncoder) BindAdapter(luid uint64, vendor uint32) {
 	e.mu.Lock()
 	e.captureLUID = luid

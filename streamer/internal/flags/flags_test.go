@@ -4,7 +4,7 @@ import "testing"
 
 func TestDefaultsAreOn(t *testing.T) {
 	d := Defaults()
-	if !d.AudioJitter || !d.AudioLimiter || !d.MixerSessions || !d.HiddenTab || !d.ActiveMonitor || !d.MonitorStats || !d.GPUConvert || !d.StageDiag || !d.ViewerLayout || !d.KeepSession {
+	if !d.AudioJitter || !d.AudioLimiter || !d.MixerSessions || !d.HiddenTab || !d.ActiveMonitor || !d.MonitorStats || !d.GPUConvert || !d.StageDiag || !d.ViewerLayout || !d.KeepSession || !d.IdleVerify {
 		t.Fatalf("every v1.23 flag must default ON: %+v", d)
 	}
 }
@@ -20,7 +20,7 @@ func TestParseBoolKillSwitch(t *testing.T) {
 
 func TestApplyCLIOverridesEnv(t *testing.T) {
 	off := false
-	got := ApplyCLI(Defaults(), &off, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	got := ApplyCLI(Defaults(), &off, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	if got.AudioJitter {
 		t.Fatal("CLI false must disable audio jitter")
 	}

@@ -40,8 +40,8 @@ export function protocolPingShouldClose(options: {
   return options.missedPong;
 }
 
-export function attachProtocolPing(socket: WebSocket, onDead: () => void): () => void {
-  if (!readFeatureFlags().hiddenTab) return () => undefined;
+export function attachProtocolPing(socket: WebSocket, onDead: () => void, hiddenTab = readFeatureFlags().hiddenTab): () => void {
+  if (!hiddenTab) return () => undefined;
   let alive = true;
   const markAlive = () => {
     alive = true;
@@ -52,7 +52,7 @@ export function attachProtocolPing(socket: WebSocket, onDead: () => void): () =>
     if (!alive) {
       if (
         protocolPingShouldClose({
-          hiddenTab: readFeatureFlags().hiddenTab,
+          hiddenTab,
           socketOpen: socket.readyState === socket.OPEN,
           missedPong: true,
         })
@@ -182,6 +182,8 @@ async function handleWebrtc(
   enableTcpNoDelay(session.conn);
   enableTcpNoDelay((session.conn as { _sock?: unknown })._sock);
 
+  const sessionFlags = session.flags ?? readFeatureFlags();
+
   if (url.searchParams.get("channel") === "audio") {
     attachAudioViewer(sessionId, socket);
     const stopPing = attachProtocolPing(socket, () => {
@@ -190,7 +192,7 @@ async function handleWebrtc(
       } catch {
         // ignore
       }
-    });
+    }, sessionFlags.hiddenTab);
     socket.on("close", () => {
       stopPing();
       forgetAudioViewer(sessionId, socket);
@@ -311,7 +313,7 @@ async function handleWebrtc(
   };
 
   const sendMedia = (kind: number, payload: Buffer) => {
-    const hiddenTab = readFeatureFlags().hiddenTab;
+    const hiddenTab = sessionFlags.hiddenTab;
     if (decideHiddenVideoDrop({ hiddenTab, viewerHidden, kindIsVideo: isVideoMediaKind(kind) })) {
       videoBackpressure = { ...videoBackpressure, awaitingKeyframeAfterDrop: true };
       return;
@@ -434,7 +436,7 @@ async function handleWebrtc(
       }
       if (msg.type === "offer" || msg.type === "ice" || msg.type === "answer") return;
       if (msg.type === "viewer-state") {
-        if (!readFeatureFlags().hiddenTab) return;
+        if (!sessionFlags.hiddenTab) return;
         const nextHidden = Boolean(msg.hidden);
         const becameVisible = viewerHidden && !nextHidden;
         viewerHidden = nextHidden;
@@ -538,7 +540,7 @@ async function handleWebrtc(
     writeStreamer({ type: "ping" });
   }, 10_000);
   keepaliveTimer.unref?.();
-  const stopViewerPing = attachProtocolPing(socket, () => close("viewer websocket ping timeout"));
+  const stopViewerPing = attachProtocolPing(socket, () => close("viewer websocket ping timeout"), sessionFlags.hiddenTab);
 
   let closed = false;
   const close = (reason: string) => {
@@ -574,7 +576,7 @@ async function handleWebrtc(
   stream.on("error", (err: Error) => close(`tunnel error: ${err.message}`));
 
   requestStreamerKeyframe("viewer-attach");
-  sendBrowser({ type: "hello", sessionId, engine: "webrtc", micDefault: true, featureFlags: readFeatureFlags() });
+  sendBrowser({ type: "hello", sessionId, engine: "webrtc", micDefault: true, featureFlags: sessionFlags });
 }
 
 async function handleSignal(

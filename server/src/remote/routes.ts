@@ -158,8 +158,10 @@ export function registerRemoteRoutes(app: Express, ctx: AppContext, remote: Remo
       const progress = remote.webrtcProgress.create(host.id);
       res.status(202).json({ progress });
       const lowData = req.body?.lowData === true || ctx.dashboard.isRelayMode();
+      const { readFeatureFlags, readFeatureFlagsFromUnknown } = await import("./feature-flags.js");
+      const flags = readFeatureFlagsFromUnknown(req.body?.flags, readFeatureFlags());
       void remote.webrtc
-        .start(host, (stage, extra) => remote.webrtcProgress.stage(progress.id, stage, extra?.label), lowData)
+        .start(host, (stage, extra) => remote.webrtcProgress.stage(progress.id, stage, extra?.label), lowData, flags)
         .then((session) => {
           remote.webrtcProgress.stage(progress.id, "tunnel");
           remote.webrtcProgress.succeed(progress.id, { sessionId: session.id, monitors: session.monitors });

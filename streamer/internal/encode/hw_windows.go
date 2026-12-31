@@ -132,6 +132,12 @@ func (e *mfEncoder) BindAdapter(luid uint64, vendor uint32) {
 	}
 }
 
+func (e *mfEncoder) LastConvertNs() int64 {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.lastConvertNs
+}
+
 func (e *mfEncoder) ConvertPath() string {
 	if e.convertPath == ConvertGPU {
 		return "GPU"

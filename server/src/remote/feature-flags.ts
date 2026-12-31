@@ -10,6 +10,7 @@ export const FEATURE_FLAG_ENV = {
   viewerLayout: "DHD_VIEWER_LAYOUT",
   keepSession: "DHD_KEEP_SESSION",
   floatConsole: "DHD_FLOAT_CONSOLE",
+  idleVerify: "DHD_IDLE_VERIFY",
 } as const;
 
 export type FeatureFlagName = keyof typeof FEATURE_FLAG_ENV;
@@ -26,6 +27,7 @@ export interface FeatureFlags {
   viewerLayout: boolean;
   keepSession: boolean;
   floatConsole: boolean;
+  idleVerify: boolean;
 }
 
 export const DEFAULT_FEATURE_FLAGS: FeatureFlags = {
@@ -40,6 +42,7 @@ export const DEFAULT_FEATURE_FLAGS: FeatureFlags = {
   viewerLayout: true,
   keepSession: true,
   floatConsole: true,
+  idleVerify: true,
 };
 
 export function parseFlagValue(raw: string | undefined, fallback: boolean): boolean {
@@ -70,6 +73,7 @@ export function readFeatureFlags(env: NodeJS.ProcessEnv = process.env): FeatureF
     viewerLayout: parseFlagValue(env[FEATURE_FLAG_ENV.viewerLayout], true),
     keepSession: parseFlagValue(env[FEATURE_FLAG_ENV.keepSession], true),
     floatConsole: parseFlagValue(env[FEATURE_FLAG_ENV.floatConsole], true),
+    idleVerify: parseFlagValue(env[FEATURE_FLAG_ENV.idleVerify], true),
   };
 }
 
@@ -84,6 +88,7 @@ const STREAMER_FLAG_ARGS: Array<[keyof FeatureFlags, string]> = [
   ["stageDiag", "stage-diag"],
   ["viewerLayout", "viewer-layout"],
   ["keepSession", "keep-session"],
+  ["idleVerify", "idle-verify"],
 ];
 
 /** Extra streamer CLI args. Defaults are ON, so only OFF flags are passed. */
@@ -94,5 +99,32 @@ export function streamerFlagArgs(flags: FeatureFlags = readFeatureFlags()): stri
 }
 
 export function featureFlagsQuery(flags: FeatureFlags = readFeatureFlags()): string {
-  return STREAMER_FLAG_ARGS.map(([key, name]) => `${name}=${flags[key] ? "1" : "0"}`).join("&");
+  return [...STREAMER_FLAG_ARGS, ["floatConsole", "float-console"] as [keyof FeatureFlags, string]]
+    .map(([key, name]) => `${name}=${flags[key] ? "1" : "0"}`)
+    .join("&");
+}
+
+export function mergeFeatureFlags(base: FeatureFlags, overlay?: Partial<FeatureFlags> | null): FeatureFlags {
+  if (!overlay) return { ...base };
+  return { ...base, ...overlay };
+}
+
+export function readFeatureFlagsFromSearch(search: string, base: FeatureFlags = readFeatureFlags()): FeatureFlags {
+  const params = new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);
+  const next = { ...base };
+  for (const [key, query] of [...STREAMER_FLAG_ARGS, ["floatConsole", "float-console"] as [keyof FeatureFlags, string]]) {
+    const raw = params.get(query);
+    if (raw != null && raw !== "") next[key] = parseFlagValue(raw, base[key]);
+  }
+  return next;
+}
+
+export function readFeatureFlagsFromUnknown(value: unknown, base: FeatureFlags = readFeatureFlags()): FeatureFlags {
+  if (!value || typeof value !== "object") return { ...base };
+  const overlay = value as Partial<Record<keyof FeatureFlags, unknown>>;
+  const next = { ...base };
+  for (const key of Object.keys(DEFAULT_FEATURE_FLAGS) as Array<keyof FeatureFlags>) {
+    if (typeof overlay[key] === "boolean") next[key] = overlay[key] as boolean;
+  }
+  return next;
 }

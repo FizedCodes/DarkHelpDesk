@@ -82,6 +82,10 @@ type Message struct {
 	AudioConcealed     int               `json:"audioConcealed,omitempty"`
 	AudioBufferMs      int               `json:"audioBufferMs,omitempty"`
 	Hidden             *bool             `json:"hidden,omitempty"`
+	RTTMs              float64           `json:"rttMs,omitempty"`
+	ViewerDecodeMs     float64           `json:"viewerDecodeMs,omitempty"`
+	ViewerDropped      int               `json:"viewerDropped,omitempty"`
+	ViewerFPS          float64           `json:"viewerFps,omitempty"`
 	Width              int               `json:"width,omitempty"`
 	Height             int               `json:"height,omitempty"`
 	Sessions           []AudioSession    `json:"sessions,omitempty"`
@@ -91,12 +95,12 @@ type Message struct {
 }
 
 type AudioSession struct {
-	PID     int    `json:"pid"`
-	Name    string `json:"name"`
-	Volume  int    `json:"volume"`
-	Muted   bool   `json:"muted"`
-	Output  string `json:"output,omitempty"`
-	HidePID bool   `json:"hidePid,omitempty"`
+	PID         int    `json:"pid"`
+	Name        string `json:"name"`
+	Volume      int    `json:"volume"`
+	Muted       bool   `json:"muted"`
+	Output      string `json:"output,omitempty"`
+	HidePID     bool   `json:"hidePid,omitempty"`
 	Exe         string `json:"exe,omitempty"`
 	AttachError string `json:"attachError,omitempty"`
 }

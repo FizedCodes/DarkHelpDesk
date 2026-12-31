@@ -141,6 +141,19 @@ type SlowedByInput struct {
 	SoftwareEncode bool
 }
 
+func StreamerStageMs(captureMs, convertMs, encodeMs float64) float64 {
+	if captureMs < 0 {
+		captureMs = 0
+	}
+	if convertMs < 0 {
+		convertMs = 0
+	}
+	if encodeMs < 0 {
+		encodeMs = 0
+	}
+	return captureMs + convertMs + encodeMs
+}
+
 func SlowedByVerdict(in SlowedByInput) string {
 	target := in.TargetFPS
 	if target <= 0 {

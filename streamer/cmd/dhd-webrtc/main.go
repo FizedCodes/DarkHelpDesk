@@ -32,6 +32,7 @@ func main() {
 	stageDiag := flag.Bool("stage-diag", true, "per-stage diagnostics and slowed-by verdict; false restores v1.22.1")
 	viewerLayout := flag.Bool("viewer-layout", true, "v1.23 viewer layout hints; false restores v1.22.1")
 	keepSession := flag.Bool("keep-session", true, "keep a live viewer when a module opens a control tunnel; false restores v1.22.1")
+	idleVerify := flag.Bool("idle-verify", true, "verify DXGI idle with a sampled frame hash; false restores v1.23.0 idle skip")
 	flag.Parse()
 
 	base := flags.FromEnv()
@@ -43,7 +44,7 @@ func main() {
 		}
 		return nil
 	}
-	flags.SetCurrent(flags.ApplyCLI(base, pick("audio-jitter", audioJitter), pick("audio-limiter", audioLimiter), pick("mixer-sessions", mixerSessions), pick("hidden-tab", hiddenTab), pick("active-monitor", activeMonitor), pick("monitor-stats", monitorStats), pick("gpu-convert", gpuConvert), pick("stage-diag", stageDiag), pick("viewer-layout", viewerLayout), pick("keep-session", keepSession)))
+	flags.SetCurrent(flags.ApplyCLI(base, pick("audio-jitter", audioJitter), pick("audio-limiter", audioLimiter), pick("mixer-sessions", mixerSessions), pick("hidden-tab", hiddenTab), pick("active-monitor", activeMonitor), pick("monitor-stats", monitorStats), pick("gpu-convert", gpuConvert), pick("stage-diag", stageDiag), pick("viewer-layout", viewerLayout), pick("keep-session", keepSession), pick("idle-verify", idleVerify)))
 
 	diag.Init()
 	defer diag.Close()

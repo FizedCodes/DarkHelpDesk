@@ -4,6 +4,8 @@ import "time"
 
 const (
 	idleRefreshInterval = 2 * time.Second
+	recentChangeWindow  = 2 * time.Second
+	recentIdleRefresh   = 250 * time.Millisecond
 	keyframeDebounce    = 750 * time.Millisecond
 	videoQueueLatency   = 150 * time.Millisecond
 	defaultFrameBudget  = 32 * 1024
@@ -23,6 +25,23 @@ type monitorSendState struct {
 	dirtySeq          uint64
 	encodedSeq        uint64
 	capturedAt        time.Time
+	lastChangeAt      time.Time
+	lastSampleHash    uint64
+	sampleHashSet     bool
+}
+
+func IdleRefreshInterval(now, lastChange time.Time, fpsCap int, idleVerify bool) time.Duration {
+	if !idleVerify || lastChange.IsZero() || now.Sub(lastChange) >= recentChangeWindow {
+		return idleRefreshInterval
+	}
+	interval := recentIdleRefresh
+	if fpsCap > 0 {
+		capInterval := time.Second / time.Duration(fpsCap)
+		if capInterval > interval {
+			interval = capInterval
+		}
+	}
+	return interval
 }
 
 func (s *monitorSendState) noteCapture(dirty bool, bgra []byte, width, height int) {
@@ -35,6 +54,7 @@ func (s *monitorSendState) noteCaptureAt(dirty bool, bgra []byte, width, height 
 	if dirty {
 		s.pendingDirty = true
 		s.dirtySeq = s.captureSeq
+		s.lastChangeAt = at
 	}
 	if len(bgra) > 0 {
 		if cap(s.lastCapture) < len(bgra) {
@@ -49,13 +69,17 @@ func (s *monitorSendState) noteCaptureAt(dirty bool, bgra []byte, width, height 
 }
 
 func (s *monitorSendState) idleRefreshDue(now time.Time) bool {
+	return s.idleRefreshDueCap(now, 0, false)
+}
+
+func (s *monitorSendState) idleRefreshDueCap(now time.Time, fpsCap int, idleVerify bool) bool {
 	if !s.everSent {
 		return true
 	}
 	if s.lastSentAt.IsZero() {
 		return true
 	}
-	return now.Sub(s.lastSentAt) >= idleRefreshInterval
+	return now.Sub(s.lastSentAt) >= IdleRefreshInterval(now, s.lastChangeAt, fpsCap, idleVerify)
 }
 
 func (s *monitorSendState) encodeDue(now time.Time, fps int) bool {

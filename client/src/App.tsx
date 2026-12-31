@@ -18,7 +18,7 @@ import { ProcessesPage } from "./pages/ProcessesPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { TunnelPage } from "./pages/TunnelPage";
 import type { AppSettings } from "./types";
-import { mergeFeatureFlags, readFeatureFlagsFromSearch, setFeatureFlags, type FeatureFlags } from "./featureFlags";
+import { readFeatureFlagsFromSearch, resolveViewerFeatureFlags, setFeatureFlags, type FeatureFlags } from "./featureFlags";
 
 export default function App() {
   const [ready, setReady] = useState(false);
@@ -38,7 +38,7 @@ export default function App() {
       setFeatureFlags(readFeatureFlagsFromSearch());
       try {
         const tools = await api<{ featureFlags?: Partial<FeatureFlags> }>("/api/webrtc/tools");
-        if (tools.featureFlags) setFeatureFlags(mergeFeatureFlags(readFeatureFlagsFromSearch(), tools.featureFlags));
+        setFeatureFlags(resolveViewerFeatureFlags(tools.featureFlags));
       } catch {
         // Flags stay at query/default values if the tools endpoint is unavailable.
       }

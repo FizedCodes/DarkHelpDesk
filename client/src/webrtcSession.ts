@@ -34,7 +34,7 @@ import {
   type DesktopMonitorRect,
 } from "./desktopUi";
 import { isViewerReplaced, VIEWER_REPLACED_CODE } from "./webrtcReconnect";
-import { featureFlags, mergeFeatureFlags, readFeatureFlagsFromSearch, setFeatureFlags } from "./featureFlags";
+import { featureFlags, resolveViewerFeatureFlags, setFeatureFlags } from "./featureFlags";
 import { shouldBlockRemoteKeyboard } from "./floatConsole";
 import {
   RESUME_LIVENESS_GRACE_MS,
@@ -251,6 +251,8 @@ export async function attachWebrtcViewer(options: {
   };
   const startedAt = Date.now();
   let lastBeat = Date.now();
+  let pingSentAt = 0;
+  let viewerRttMs = 0;
   let iceGraceTimer: number | null = null;
   const noteBeat = () => {
     lastBeat = Date.now();
@@ -522,7 +524,10 @@ export async function attachWebrtcViewer(options: {
     if (typeof payload.audioUnderruns === "number") audioUnderruns = payload.audioUnderruns;
     if (typeof payload.audioConcealed === "number") audioConcealed = payload.audioConcealed;
     if (typeof payload.audioBufferMs === "number") audioBufferMs = payload.audioBufferMs;
-    if (payload.featureFlags) setFeatureFlags(mergeFeatureFlags(readFeatureFlagsFromSearch(), payload.featureFlags as never));
+    if (payload.featureFlags) setFeatureFlags(resolveViewerFeatureFlags(payload.featureFlags as never));
+    if (payload.type === "pong" && pingSentAt > 0) {
+      viewerRttMs = Math.max(0, Date.now() - pingSentAt);
+    }
     if (payload.type === "ready" || payload.type === "pong" || payload.type === "status" || payload.type === "active" || payload.locked != null || payload.captureWarning || typeof payload.activeMonitor === "number") {
       options.onStatus?.(payload);
     }
@@ -1069,7 +1074,15 @@ export async function attachWebrtcViewer(options: {
   const pingTimer = window.setInterval(() => {
     if (closed) return;
     noteActivity();
+    pingSentAt = Date.now();
     sendControl({ type: "ping" });
+    sendControl({
+      type: "viewer-stats",
+      rttMs: viewerRttMs,
+      viewerDecodeMs,
+      viewerDropped,
+      viewerFps: lastFps,
+    });
     emitStats();
     if (!live) return;
     const now = Date.now();

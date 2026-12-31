@@ -10,6 +10,7 @@ export interface FeatureFlags {
   viewerLayout: boolean;
   keepSession: boolean;
   floatConsole: boolean;
+  idleVerify: boolean;
 }
 
 export const DEFAULT_FEATURE_FLAGS: FeatureFlags = {
@@ -24,6 +25,7 @@ export const DEFAULT_FEATURE_FLAGS: FeatureFlags = {
   viewerLayout: true,
   keepSession: true,
   floatConsole: true,
+  idleVerify: true,
 };
 
 const QUERY_KEYS: Array<[keyof FeatureFlags, string]> = [
@@ -38,6 +40,7 @@ const QUERY_KEYS: Array<[keyof FeatureFlags, string]> = [
   ["viewerLayout", "viewer-layout"],
   ["keepSession", "keep-session"],
   ["floatConsole", "float-console"],
+  ["idleVerify", "idle-verify"],
 ];
 
 function parseQueryFlag(raw: string | null, fallback: boolean): boolean {
@@ -48,11 +51,15 @@ function parseQueryFlag(raw: string | null, fallback: boolean): boolean {
   return fallback;
 }
 
-export function readFeatureFlagsFromSearch(search = typeof window === "undefined" ? "" : window.location.search): FeatureFlags {
+export function readFeatureFlagsFromSearch(
+  search = typeof window === "undefined" ? "" : window.location.search,
+  base: FeatureFlags = DEFAULT_FEATURE_FLAGS,
+): FeatureFlags {
   const params = new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);
-  const next = { ...DEFAULT_FEATURE_FLAGS };
+  const next = { ...base };
   for (const [key, query] of QUERY_KEYS) {
-    next[key] = parseQueryFlag(params.get(query), true);
+    const raw = params.get(query);
+    if (raw != null && raw !== "") next[key] = parseQueryFlag(raw, base[key]);
   }
   return next;
 }
@@ -60,6 +67,13 @@ export function readFeatureFlagsFromSearch(search = typeof window === "undefined
 export function mergeFeatureFlags(base: FeatureFlags, overlay?: Partial<FeatureFlags> | null): FeatureFlags {
   if (!overlay) return { ...base };
   return { ...base, ...overlay };
+}
+
+export function resolveViewerFeatureFlags(
+  serverFlags?: Partial<FeatureFlags> | null,
+  search = typeof window === "undefined" ? "" : window.location.search,
+): FeatureFlags {
+  return readFeatureFlagsFromSearch(search, mergeFeatureFlags(DEFAULT_FEATURE_FLAGS, serverFlags));
 }
 
 let current: FeatureFlags = { ...DEFAULT_FEATURE_FLAGS };

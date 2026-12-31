@@ -159,6 +159,10 @@ func (e *threadEncoder) ConvertPath() string {
 	return "CPU"
 }
 
+func (e *threadEncoder) LastConvertNs() int64 {
+	return EncoderConvertNs(e.inner)
+}
+
 func (e *threadEncoder) Path() string {
 	if e.inner == nil {
 		return PendingPath

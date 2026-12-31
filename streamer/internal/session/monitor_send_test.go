@@ -136,6 +136,78 @@ func TestLastDirtyChangeIsAlwaysDelivered(t *testing.T) {
 	}
 }
 
+func TestIdleVerifyAdaptiveRefreshAndSampledChange(t *testing.T) {
+	start := time.Unix(1_700_000_000, 0)
+	static := make([]byte, 64*36*4)
+	changed := append([]byte(nil), static...)
+	changed[0] = 90
+
+	state := &monitorSendState{}
+	state.noteCaptureAt(true, static, 64, 36, start)
+	state.noteSentSeq(start, true, state.captureSeq, start)
+	state.lastChangeAt = start
+
+	if IdleRefreshInterval(start.Add(100*time.Millisecond), state.lastChangeAt, 30, true) != 250*time.Millisecond {
+		t.Fatal("a recently changing monitor must refresh about every 250ms")
+	}
+	if state.idleRefreshDueCap(start.Add(200*time.Millisecond), 30, true) {
+		t.Fatal("adaptive refresh must not fire before 250ms")
+	}
+	if !state.idleRefreshDueCap(start.Add(250*time.Millisecond), 30, true) {
+		t.Fatal("adaptive refresh must fire at 250ms while the monitor recently changed")
+	}
+	if state.idleRefreshDueCap(start.Add(time.Second), 30, false) {
+		t.Fatal("flag off must keep the 2s idle keepalive")
+	}
+
+	hash := capture.SparseSampleSig(static, 64, 36)
+	state.lastSampleHash = hash
+	state.sampleHashSet = true
+	dirty, miss := capture.VerifyIdleChange(false, state.lastSampleHash, capture.SparseSampleSig(static, 64, 36), true)
+	if dirty || miss {
+		t.Fatal("a static screen must stay idle")
+	}
+	if IdleRefreshInterval(start.Add(3*time.Second), start, 30, true) != 2*time.Second {
+		t.Fatal("after 2s without a real change the monitor returns to the 2s keepalive")
+	}
+	state.noteCaptureAt(false, static, 64, 36, start.Add(3*time.Second))
+	state.noteSentSeq(start.Add(3*time.Second), false, state.captureSeq, start.Add(3*time.Second))
+	if state.idleRefreshDueCap(start.Add(4*time.Second), 30, true) {
+		t.Fatal("a static screen must stay idle before the 2s keepalive")
+	}
+	if !state.idleRefreshDueCap(start.Add(5*time.Second), 30, true) {
+		t.Fatal("static idle keepalive is still due after 2s")
+	}
+
+	dirty, miss = capture.VerifyIdleChange(false, hash, capture.SparseSampleSig(changed, 64, 36), true)
+	if !dirty || !miss {
+		t.Fatal("DXGI-silent pixel change must be treated as dirty")
+	}
+	silent := &monitorSendState{}
+	silent.noteCaptureAt(true, static, 64, 36, start)
+	silent.noteSentSeq(start, true, silent.captureSeq, start)
+	sent := 1
+	for i := 1; i <= 30; i++ {
+		at := start.Add(time.Duration(i) * 33 * time.Millisecond)
+		frame := static
+		if i%2 == 0 {
+			frame = changed
+		}
+		sampleDirty, _ := capture.VerifyIdleChange(false, capture.SparseSampleSig(static, 64, 36), capture.SparseSampleSig(frame, 64, 36), true)
+		silent.noteCaptureAt(sampleDirty, frame, 64, 36, at)
+		if silent.shouldEncode(sampleDirty, false, at) && silent.encodeDue(at, 30) {
+			silent.noteSentSeq(at, false, silent.captureSeq, at)
+			sent++
+		}
+	}
+	if sent < 4 {
+		t.Fatalf("DXGI-silent changing monitor must keep at least 4 FPS, sent=%d", sent)
+	}
+	if sent > 31 {
+		t.Fatalf("inactive cap must still bound encode rate, sent=%d", sent)
+	}
+}
+
 func TestKeyframeRequestsDebouncePerMonitor(t *testing.T) {
 	now := time.Now()
 	if !keyframeRequestAllowed(time.Time{}, now) {

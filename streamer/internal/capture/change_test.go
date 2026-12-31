@@ -44,3 +44,37 @@ func TestDXGINeverTreatsWindowsChangeAsUnchanged(t *testing.T) {
 		t.Fatal("unreadable DXGI metadata must not hide a delivered frame")
 	}
 }
+
+func TestSparseSampleSigDetectsSparsePixelChange(t *testing.T) {
+	width, height := 64, 36
+	static := make([]byte, width*height*4)
+	for i := range static {
+		static[i] = 40
+	}
+	changed := append([]byte(nil), static...)
+	changed[0] = 200
+	if SparseSampleSig(static, width, height) == 0 {
+		t.Fatal("sample signature must be non-zero for a real frame")
+	}
+	if SparseSampleSig(static, width, height) != SparseSampleSig(append([]byte(nil), static...), width, height) {
+		t.Fatal("identical frames must keep the same sample signature")
+	}
+	if SparseSampleSig(static, width, height) == SparseSampleSig(changed, width, height) {
+		t.Fatal("a sampled pixel change must change the signature")
+	}
+}
+
+func TestVerifyIdleChangeFindsDXGIMiss(t *testing.T) {
+	dirty, miss := VerifyIdleChange(false, 11, 22, true)
+	if !dirty || !miss {
+		t.Fatal("a sampled change DXGI missed must count as dirty and mpoMiss")
+	}
+	dirty, miss = VerifyIdleChange(false, 11, 11, true)
+	if dirty || miss {
+		t.Fatal("a static sampled frame must stay idle")
+	}
+	dirty, miss = VerifyIdleChange(true, 11, 11, true)
+	if !dirty || miss {
+		t.Fatal("a DXGI dirty report stays dirty without counting mpoMiss")
+	}
+}

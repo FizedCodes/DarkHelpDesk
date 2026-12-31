@@ -48,3 +48,19 @@ func TestSlowedByThresholds(t *testing.T) {
 		t.Fatalf("healthy verdict=%s", got)
 	}
 }
+
+func TestStreamerStageMsFeedsVerdict(t *testing.T) {
+	if got := StreamerStageMs(4, 3, 14); got != 21 {
+		t.Fatalf("stage sum=%v", got)
+	}
+	if got := SlowedByVerdict(SlowedByInput{StreamerMs: StreamerStageMs(4, 3, 14), ViewerFPS: 30, TargetFPS: 60}); got != "our streamer" {
+		t.Fatalf("real stage times must be able to produce our streamer, got %s", got)
+	}
+	var roll rollingStage
+	now := time.Unix(1_700_000_000, 0)
+	roll.add(now, StageSample{Captured: true, Encoded: true, Sent: true, CaptureNs: 4_000_000, ConvertNs: 3_000_000, EncodeNs: 5_000_000, Bytes: 2000})
+	snap := roll.snapshot(now.Add(100 * time.Millisecond))
+	if snap.CaptureMs < 3.9 || snap.ConvertMs < 2.9 || snap.EncodeMs < 4.9 {
+		t.Fatalf("stage window lost timings: %+v", snap)
+	}
+}

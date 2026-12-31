@@ -40,3 +40,11 @@ func EncoderConvertPath(enc Encoder) string {
 	}
 	return "CPU"
 }
+
+// EncoderConvertNs is the last BGRA→NV12 convert duration when the encoder reports it.
+func EncoderConvertNs(enc Encoder) int64 {
+	if reporter, ok := enc.(interface{ LastConvertNs() int64 }); ok {
+		return reporter.LastConvertNs()
+	}
+	return 0
+}

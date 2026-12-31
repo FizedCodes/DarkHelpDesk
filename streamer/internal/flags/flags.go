@@ -11,16 +11,17 @@ import (
 // 0/false/off, or pass the streamer CLI --flag=false, to restore v1.22.1 behavior
 // for that item without a rebuild.
 const (
-	AudioJitterEnv     = "DHD_AUDIO_JITTER"
-	AudioLimiterEnv    = "DHD_AUDIO_LIMITER"
-	MixerSessionsEnv   = "DHD_MIXER_SESSIONS"
-	HiddenTabEnv       = "DHD_HIDDEN_TAB"
-	ActiveMonitorEnv   = "DHD_ACTIVE_MONITOR"
-	MonitorStatsEnv    = "DHD_MONITOR_STATS"
-	GPUConvertEnv      = "DHD_GPU_CONVERT"
-	StageDiagEnv       = "DHD_STAGE_DIAG"
-	ViewerLayoutEnv    = "DHD_VIEWER_LAYOUT"
-	KeepSessionEnv     = "DHD_KEEP_SESSION"
+	AudioJitterEnv   = "DHD_AUDIO_JITTER"
+	AudioLimiterEnv  = "DHD_AUDIO_LIMITER"
+	MixerSessionsEnv = "DHD_MIXER_SESSIONS"
+	HiddenTabEnv     = "DHD_HIDDEN_TAB"
+	ActiveMonitorEnv = "DHD_ACTIVE_MONITOR"
+	MonitorStatsEnv  = "DHD_MONITOR_STATS"
+	GPUConvertEnv    = "DHD_GPU_CONVERT"
+	StageDiagEnv     = "DHD_STAGE_DIAG"
+	ViewerLayoutEnv  = "DHD_VIEWER_LAYOUT"
+	KeepSessionEnv   = "DHD_KEEP_SESSION"
+	IdleVerifyEnv    = "DHD_IDLE_VERIFY"
 )
 
 // Set is the resolved on/off state for every v1.23.0 feature.
@@ -35,6 +36,7 @@ type Set struct {
 	StageDiag     bool `json:"stageDiag"`
 	ViewerLayout  bool `json:"viewerLayout"`
 	KeepSession   bool `json:"keepSession"`
+	IdleVerify    bool `json:"idleVerify"`
 }
 
 var (
@@ -55,6 +57,7 @@ func Defaults() Set {
 		StageDiag:     true,
 		ViewerLayout:  true,
 		KeepSession:   true,
+		IdleVerify:    true,
 	}
 }
 
@@ -94,11 +97,12 @@ func FromEnv() Set {
 		StageDiag:     envOr(StageDiagEnv, d.StageDiag),
 		ViewerLayout:  envOr(ViewerLayoutEnv, d.ViewerLayout),
 		KeepSession:   envOr(KeepSessionEnv, d.KeepSession),
+		IdleVerify:    envOr(IdleVerifyEnv, d.IdleVerify),
 	}
 }
 
 // ApplyCLI overlays explicit CLI values. Nil pointers leave the env/default value.
-func ApplyCLI(base Set, audioJitter, audioLimiter, mixerSessions, hiddenTab, activeMonitor, monitorStats, gpuConvert, stageDiag, viewerLayout, keepSession *bool) Set {
+func ApplyCLI(base Set, audioJitter, audioLimiter, mixerSessions, hiddenTab, activeMonitor, monitorStats, gpuConvert, stageDiag, viewerLayout, keepSession, idleVerify *bool) Set {
 	if audioJitter != nil {
 		base.AudioJitter = *audioJitter
 	}
@@ -128,6 +132,9 @@ func ApplyCLI(base Set, audioJitter, audioLimiter, mixerSessions, hiddenTab, act
 	}
 	if keepSession != nil {
 		base.KeepSession = *keepSession
+	}
+	if idleVerify != nil {
+		base.IdleVerify = *idleVerify
 	}
 	return base
 }

@@ -16,7 +16,7 @@ import { remoteDesktopProgressDetail } from "../webrtcTransport";
 import { closeDesktopAudio, desktopAudioState, subscribeDesktopAudioState, unlockDesktopAudio } from "../desktopAudio";
 import { primaryMonitorId, shouldShowUnmutePrompt } from "../desktopInput";
 import { MIXER_SLIDER_DEBOUNCE_MS, STREAMER_UPDATE_NOTICE, VIEWER_CANVAS_CLASS, activeMonitorTileClass, canRefreshDisplays, formatLiveStats, formatMonitorTileLabel, holdMixerControls, isTypingTarget, liveViewerStatusLabel, mixerControlHeld, mixerDeltaMessages, mixerSliderOnlyChange, monitorPickerVisible, nativeCanvasHidden, readClickToTrack, sideBySideLayoutVisible, streamerNeedsUpdate, vncLiveStats, vncSingleMonitorNote, webrtcViewerUsesCrop, writeClickToTrack } from "../desktopUi";
-import { featureFlags } from "../featureFlags";
+import { featureFlags, readFeatureFlagsFromSearch } from "../featureFlags";
 import { shouldPauseDecodeWhileAway } from "../keepSession";
 import { viewerIsBackgrounded } from "../visibilitySession";
 import { isConsoleInputTarget } from "../floatConsole";
@@ -714,7 +714,7 @@ export function DesktopPage({
     const hostId = selected.id;
     const started = await api<{ progress: VncProgress }>(`/api/hosts/${hostId}/webrtc/start`, {
       method: "POST",
-      body: JSON.stringify({ lowData: relayEnabled }),
+      body: JSON.stringify({ lowData: relayEnabled, flags: readFeatureFlagsFromSearch() }),
     });
     if (hostEpochRef.current !== epoch) throw new Error("Host changed");
     setProgress(started.progress);

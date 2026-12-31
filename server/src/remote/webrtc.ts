@@ -10,7 +10,7 @@ import { withSftp, sftpWriteFile } from "./sftp.js";
 import { encodeJson, PacketReader, PacketType, WEBRTC_PORT, type StreamerMessage } from "./webrtc-protocol.js";
 import type { MonitorBounds } from "./monitors.js";
 import { createHostPromiseGate } from "./hostGate.js";
-import { streamerFlagArgs } from "./feature-flags.js";
+import { readFeatureFlags, streamerFlagArgs, type FeatureFlags } from "./feature-flags.js";
 
 const REMOTE_DIR_NAME = "DarkHelpDesk-WebRTC";
 const REMOTE_DIR_PS = `(Join-Path ([IO.Path]::GetTempPath()) '${REMOTE_DIR_NAME}')`;
@@ -36,6 +36,7 @@ export interface WebrtcSession {
   monitors: MonitorBounds[];
   conn: Client;
   startedAt: string;
+  flags?: FeatureFlags;
 }
 
 interface LiveWebrtcSession extends WebrtcSession {
@@ -125,7 +126,7 @@ export class WebrtcSessionManager {
     session.idleTimer.unref?.();
   }
 
-  async start(host: FriendHost, onStage?: WebrtcStageReporter, lowData = false): Promise<WebrtcSession> {
+  async start(host: FriendHost, onStage?: WebrtcStageReporter, lowData = false, flags: FeatureFlags = readFeatureFlags()): Promise<WebrtcSession> {
     onStage?.("tools");
     const tools = await inspectWebrtcTools(this.toolsDir);
     if (!tools.ready || !tools.binary) {
@@ -134,15 +135,16 @@ export class WebrtcSessionManager {
     const existing = [...this.sessions.values()].find((session) => session.hostId === host.id);
     if (existing) {
       const stale = await this.runningStreamerMismatch(host, tools.binary);
-      if (stale) {
-        onStage?.("upload", { label: "Replacing the running streamer with the Lab binary" });
+      const flagsChanged = streamerFlagArgs(existing.flags ?? readFeatureFlags()) !== streamerFlagArgs(flags);
+      if (stale || flagsChanged) {
+        onStage?.("upload", { label: stale ? "Replacing the running streamer with the Lab binary" : "Restarting the streamer with session flags" });
         await this.stop(existing.id);
       } else {
         onStage?.("viewer", { label: "Reusing the live WebRTC session" });
         return existing;
       }
     }
-    return this.starts.run(host.id, () => this.startOnce(host, tools.binary!, onStage, lowData));
+    return this.starts.run(host.id, () => this.startOnce(host, tools.binary!, onStage, lowData, flags));
   }
 
   async labBinaryHash(): Promise<string | null> {
@@ -166,11 +168,12 @@ export class WebrtcSessionManager {
     }
   }
 
-  private async startOnce(host: FriendHost, binary: string, onStage?: WebrtcStageReporter, lowData = false): Promise<WebrtcSession> {
+  private async startOnce(host: FriendHost, binary: string, onStage?: WebrtcStageReporter, lowData = false, flags: FeatureFlags = readFeatureFlags()): Promise<WebrtcSession> {
     const existing = [...this.sessions.values()].find((session) => session.hostId === host.id);
     if (existing) {
       const stale = await this.runningStreamerMismatch(host, binary);
-      if (!stale) {
+      const flagsChanged = streamerFlagArgs(existing.flags ?? readFeatureFlags()) !== streamerFlagArgs(flags);
+      if (!stale && !flagsChanged) {
         onStage?.("viewer", { label: "Reusing the live WebRTC session" });
         return existing;
       }
@@ -200,7 +203,7 @@ export class WebrtcSessionManager {
         onStage?.("service");
         const start = await execCommand(
           resolved.conn,
-          powershellCommand(startWebrtcScript(`${remoteDir}\\dhd-webrtc.exe`, taskName, lowData), {
+          powershellCommand(startWebrtcScript(`${remoteDir}\\dhd-webrtc.exe`, taskName, lowData, streamerFlagArgs(flags)), {
             watchdogMs: powershellWatchdogMs(START_TIMEOUT_MS),
           }),
           { timeoutMs: START_TIMEOUT_MS },
@@ -219,6 +222,7 @@ export class WebrtcSessionManager {
           startedAt: new Date().toISOString(),
           attached: false,
           viewers: 0,
+          flags,
         };
         this.sessions.set(session.id, session);
         this.watchConnection(session);
