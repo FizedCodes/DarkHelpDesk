@@ -17,8 +17,6 @@ var (
 	activeUser32             = windows.NewLazySystemDLL("user32.dll")
 	procGetCursorPos         = activeUser32.NewProc("GetCursorPos")
 	procMonitorFromPoint     = activeUser32.NewProc("MonitorFromPoint")
-	procGetForegroundWindow  = activeUser32.NewProc("GetForegroundWindow")
-	procMonitorFromWindow    = activeUser32.NewProc("MonitorFromWindow")
 	procGetMonitorInfoActive = activeUser32.NewProc("GetMonitorInfoW")
 )
 
@@ -29,26 +27,31 @@ type cursorPoint struct {
 
 // CursorMonitorIndex reports the monitor that currently contains the cursor.
 func CursorMonitorIndex(mons []protocol.Monitor) (int, bool) {
+	return CursorMonitorIndexOnOutputs(mons, nil)
+}
+
+// CursorMonitorIndexOnOutputs maps the cursor HMONITOR onto DXGI output handles.
+func CursorMonitorIndexOnOutputs(mons []protocol.Monitor, handles []uintptr) (int, bool) {
 	var pt cursorPoint
 	r, _, _ := procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
 	if r == 0 {
 		return 0, false
 	}
-	if index, ok := monitorIndexFromHandle(mons, monitorFromPoint(pt.X, pt.Y)); ok {
+	hmon := monitorFromPoint(pt.X, pt.Y)
+	if index, ok := MonitorIndexForHandles(handles, hmon); ok {
+		return index, true
+	}
+	if index, ok := monitorIndexFromHandle(mons, hmon); ok {
 		return index, true
 	}
 	return MonitorIndexAtPoint(mons, int(pt.X), int(pt.Y)), true
 }
 
-// ForegroundMonitorIndex reports the monitor of the foreground window.
-// Used when the cursor cannot be read, for example on the secure desktop.
+// ForegroundMonitorIndex is unused for active-monitor tracking. Focus changes
+// must not move the active display while the cursor is parked.
 func ForegroundMonitorIndex(mons []protocol.Monitor) (int, bool) {
-	hwnd, _, _ := procGetForegroundWindow.Call()
-	if hwnd == 0 {
-		return 0, false
-	}
-	hmon, _, _ := procMonitorFromWindow.Call(hwnd, monitorDefaultToNearest)
-	return monitorIndexFromHandle(mons, hmon)
+	_ = mons
+	return 0, false
 }
 
 func monitorFromPoint(x, y int32) uintptr {

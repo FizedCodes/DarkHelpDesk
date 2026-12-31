@@ -32,6 +32,8 @@ func MonitorFPSCap(allView bool, index, active, requested, inactiveCap int) int 
 }
 
 // EncodeDue reports whether a monitor may emit another frame at fps.
+// The comparison uses capture timestamps so encode duration cannot steal the
+// next slot. A cap delays a dirty frame; it never drops it.
 func EncodeDue(last time.Time, now time.Time, fps int) bool {
 	if last.IsZero() {
 		return true
@@ -39,5 +41,17 @@ func EncodeDue(last time.Time, now time.Time, fps int) bool {
 	if fps <= 0 {
 		fps = 60
 	}
-	return now.Sub(last) >= time.Second/time.Duration(fps)
+	interval := time.Second / time.Duration(fps)
+	// Allow a little capture jitter so a 60 FPS active monitor is not halved.
+	slack := interval / 8
+	return now.Sub(last)+slack >= interval
+}
+
+// ActiveMonitorNeedsPace is false when the monitor is allowed the capture rate.
+// Those displays follow PR #19 and encode every dirty capture.
+func ActiveMonitorNeedsPace(fpsCap, requested int) bool {
+	if requested <= 0 {
+		requested = 60
+	}
+	return fpsCap > 0 && fpsCap < requested
 }

@@ -75,8 +75,37 @@ type dxgiOutput struct {
 	fresh         bool
 	adapterLUID   uint64
 	adapterVendor uint32
+	monitorHandle uintptr
 	dirtyBuf      []byte
 	moveBuf       []byte
+}
+
+func (c *dxgiCapturer) CursorMonitorIndex() (int, bool) {
+	c.mu.Lock()
+	handles := make([]uintptr, len(c.outputs))
+	mons := c.fallback.Monitors()
+	indexes := make([]int, len(c.outputs))
+	for i := range c.outputs {
+		handles[i] = c.outputs[i].monitorHandle
+		id := monitorIDForRect(mons, c.outputs[i].x, c.outputs[i].y, c.outputs[i].width, c.outputs[i].height)
+		if id == "" && i < len(mons) {
+			id = mons[i].ID
+		}
+		indexes[i] = monitorIndexByID(mons, id)
+	}
+	c.mu.Unlock()
+	var pt cursorPoint
+	r, _, _ := procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+	if r == 0 {
+		return 0, false
+	}
+	hmon := monitorFromPoint(pt.X, pt.Y)
+	if outIndex, ok := MonitorIndexForHandles(handles, hmon); ok {
+		if outIndex >= 0 && outIndex < len(indexes) {
+			return indexes[outIndex], true
+		}
+	}
+	return CursorMonitorIndexOnOutputs(mons, handles)
 }
 
 func (c *dxgiCapturer) Path() string {
@@ -831,6 +860,7 @@ func duplicateAdapterOutputs(dev dxgiDevice, seen map[[2]int]bool) ([]dxgiOutput
 			y:             int(desc.Desktop.Top),
 			adapterLUID:   dev.luid,
 			adapterVendor: dev.vendor,
+			monitorHandle: desc.Monitor,
 		}
 		if desc.Rotation > 1 || width <= 0 || height <= 0 {
 			release(output)

@@ -68,6 +68,7 @@ type mfEncoder struct {
 	outBuf            []byte
 	annexBuf          []byte
 	bitrateScale      float64
+	bitrateReadback   int
 	captureLUID       uint64
 	captureVendor     uint32
 	encoderLUID       uint64
@@ -139,6 +140,9 @@ func (e *mfEncoder) Path() string {
 func (e *mfEncoder) TargetBitrate() int {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.bitrateReadback > 0 {
+		return e.bitrateReadback
+	}
 	return e.bitrate
 }
 
@@ -285,7 +289,7 @@ func (e *mfEncoder) Encode(width, height int, bgra []byte, quality int) (Encoded
 			return Encoded{}, err
 		}
 	} else if e.bitrate != bitrate {
-		applyRateControl(e.transform, bitrate)
+		e.bitrateReadback = applyRateControl(e.transform, bitrate)
 		e.bitrate = bitrate
 	}
 	e.nv12Buf = BGRAToNV12Into(e.nv12Buf, width, height, bgra)
@@ -444,7 +448,7 @@ func (e *mfEncoder) configure(width, height, bitrate, qualityVsSpeed int) error 
 		return fmt.Errorf("SetInputType 0x%x", hr)
 	}
 	_ = codecSetBool(e.transform, guidAVEncCommonLowLatency, true)
-	applyRateControl(e.transform, bitrate)
+	e.bitrateReadback = applyRateControl(e.transform, bitrate)
 	applyLowLatencyCodecAPI(e.transform, qualityVsSpeed)
 	if hr := comCall(e.transform, 23, mftMessageNotifyBeginStreaming, 0); hr != 0 {
 		diag.Errorf("%s", diag.HRESULT("NOTIFY_BEGIN_STREAMING", hr))
@@ -996,18 +1000,41 @@ func codecSetUint(transform uintptr, key windows.GUID, value uint32) error {
 	return hrErr(comCall(api, 9, uintptr(unsafe.Pointer(&key)), uintptr(unsafe.Pointer(&v))), "SetValue")
 }
 
-func applyRateControl(transform uintptr, bitrate int) {
+func codecGetUint(transform uintptr, key windows.GUID) (uint32, error) {
+	api := codecAPI(transform)
+	if api == 0 {
+		return 0, fmt.Errorf("ICodecAPI unavailable")
+	}
+	defer release(api)
+	var v variant
+	hr := comCall(api, 8, uintptr(unsafe.Pointer(&key)), uintptr(unsafe.Pointer(&v)))
+	if err := hrErr(hr, "GetValue"); err != nil {
+		return 0, err
+	}
+	return uint32(v.Val), nil
+}
+
+func applyRateControl(transform uintptr, bitrate int) int {
 	peak := MaxBitRateForTarget(bitrate)
 	if err := codecSetUint(transform, guidAVEncCommonRateControlMode, 1); err != nil { // PeakConstrainedVBR
 		diag.Printf("ICodecAPI PeakConstrainedVBR unavailable: %v", err)
 		_ = codecSetUint(transform, guidAVEncCommonMeanBitRate, uint32(bitrate))
-		return
+	} else {
+		_ = codecSetUint(transform, guidAVEncCommonMeanBitRate, uint32(bitrate))
+		if err := codecSetUint(transform, guidAVEncCommonMaxBitRate, uint32(peak)); err != nil {
+			diag.Printf("ICodecAPI AVEncCommonMaxBitRate unavailable: %v", err)
+		}
 	}
-	_ = codecSetUint(transform, guidAVEncCommonMeanBitRate, uint32(bitrate))
-	if err := codecSetUint(transform, guidAVEncCommonMaxBitRate, uint32(peak)); err != nil {
-		diag.Printf("ICodecAPI AVEncCommonMaxBitRate unavailable: %v", err)
+	readback, err := codecGetUint(transform, guidAVEncCommonMeanBitRate)
+	if err != nil {
+		diag.Printf("ICodecAPI rate control PeakConstrainedVBR mean=%d max=%d readback=unavailable err=%v", bitrate, peak, err)
+		return bitrate
 	}
-	diag.Printf("ICodecAPI rate control PeakConstrainedVBR mean=%d max=%d", bitrate, peak)
+	diag.Printf("ICodecAPI rate control PeakConstrainedVBR mean=%d max=%d readback=%d", bitrate, peak, readback)
+	if readback == 0 {
+		return bitrate
+	}
+	return int(readback)
 }
 
 func applyLowLatencyCodecAPI(transform uintptr, qualityVsSpeed int) {

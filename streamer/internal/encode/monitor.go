@@ -38,11 +38,10 @@ type MonitorActivity struct {
 }
 
 const (
-	activeBitrateShare     = 0.80
-	idleBitrateShare       = 0.20
-	cursorActiveShare      = 0.70
-	cursorIdleKeepalive    = 0.08
-	cursorBusyInactiveRest = 0.30
+	activeBitrateShare  = 0.80
+	idleBitrateShare    = 0.20
+	cursorActiveShare   = 1.0
+	cursorInactiveShare = 0.55
 )
 
 // AllocateMonitorBitrateShares splits the Quality bitrate budget across monitors.
@@ -90,10 +89,11 @@ func AllocateMonitorBitrateShares(monitors []MonitorActivity) []float64 {
 	return shares
 }
 
-// AllocateCursorBitrateShares gives the cursor's monitor the larger share of the
-// quality total. Idle monitors keep only a keepalive slice. Single-monitor view
+// AllocateCursorBitrateShares gives the active monitor PR #19's full per-encoder
+// q-level target. Inactive monitors get 55% of that target. Single-monitor view
 // returns a full share for the selected display.
 func AllocateCursorBitrateShares(count, active int, idle []bool, allView bool) []float64 {
+	_ = idle
 	if count <= 0 {
 		return nil
 	}
@@ -107,53 +107,23 @@ func AllocateCursorBitrateShares(count, active int, idle []bool, allView bool) [
 	if active < 0 || active >= count {
 		active = 0
 	}
-	busyOthers := 0
-	idleOthers := 0
-	for i := 0; i < count; i++ {
+	for i := range shares {
 		if i == active {
-			continue
-		}
-		if i < len(idle) && idle[i] {
-			idleOthers++
+			shares[i] = cursorActiveShare
 		} else {
-			busyOthers++
-		}
-	}
-	if busyOthers == 0 && idleOthers == 0 {
-		shares[active] = 1
-		return shares
-	}
-	idleEach := 0.0
-	if idleOthers > 0 {
-		idleEach = cursorIdleKeepalive
-		if idleEach*float64(idleOthers) > 0.20 {
-			idleEach = 0.20 / float64(idleOthers)
-		}
-	}
-	remain := 1 - idleEach*float64(idleOthers)
-	if busyOthers == 0 {
-		shares[active] = remain
-		for i := 0; i < count; i++ {
-			if i != active {
-				shares[i] = idleEach
-			}
-		}
-		return shares
-	}
-	activeShare := cursorActiveShare
-	if activeShare > remain {
-		activeShare = remain * 0.70
-	}
-	otherEach := (remain - activeShare) / float64(busyOthers)
-	for i := 0; i < count; i++ {
-		switch {
-		case i == active:
-			shares[i] = activeShare
-		case i < len(idle) && idle[i]:
-			shares[i] = idleEach
-		default:
-			shares[i] = otherEach
+			shares[i] = cursorInactiveShare
 		}
 	}
 	return shares
+}
+
+// MonitorBitrateTarget is the encoder mean bitrate for one display.
+func MonitorBitrateTarget(slider int, lowData bool, width int, congestion, share float64) int {
+	if congestion <= 0 {
+		congestion = 1
+	}
+	if share <= 0 {
+		share = 1
+	}
+	return BitrateForQualityScaled(slider, lowData, width, congestion*share)
 }

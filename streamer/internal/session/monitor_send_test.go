@@ -63,6 +63,61 @@ func TestIdleRefreshEmittedOncePerTwoSeconds(t *testing.T) {
 	}
 }
 
+func TestDirtyChangeDuringCappedSlotEncodesAtNextSlot(t *testing.T) {
+	state := &monitorSendState{}
+	start := time.Unix(1_700_000_000, 0)
+	state.noteCaptureAt(true, []byte{1, 1, 1, 1}, 1, 1, start)
+	state.noteSentSeq(start, true, state.captureSeq, start)
+	dirtyAt := start.Add(10 * time.Millisecond)
+	state.noteCaptureAt(true, []byte{7, 7, 7, 7}, 1, 1, dirtyAt)
+	if state.encodeDue(dirtyAt, 30) {
+		t.Fatal("inactive 30 FPS cap must delay the dirty frame")
+	}
+	if !state.pendingDirty {
+		t.Fatal("a DXGI change during a capped slot must stay dirty")
+	}
+	next := start.Add(34 * time.Millisecond)
+	state.noteCaptureAt(false, []byte{7, 7, 7, 7}, 1, 1, next)
+	if !state.pendingDirty {
+		t.Fatal("the delayed change must still be pending")
+	}
+	if !state.encodeDue(next, 30) {
+		t.Fatal("the next 30 FPS slot must encode the delayed change")
+	}
+	img, _, _, seq, _ := state.latestImage()
+	if seq != state.captureSeq || len(img) == 0 || img[0] != 7 {
+		t.Fatalf("next slot must encode the current image, seq=%d pixel=%v", seq, img)
+	}
+}
+
+func TestKeepaliveEncodesCurrentDesktopImage(t *testing.T) {
+	state := &monitorSendState{}
+	start := time.Unix(1_700_000_000, 0)
+	state.noteCaptureAt(true, []byte{1, 2, 3, 4}, 1, 1, start)
+	state.noteSentSeq(start, true, state.captureSeq, start)
+	later := start.Add(2 * time.Second)
+	state.noteCaptureAt(false, []byte{9, 8, 7, 6}, 1, 1, later)
+	if !state.idleRefreshDue(later) {
+		t.Fatal("keepalive must be due after 2s")
+	}
+	img, _, _, _, _ := state.latestImage()
+	if len(img) != 4 || img[0] != 9 || img[3] != 6 {
+		t.Fatalf("keepalive must encode the current desktop image, got %v", img)
+	}
+}
+
+func TestNoteSentDoesNotClearNewerDirtyCapture(t *testing.T) {
+	state := &monitorSendState{}
+	start := time.Unix(1_700_000_000, 0)
+	state.noteCaptureAt(true, []byte{1, 1, 1, 1}, 1, 1, start)
+	encodedSeq := state.captureSeq
+	state.noteCaptureAt(true, []byte{2, 2, 2, 2}, 1, 1, start.Add(16*time.Millisecond))
+	state.noteSentSeq(start.Add(20*time.Millisecond), false, encodedSeq, start)
+	if !state.pendingDirty {
+		t.Fatal("a change captured after the encoded frame must stay dirty")
+	}
+}
+
 func TestLastDirtyChangeIsAlwaysDelivered(t *testing.T) {
 	state := &monitorSendState{}
 	now := time.Now()

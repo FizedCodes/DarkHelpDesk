@@ -99,6 +99,31 @@ func MonitorIndexAtPoint(mons []protocol.Monitor, x, y int) int {
 	return best
 }
 
+// MonitorIndexForHandles maps a MonitorFromPoint HMONITOR onto DXGI outputs.
+func MonitorIndexForHandles(handles []uintptr, hmon uintptr) (int, bool) {
+	if hmon == 0 {
+		return 0, false
+	}
+	for i, handle := range handles {
+		if handle == hmon {
+			return i, true
+		}
+	}
+	return 0, false
+}
+
+// ResolveCursorMonitor keeps the last active index when GetCursorPos fails.
+// Foreground-window changes must not move the active monitor.
+func ResolveCursorMonitor(cursorIndex int, cursorOK bool, last int) (int, bool) {
+	if !cursorOK {
+		return last, false
+	}
+	if cursorIndex < 0 {
+		return last, false
+	}
+	return cursorIndex, true
+}
+
 // MonitorIndexForRect maps a Win32 monitor rect onto our monitor list.
 func MonitorIndexForRect(mons []protocol.Monitor, x, y, w, h int) int {
 	for i, mon := range mons {

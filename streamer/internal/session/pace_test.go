@@ -37,6 +37,40 @@ func TestFPSSplitPacingHonorsActiveAndInactiveIntervals(t *testing.T) {
 	}
 }
 
+func TestContinuousChangesEncodeActiveAtRequestedFPSAndInactiveAt30(t *testing.T) {
+	start := time.Unix(1_700_000_000, 0)
+	active := &monitorSendState{}
+	inactive := &monitorSendState{}
+	activeSent := 0
+	inactiveSent := 0
+	for i := 0; i < 60; i++ {
+		at := start.Add(time.Duration(i) * time.Second / 60)
+		active.noteCaptureAt(true, []byte{byte(i)}, 1, 1, at)
+		inactive.noteCaptureAt(true, []byte{byte(i)}, 1, 1, at)
+		activeCap := MonitorFPSCap(true, 0, 0, 60, InactiveFPSCap)
+		inactiveCap := MonitorFPSCap(true, 1, 0, 60, InactiveFPSCap)
+		if !ActiveMonitorNeedsPace(activeCap, 60) {
+			active.noteSentSeq(at, i == 0, active.captureSeq, at)
+			activeSent++
+		} else if active.encodeDue(at, activeCap) {
+			active.noteSentSeq(at, i == 0, active.captureSeq, at)
+			activeSent++
+		}
+		if inactive.encodeDue(at, inactiveCap) || !inactive.everSent {
+			inactive.noteSentSeq(at, i == 0, inactive.captureSeq, at)
+			inactiveSent++
+		} else if inactive.pendingDirty {
+			// Cap delays; dirty stays until the next slot.
+		}
+	}
+	if activeSent < 58 {
+		t.Fatalf("active monitor encoded %d frames, want the requested 60 FPS", activeSent)
+	}
+	if inactiveSent < 28 || inactiveSent > 32 {
+		t.Fatalf("inactive monitor encoded %d frames, want about 30 FPS", inactiveSent)
+	}
+}
+
 func TestActiveSwitchAppliesWithinOneFrameInterval(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	last := now

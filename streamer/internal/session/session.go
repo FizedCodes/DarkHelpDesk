@@ -545,11 +545,12 @@ func (s *Server) handleMessage(writer *packetWriter, msg protocol.Message) {
 }
 
 type capturedBatch struct {
-	frames  []capture.MonitorFrame
-	monitor string
-	quality int
-	lowData bool
-	fps     int
+	frames     []capture.MonitorFrame
+	monitor    string
+	quality    int
+	lowData    bool
+	fps        int
+	capturedAt time.Time
 }
 
 func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
@@ -621,7 +622,7 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 				} else {
 					blackSince = time.Time{}
 				}
-				item := capturedBatch{frames: frames, monitor: monitor, quality: slider, lowData: low, fps: fps}
+				item := capturedBatch{frames: frames, monitor: monitor, quality: slider, lowData: low, fps: fps, capturedAt: time.Now()}
 				select {
 				case dropped := <-latestCap:
 					for _, mon := range dropped.frames {
@@ -667,7 +668,10 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 			s.mu.Lock()
 			forceJPEG := s.forceJPEG
 			s.mu.Unlock()
-			now := time.Now()
+			now := item.capturedAt
+			if now.IsZero() {
+				now = time.Now()
+			}
 			allView := AllMonitorView(item.monitor)
 			activeIndex := s.currentActiveMonitor()
 			idleFlags := make([]bool, 0, len(item.frames))
@@ -714,7 +718,7 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 					continue
 				}
 				fpsCap := MonitorFPSCap(allView, mon.Index, activeIndex, item.fps, InactiveFPSCap)
-				if s.monitorSent(mon.Index) && !pending && !s.monitorEncodeDue(mon.Index, now, fpsCap) {
+				if ActiveMonitorNeedsPace(fpsCap, item.fps) && s.monitorSent(mon.Index) && !pending && !s.monitorEncodeDue(mon.Index, now, fpsCap) {
 					if dirty || s.monitorPendingDirty(mon.Index) {
 						s.markMonitorPendingDirty(mon.Index)
 					}
@@ -728,7 +732,8 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 					atomic.AddUint64(&s.counterFor(mon.Index).skipCongest, 1)
 					continue
 				}
-				width, height, bgra, nextBuf := encode.ScaleMonitorInto(scaleBufs[mon.Index], mon.Frame.Width, mon.Frame.Height, mon.Frame.BGRA, item.lowData)
+				srcW, srcH, srcBGRA, encodedSeq, encodedAt := s.monitorLatestImage(mon.Index, mon.Frame)
+				width, height, bgra, nextBuf := encode.ScaleMonitorInto(scaleBufs[mon.Index], srcW, srcH, srcBGRA, item.lowData)
 				scaleBufs[mon.Index] = nextBuf
 				encoder := s.encoderFor(mon.Index, forceJPEG)
 				if mon.Frame.AdapterLUID != 0 {
@@ -835,7 +840,7 @@ func (s *Server) pumpMedia(writer *packetWriter, done <-chan struct{}) {
 					s.targetKbps[mon.Index] = encode.BitrateForQuality(quality, item.lowData, width) / 1000
 				}
 				s.mu.Unlock()
-				s.markMonitorSent(mon.Index, videoPacketIsKeyframe(kind, payload) || encoded.JPEG)
+				s.markMonitorSentSeq(mon.Index, videoPacketIsKeyframe(kind, payload) || encoded.JPEG, encodedSeq, encodedAt)
 				if s.monitorNeedsKeyframe(mon.Index) {
 					s.requestMonitorKeyframe(mon.Index)
 				}
@@ -927,6 +932,10 @@ func (s *Server) monitorSent(index int) bool {
 }
 
 func (s *Server) markMonitorSent(index int, keyframe bool) {
+	s.markMonitorSentSeq(index, keyframe, 0, time.Time{})
+}
+
+func (s *Server) markMonitorSentSeq(index int, keyframe bool, encodedSeq uint64, capturedAt time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.sentMonitor == nil {
@@ -934,7 +943,11 @@ func (s *Server) markMonitorSent(index int, keyframe bool) {
 	}
 	s.sentMonitor[index] = true
 	state := s.monitorStateLocked(index)
-	state.noteSent(time.Now(), keyframe)
+	if encodedSeq == 0 {
+		state.noteSent(time.Now(), keyframe)
+	} else {
+		state.noteSentSeq(time.Now(), keyframe, encodedSeq, capturedAt)
+	}
 	if keyframe && s.forceKeys != nil {
 		s.forceKeys[index] = false
 	}
@@ -955,7 +968,17 @@ func (s *Server) monitorStateLocked(index int) *monitorSendState {
 func (s *Server) noteMonitorCapture(item capture.MonitorFrame) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.monitorStateLocked(item.Index).noteCapture(item.Frame.Dirty, item.Frame.BGRA, item.Frame.Width, item.Frame.Height)
+	s.monitorStateLocked(item.Index).noteCaptureAt(item.Frame.Dirty, item.Frame.BGRA, item.Frame.Width, item.Frame.Height, time.Now())
+}
+
+func (s *Server) monitorLatestImage(index int, fallback capture.Frame) (width, height int, bgra []byte, seq uint64, capturedAt time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	bgra, width, height, seq, capturedAt = s.monitorStateLocked(index).latestImage()
+	if len(bgra) == 0 {
+		return fallback.Width, fallback.Height, fallback.BGRA, seq, capturedAt
+	}
+	return width, height, bgra, seq, capturedAt
 }
 
 func (s *Server) monitorPendingDirty(index int) bool {
@@ -1001,11 +1024,14 @@ func (s *Server) currentActiveMonitor() int {
 }
 
 func (s *Server) observeActiveMonitor(writer *packetWriter) {
-	mons := s.cap.Monitors()
-	index, ok := capture.CursorMonitorIndex(mons)
-	if !ok {
-		index, ok = capture.ForegroundMonitorIndex(mons)
+	var index int
+	var ok bool
+	if reporter, has := s.cap.(interface{ CursorMonitorIndex() (int, bool) }); has {
+		index, ok = reporter.CursorMonitorIndex()
+	} else {
+		index, ok = capture.CursorMonitorIndex(s.cap.Monitors())
 	}
+	index, ok = capture.ResolveCursorMonitor(index, ok, s.currentActiveMonitor())
 	if !ok {
 		return
 	}

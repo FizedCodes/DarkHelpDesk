@@ -53,3 +53,40 @@ func TestMonitorIndexAtPointMapsCursorToDisplay(t *testing.T) {
 		t.Fatalf("rect map index=%d", got)
 	}
 }
+
+func TestHMONITORMappingUsesDXGIOutputHandles(t *testing.T) {
+	handles := []uintptr{0x1001, 0x2002}
+	if index, ok := MonitorIndexForHandles(handles, 0x2002); !ok || index != 1 {
+		t.Fatalf("second DXGI output index=%d ok=%v", index, ok)
+	}
+	if index, ok := MonitorIndexForHandles(handles, 0x1001); !ok || index != 0 {
+		t.Fatalf("first DXGI output index=%d ok=%v", index, ok)
+	}
+	if _, ok := MonitorIndexForHandles(handles, 0x9999); ok {
+		t.Fatal("unknown HMONITOR must not invent an index")
+	}
+}
+
+func TestActiveMonitorStableWhenCursorUnreadAndForegroundWouldChange(t *testing.T) {
+	tracker := NewActiveMonitorTracker()
+	now := time.Unix(1_700_000_000, 0)
+	active, _ := tracker.Observe(1, now)
+	if active != 1 {
+		t.Fatalf("cursor on monitor 1, active=%d", active)
+	}
+	index, ok := ResolveCursorMonitor(0, false, tracker.Current())
+	if ok {
+		t.Fatal("failed GetCursorPos must keep the last active monitor")
+	}
+	if index != 1 {
+		t.Fatalf("kept active=%d want 1", index)
+	}
+	held, changed := tracker.Observe(tracker.Current(), now.Add(50*time.Millisecond))
+	if held != 1 || changed {
+		t.Fatal("constant cursor monitor must not flap")
+	}
+	fg, fgOK := ForegroundMonitorIndex(nil)
+	if fgOK || fg != 0 {
+		t.Fatal("foreground window must not drive the active monitor")
+	}
+}

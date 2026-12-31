@@ -9,7 +9,7 @@ import (
 
 const (
 	// Number is the streamer semantic version shown in the viewer.
-	Number = "1.22.0"
+	Number = "1.22.1"
 )
 
 var (

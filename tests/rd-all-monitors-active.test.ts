@@ -59,6 +59,8 @@ describe("all-monitors active display", () => {
     expect(session).toContain("CursorMonitorIndex");
     expect(session).toContain("InactiveFPSCap");
     expect(hw).toContain("applyRateControl(e.transform, bitrate)");
+    expect(hw).toContain("codecGetUint");
+    expect(hw).toContain("readback=");
     expect(protocol).toContain("activeMonitor");
     expect(protocol).toContain("fpsCap");
     expect(server).toContain("activeMonitor");

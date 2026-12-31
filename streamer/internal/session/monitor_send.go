@@ -10,19 +10,31 @@ const (
 )
 
 type monitorSendState struct {
-	pendingDirty   bool
-	everSent       bool
-	keyframeSent   bool
-	lastSentAt     time.Time
-	lastKeyframeAt time.Time
-	lastCapture    []byte
-	width          int
-	height         int
+	pendingDirty      bool
+	everSent          bool
+	keyframeSent      bool
+	lastSentAt        time.Time
+	lastSentCaptureAt time.Time
+	lastKeyframeAt    time.Time
+	lastCapture       []byte
+	width             int
+	height            int
+	captureSeq        uint64
+	dirtySeq          uint64
+	encodedSeq        uint64
+	capturedAt        time.Time
 }
 
 func (s *monitorSendState) noteCapture(dirty bool, bgra []byte, width, height int) {
+	s.noteCaptureAt(dirty, bgra, width, height, time.Now())
+}
+
+func (s *monitorSendState) noteCaptureAt(dirty bool, bgra []byte, width, height int, at time.Time) {
+	s.captureSeq++
+	s.capturedAt = at
 	if dirty {
 		s.pendingDirty = true
+		s.dirtySeq = s.captureSeq
 	}
 	if len(bgra) > 0 {
 		if cap(s.lastCapture) < len(bgra) {
@@ -50,6 +62,9 @@ func (s *monitorSendState) encodeDue(now time.Time, fps int) bool {
 	if !s.everSent {
 		return true
 	}
+	if !s.lastSentCaptureAt.IsZero() {
+		return EncodeDue(s.lastSentCaptureAt, now, fps)
+	}
 	return EncodeDue(s.lastSentAt, now, fps)
 }
 
@@ -65,12 +80,31 @@ func (s *monitorSendState) shouldEncode(dirty, keyframePending bool, now time.Ti
 }
 
 func (s *monitorSendState) noteSent(now time.Time, keyframe bool) {
-	s.pendingDirty = false
+	s.noteSentSeq(now, keyframe, s.captureSeq, s.capturedAt)
+}
+
+func (s *monitorSendState) noteSentSeq(now time.Time, keyframe bool, encodedSeq uint64, capturedAt time.Time) {
+	s.encodedSeq = encodedSeq
+	s.pendingDirty = s.dirtySeq > encodedSeq
 	s.everSent = true
 	s.lastSentAt = now
+	if !capturedAt.IsZero() {
+		s.lastSentCaptureAt = capturedAt
+	} else {
+		s.lastSentCaptureAt = now
+	}
 	if keyframe {
 		s.keyframeSent = true
 	}
+}
+
+func (s *monitorSendState) latestImage() (bgra []byte, width, height int, seq uint64, capturedAt time.Time) {
+	if len(s.lastCapture) == 0 {
+		return nil, s.width, s.height, s.captureSeq, s.capturedAt
+	}
+	out := make([]byte, len(s.lastCapture))
+	copy(out, s.lastCapture)
+	return out, s.width, s.height, s.captureSeq, s.capturedAt
 }
 
 func (s *monitorSendState) noteSkip() {

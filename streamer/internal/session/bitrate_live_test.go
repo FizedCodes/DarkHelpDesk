@@ -16,6 +16,9 @@ func TestBitrateShareReallocationUsesLiveScaleWithoutReconfigure(t *testing.T) {
 	if first[0] == second[0] || first[1] == second[1] {
 		t.Fatalf("active switch must reallocate shares, first=%v second=%v", first, second)
 	}
+	if encode.MonitorBitrateTarget(6, false, 1920, 1, first[0]) != encode.BitrateForQuality(6, false, 1920) {
+		t.Fatal("active monitor must use PR #19's full per-encoder q6 target")
+	}
 	_, file, _, ok := runtime.Caller(0)
 	if !ok {
 		t.Fatal("caller path")
