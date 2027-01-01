@@ -40,6 +40,8 @@ import type { EnvConfig, FriendHost, SshRouteMode } from "./types.js";
 import { discoverLan, type LanDiscoveryResult } from "./lanDiscovery.js";
 import { noteLanConnection } from "./lanExpiry.js";
 import { registerLanRoutes } from "./lanRoutes.js";
+import { CaptureStore } from "./capture/store.js";
+import { registerCaptureRoutes } from "./capture/routes.js";
 import { projectRoot } from "./env.js";
 import { Dc2Registry } from "./dc2/registry.js";
 import { ConnectivityStore, readLegacyDashboardConnectivity, redactConnectivity } from "./dc2/settings.js";
@@ -77,6 +79,7 @@ export interface AppContext {
   ssh: SshGateway;
   remote: RemoteServices;
   screenshots: ScreenshotCache;
+  capture: CaptureStore;
   deviceCache: Map<string, { at: number; device: DeviceIdentity }>;
   inflight: Map<string, Promise<unknown>>;
   discoverLan: (hosts: FriendHost[]) => Promise<LanDiscoveryResult>;
@@ -97,7 +100,9 @@ export async function createContext(env: EnvConfig): Promise<AppContext> {
   await liveLog.ensure();
   const probes = new ProbeService(env.probeTimeoutMs, env.probeIntervalMs, () => hosts.list(), dashboard);
   const jobs = new JobStore();
-  const auth = new AuthService(env.dashboardPin, env.sessionSecret);
+  const auth = new AuthService(env.dashboardPin, env.sessionSecret, env.dashboardViewerPin ?? "");
+  const capture = new CaptureStore(env.snapshotDir ?? path.join(env.logRoot, "snapshots"));
+  await capture.ensure();
   const dc2 = new Dc2Registry(env.dc2RegistryPath, env.dc2ReversePortStart);
   await dc2.ensureIpv4Ports();
   const ssh = new SshGateway(dashboard, env.probeTimeoutMs);
@@ -181,6 +186,7 @@ export async function createContext(env: EnvConfig): Promise<AppContext> {
     ssh,
     remote,
     screenshots,
+    capture,
     deviceCache: new Map(),
     inflight: new Map(),
     discoverLan: (known) => discoverLan(known),
@@ -224,9 +230,11 @@ export function createApp(ctx: AppContext): express.Express {
   });
 
   app.get("/api/auth/status", (req, res) => {
+    const token = ctx.auth.readToken(req);
     res.json({
       enabled: ctx.auth.enabled,
-      authenticated: ctx.auth.isValid(ctx.auth.readToken(req)),
+      authenticated: ctx.auth.isValid(token),
+      role: ctx.auth.isValid(token) ? ctx.auth.roleOf(token) : null,
     });
   });
 
@@ -236,17 +244,18 @@ export function createApp(ctx: AppContext): express.Express {
       return;
     }
     const pin = typeof req.body?.pin === "string" ? req.body.pin : "";
-    if (!ctx.auth.verifyPin(pin)) {
+    const role = ctx.auth.roleForPin(pin);
+    if (!role) {
       res.status(401).json({ error: "Invalid PIN" });
       return;
     }
-    const token = ctx.auth.issueSession();
+    const token = ctx.auth.issueSession(role);
     res.cookie(ctx.auth.cookieName(), token, {
       httpOnly: true,
       sameSite: "lax",
       path: "/",
     });
-    res.json({ ok: true, authenticated: true, token });
+    res.json({ ok: true, authenticated: true, token, role });
   });
 
   app.post("/api/auth/logout", (req, res) => {
@@ -256,7 +265,7 @@ export function createApp(ctx: AppContext): express.Express {
   });
 
   app.use("/api", (req, res, next) => {
-    if (req.path === "/health" || req.path.startsWith("/auth/") || req.path === "/connectivity/enroll") {
+    if (req.path === "/health" || req.path.startsWith("/auth/") || req.path.startsWith("/agent/") || req.path === "/connectivity/enroll") {
       next();
       return;
     }
@@ -306,6 +315,7 @@ export function createApp(ctx: AppContext): express.Express {
         relayMode: ctx.dashboard.getRelayMode(),
         relayEnabled: ctx.dashboard.isRelayMode(),
         silentMode: ctx.dashboard.isSilentMode(),
+        snapshotRetentionDays: ctx.dashboard.get().snapshotRetentionDays,
       });
     } catch (err) {
       next(err);
@@ -863,6 +873,7 @@ export function createApp(ctx: AppContext): express.Express {
   registerRemoteRoutes(app, ctx, ctx.remote);
   registerProcessRoutes(app, ctx);
   registerLanRoutes(app, ctx);
+  registerCaptureRoutes(app, ctx);
 
   app.use("/api/tunnels/:id/proxy", (req, res, next) => {
     void proxyTunnelHttp(ctx.remote.tunnels, String(req.params.id), req, res).catch(next);

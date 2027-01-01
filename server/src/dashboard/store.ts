@@ -13,6 +13,7 @@ const prefsSchema = z.object({
   zerotierApiToken: z.string().max(200).default(""),
   relayMode: z.preprocess((value) => (value === "on" ? "on" : "off"), z.enum(["on", "off"])).default("off"),
   silentMode: z.boolean().default(true),
+  snapshotRetentionDays: z.coerce.number().int().min(1).max(365).default(7),
 });
 
 export const DEFAULT_PREFS: DashboardPrefs = {
@@ -24,6 +25,7 @@ export const DEFAULT_PREFS: DashboardPrefs = {
   zerotierApiToken: "",
   relayMode: "off",
   silentMode: true,
+  snapshotRetentionDays: 7,
 };
 
 export class DashboardStore {
@@ -105,6 +107,10 @@ export class DashboardStore {
     if (input.networkId !== undefined) next.zerotierNetworkId = input.networkId.trim();
     if (input.apiToken !== undefined && input.apiToken !== "") next.zerotierApiToken = input.apiToken;
     return this.patch(next);
+  }
+
+  async setSnapshotRetentionDays(days: number): Promise<DashboardPrefs> {
+    return this.patch({ snapshotRetentionDays: days });
   }
 
   async clearZeroTierToken(): Promise<DashboardPrefs> {

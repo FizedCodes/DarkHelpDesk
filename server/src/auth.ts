@@ -1,12 +1,16 @@
 import crypto from "node:crypto";
 import type { NextFunction, Request, Response } from "express";
+import type { DashboardRole } from "./types.js";
 
 const COOKIE_NAME = "dhd_session";
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 
 interface SessionRecord {
   expiresAt: number;
+  role: DashboardRole;
 }
+
+export type { DashboardRole };
 
 export class AuthService {
   private readonly sessions = new Map<string, SessionRecord>();
@@ -14,10 +18,29 @@ export class AuthService {
   constructor(
     private readonly pin: string,
     private readonly secret: string,
+    private readonly viewerPin: string = "",
   ) {}
 
   get enabled(): boolean {
-    return this.pin.length > 0;
+    return this.pin.length > 0 || this.viewerPin.length > 0;
+  }
+
+  /** Role for a login PIN, or null when it matches neither configured PIN. */
+  roleForPin(candidate: string): DashboardRole | null {
+    if (this.pin && this.pinMatches(this.pin, candidate)) return "admin";
+    if (this.viewerPin && this.pinMatches(this.viewerPin, candidate)) return "viewer";
+    if (!this.enabled) return "admin";
+    return null;
+  }
+
+  /** Effective role for a session token. No-auth mode is a trusted local admin. */
+  roleOf(signedToken: string | undefined): DashboardRole {
+    if (!this.enabled) return "admin";
+    const token = this.unwrap(signedToken);
+    if (!token) return "viewer";
+    const session = this.sessions.get(token);
+    if (!session || session.expiresAt < Date.now()) return "viewer";
+    return session.role;
   }
 
   cookieName(): string {
@@ -25,15 +48,19 @@ export class AuthService {
   }
 
   verifyPin(candidate: string): boolean {
-    const left = crypto.createHash("sha256").update(this.pin).digest();
+    return this.roleForPin(candidate) !== null;
+  }
+
+  private pinMatches(configured: string, candidate: string): boolean {
+    const left = crypto.createHash("sha256").update(configured).digest();
     const right = crypto.createHash("sha256").update(candidate).digest();
     return crypto.timingSafeEqual(left, right);
   }
 
-  issueSession(): string {
+  issueSession(role: DashboardRole = "admin"): string {
     const token = crypto.randomBytes(32).toString("hex");
     const signed = this.sign(token);
-    this.sessions.set(token, { expiresAt: Date.now() + SESSION_TTL_MS });
+    this.sessions.set(token, { expiresAt: Date.now() + SESSION_TTL_MS, role });
     return signed;
   }
 

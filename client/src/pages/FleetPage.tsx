@@ -18,6 +18,7 @@ import { useSilent } from "../components/SilentContext";
 import { useToolsDock } from "../components/ToolsDockContext";
 import { withHostParam } from "../hostQuery";
 import { screenshotCacheUrl } from "../monitorLayout";
+import { SnapshotCapturePanel } from "../components/SnapshotCapturePanel";
 import { clearRemoteVncCache, clearRemoteWebrtcCache } from "../remoteCache";
 import { formatLastCheck, formatLastSeen, formatLockPill } from "../fleetFormat";
 import { hostToInput, type CachedCapture, type DeviceIdentity, type FriendHost, type HostInput, type JobRecord, type MonitorLayout, type ZeroTierMember } from "../types";
@@ -409,6 +410,8 @@ export function FleetPage() {
           </div>
         </div>
       ) : null}
+
+      {active ? <SnapshotCapturePanel key={active.id} hostId={active.id} hostName={active.name} /> : null}
 
       {visibleHosts.length === 0 ? (
         <div className="panel p-8 text-center text-[var(--muted)]">

@@ -7,8 +7,8 @@ const read = (path: string) => readFileSync(path, "utf8");
 
 describe("v1.24.34 bitrate floors, desktop mute, and mic ack", () => {
   it("pins 1.24.34 and keeps the quality 6 floor", () => {
-    expect(APP_VERSION).toBe("1.24.34");
-    expect(read("streamer/internal/version/version.go")).toContain('Number = "1.24.34"');
+    expect(APP_VERSION).toBe("1.24.42");
+    expect(read("streamer/internal/version/version.go")).toContain('Number = "1.24.42"');
     expect(read("streamer/internal/encode/nv12.go")).toContain("3_000_000");
     expect(read("streamer/internal/encode/nv12.go")).toContain("BackgroundBitrateFloor");
     expect(read("streamer/internal/session/congestion.go")).toContain("bitrateRecoverStep  = 0.12");
