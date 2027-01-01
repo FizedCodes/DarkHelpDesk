@@ -5,7 +5,7 @@ import type { CaptureView, SnapshotRecord } from "../types";
 const PAGE_SIZE = 8;
 
 /**
- * Periodic Snapshot Capture for one PC. This is deliberately separate from
+ * VNC Backup for one PC (periodic snapshot capture). Deliberately separate from
  * Live Session / Remote Desktop: independent JPEG snapshots, not a stream.
  * The displayed image only changes when a new snapshot id arrives.
  */
@@ -81,12 +81,12 @@ export function SnapshotCapturePanel({ hostId, hostName }: { hostId: string; hos
     <div className="panel mb-4 p-4">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div>
-          <div className="text-xs uppercase tracking-[0.16em] text-[var(--muted)]">Periodic Snapshot Capture</div>
+          <div className="text-xs uppercase tracking-[0.16em] text-[var(--muted)]">VNC Backup</div>
           <div className="text-sm text-[var(--muted)]">
             Independent JPEG snapshots over HTTPS — not Live Session, not a video stream.
           </div>
         </div>
-        <span className="badge" aria-label={`Snapshot capture status: ${view?.status ?? "Stale/Unknown"}`}>
+        <span className="badge" aria-label={`VNC Backup status: ${view?.status ?? "Stale/Unknown"}`}>
           {view?.status ?? "Stale/Unknown"}
         </span>
       </div>
@@ -115,14 +115,14 @@ export function SnapshotCapturePanel({ hostId, hostName }: { hostId: string; hos
             )
           }
         >
-          Start Snapshot Capture
+          Start VNC Backup
         </button>
         <button
           className="btn btn-danger"
           disabled={busy || !canControl || !running}
           onClick={() => void act(() => api(`/api/hosts/${hostId}/capture/stop`, { method: "POST", body: "{}" }))}
         >
-          Stop Snapshot Capture
+          Stop VNC Backup
         </button>
         <label className="text-sm">
           Retention (days)
@@ -198,7 +198,7 @@ export function SnapshotCapturePanel({ hostId, hostName }: { hostId: string; hos
         <div className="mt-3">
           <div className="mb-2 flex items-center justify-between text-sm">
             <span>
-              Snapshot history · {total} · page {page}/{pages}
+              VNC Backup history · {total} · page {page}/{pages}
             </span>
             <span className="flex gap-2">
               <button

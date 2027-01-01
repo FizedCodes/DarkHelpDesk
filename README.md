@@ -134,9 +134,9 @@ Build the service binary with `scripts/build-connectivity-agent.sh`, then use **
 
 Lab IPv6, sshd, and router notes are in `docs/CONNECTIVITY-AGENT.md`. Do not reconfigure Lab from this repo.
 
-## Periodic Snapshot Capture
+## VNC Backup
 
-Separate from Live Session / Remote Desktop (which this does not replace and does not use): an operator can press **Start Snapshot Capture** on a PC's Fleet page and that PC uploads an independent JPEG desktop snapshot on an interval (default every 5 seconds, minimum 5, configurable in the panel). It is not WebRTC, VNC, RDP, or a video stream — each image is a single HTTPS upload, resized on the PC to at most 1280 px wide at JPEG quality 67, skipped when the screen is unchanged, and never written to the PC's disk or held beyond the one in-flight frame (captures never overlap).
+Separate from Live Session / Remote Desktop (which this does not replace and does not use): an operator can press **Start VNC Backup** on a PC's Fleet page and that PC uploads an independent JPEG desktop snapshot on an interval (default every 5 seconds, minimum 5, configurable in the panel). It is not WebRTC, VNC, RDP, or a video stream — each image is a single HTTPS upload, resized on the PC to at most 1280 px wide at JPEG quality 67, skipped when the screen is unchanged, and never written to the PC's disk or held beyond the one in-flight frame (captures never overlap).
 
 The server keeps the desired state in `capture_jobs` (`id`, `device_id`, `desired_state` `running`/`stopped`, `interval_seconds`, `requested_by`, `created_at`, `updated_at`) under `<LOG_ROOT>/snapshots/`, so starting capture while a PC is offline simply applies when its agent reconnects. The per-PC agent authenticates with its own device token (issued/rotated from the panel, stored only as a hash server-side) and polls `GET /api/agent/devices/{deviceId}/capture-state`, uploads to `POST /api/agent/devices/{deviceId}/snapshots` with `capture_job_id`, `captured_at`, and a per-job sequence number, and acknowledges applied state — including `stopped`, normally within one ~3 s poll — at `POST /api/agent/devices/{deviceId}/capture-state/ack`. The panel shows the latest snapshot (refreshed only when a new one arrives), a paginated history, retention in days (configurable, pruned automatically), an audit log, and a status of `Running`, `Stopped`, `Offline`, or `Stale/Unknown` — a PC whose agent stops heartbeating is never shown `Running` indefinitely. Roles: the main dashboard PIN is admin; the optional `DASHBOARD_VIEWER_PIN` is a read-only viewer that cannot start or stop capture.
 
@@ -146,7 +146,7 @@ On Windows 10 and Windows 11 the agent runs as the `DarkHelpDeskSnapshotAgent` s
 .\agent\windows\Install-SnapshotAgent.ps1 -ServerBaseUrl http://<Lab>:3844 -DeviceId <host-id> -AgentToken <token>
 ```
 
-Capture is started and stopped only from the web UI. The optional `DarkHelpDesk.SnapshotStatus.ps1` window is just a viewer — closing it does not stop the service, the helper, or capture.
+Capture is started and stopped only from the web UI. The optional `DarkHelpDesk.SnapshotStatus.ps1` status window (titled VNC Backup) is just a viewer — closing it does not stop the service, the helper, or capture.
 
 ## Portable WebRTC streamer for Remote Desktop
 
