@@ -2,11 +2,16 @@ import net from "node:net";
 import type { DashboardStore } from "../dashboard/store.js";
 import { icmpPing, reachabilityProbe } from "../ssh/reachability.js";
 import { socks5Connect } from "../ssh/socks.js";
-import { attemptLabel, planRoutes } from "../ssh/routes.js";
+import { attemptLabel, planRoutes, type RouteAttempt } from "../ssh/routes.js";
+import { orderedPathTargets } from "../dc2/paths.js";
 import type { FriendHost, HostPathKind, HostStatus, Socks5Prefs } from "../types.js";
 
 export interface Dc2ProbeTarget {
   reverseSshPort: number;
+  ipv4ReverseSshPort?: number;
+  lanIp?: string;
+  tailscaleIp?: string;
+  zerotierIp?: string;
 }
 
 export function tcpProbe(host: string, port: number, timeoutMs: number): Promise<{ online: boolean; latencyMs: number | null; error: string | null }> {
@@ -155,6 +160,24 @@ export class ProbeService {
    * Record a successful SSH session without waiting for the next banner probe.
    * Remote Desktop failures must never call a setter that marks the host offline.
    */
+  noteActivePath(hostId: string, label: string, pathKind: HostPathKind): void {
+    const previous = this.getStatus(hostId);
+    const now = new Date().toISOString();
+    this.failStreak.set(hostId, 0);
+    this.statuses.set(hostId, {
+      ...previous,
+      hostId,
+      online: true,
+      lastSeen: now,
+      lastChecked: now,
+      error: null,
+      activeRoute: "lab",
+      activeRouteLabel: label,
+      routeMode: "lab",
+      pathKind,
+    });
+  }
+
   noteReachable(hostId: string, latencyMs: number | null = null): void {
     const previous = this.getStatus(hostId);
     const now = new Date().toISOString();
@@ -262,12 +285,27 @@ export class ProbeService {
     }
 
     const errors: string[] = [];
-    for (const attempt of plan.attempts) {
-      const result = attempt.socks5?.enabled
-        ? await probeSocksAfterIcmp(attempt.endpoint.host, attempt.endpoint.port, this.timeoutMs, attempt.socks5, this.ping)
-        : await reachabilityProbe(attempt.endpoint.host, attempt.endpoint.port, this.timeoutMs, this.ping);
+    const dc2 = this.dc2Lookup ? await this.dc2Lookup(host.id) : null;
+    const ordered = orderedPathTargets(host, dc2);
+    const socks5 = this.dashboard.getSocks5();
+    const attempts: RouteAttempt[] = ordered.length
+      ? ordered.map((item) => ({
+          id: "lab" as const,
+          endpoint: { host: item.host, port: item.port },
+          via: item.leg,
+          socks5: socks5.enabled && item.leg !== "ipv6-tunnel" && item.leg !== "ipv4-tunnel" ? socks5 : undefined,
+        }))
+      : plan.attempts;
+    for (const attempt of attempts) {
+      const tunnel = attempt.via === "ipv6-tunnel" || attempt.via === "ipv4-tunnel";
+      const result = tunnel
+        ? await sshBannerProbe(attempt.endpoint.host, attempt.endpoint.port, this.timeoutMs)
+        : attempt.socks5?.enabled
+          ? await probeSocksAfterIcmp(attempt.endpoint.host, attempt.endpoint.port, this.timeoutMs, attempt.socks5, this.ping)
+          : await reachabilityProbe(attempt.endpoint.host, attempt.endpoint.port, this.timeoutMs, this.ping);
       if (result.online) {
         this.failStreak.set(host.id, 0);
+        const pathKind: HostPathKind = attempt.via === "ipv6-tunnel" || attempt.via === "ipv4-tunnel" ? attempt.via : "mesh";
         const status = this.keepLock(previous, {
           hostId: host.id,
           online: true,
@@ -278,39 +316,12 @@ export class ProbeService {
           activeRoute: attempt.id,
           activeRouteLabel: attemptLabel(attempt),
           routeMode: "lab",
-          pathKind: "mesh",
+          pathKind,
         });
         this.statuses.set(host.id, status);
         return status;
       }
-      errors.push(
-        attempt.socks5?.enabled
-          ? `SOCKS5 ${attempt.socks5.host}:${attempt.socks5.port} → ${attempt.endpoint.host}:${attempt.endpoint.port}: ${result.error ?? "unreachable"}`
-          : `Direct ${attempt.endpoint.host}:${attempt.endpoint.port}: ${result.error ?? "unreachable"}`,
-      );
-    }
-
-    const dc2 = this.dc2Lookup ? await this.dc2Lookup(host.id) : null;
-    if (dc2?.reverseSshPort) {
-      const fallback = await sshBannerProbe("127.0.0.1", dc2.reverseSshPort, this.timeoutMs);
-      if (fallback.online) {
-        this.failStreak.set(host.id, 0);
-        const status = this.keepLock(previous, {
-          hostId: host.id,
-          online: true,
-          lastSeen: now,
-          lastChecked: now,
-          latencyMs: fallback.latencyMs,
-          error: null,
-          activeRoute: "lab",
-          activeRouteLabel: "IPv6 tunnel",
-          routeMode: "lab",
-          pathKind: "ipv6-tunnel" satisfies HostPathKind,
-        });
-        this.statuses.set(host.id, status);
-        return status;
-      }
-      errors.push(`IPv6 tunnel 127.0.0.1:${dc2.reverseSshPort}: ${fallback.error ?? "unreachable"}`);
+      errors.push(`${attemptLabel(attempt)} ${attempt.endpoint.host}:${attempt.endpoint.port}: ${result.error ?? "unreachable"}`);
     }
 
     const streak = (this.failStreak.get(host.id) ?? 0) + 1;

@@ -128,7 +128,7 @@ Windows OpenSSH runs every command through `cmd.exe /c`, which rejects command l
 
 ## DHD Connectivity Agent
 
-The owner's Windows PCs run a LocalSystem service named **DHD Connectivity Agent** (`DHDConnectivityAgent`). It starts at boot, health-checks Tailscale and ZeroTier, and keeps a warm outbound IPv6 reverse tunnel to Lab. Mesh stays preferred. The agent never restarts mesh software on its own; **Reconnect mesh** on the Fleet card is the only restart path.
+The owner's Windows PCs run a LocalSystem service named **DHD Connectivity Agent** (`DHDConnectivityAgent`). It starts at boot, health-checks Tailscale and ZeroTier, and keeps warm outbound IPv6 and IPv4 DDNS reverse tunnels to Lab. Mesh stays preferred. The agent never restarts mesh software on its own; **Reconnect mesh** on the Fleet card is the only restart path. A SYSTEM watchdog task starts the agent if it is not running, and the agent restarts sshd if that service stops.
 
 Build the service binary with `scripts/build-connectivity-agent.sh`, then use **Add PC** and **Download installer**. Copy `Install-DHD-Connectivity-Agent.bat` to the PC, double-click it, and pick how it connects. The same installer works on any number of PCs. **Uninstall DHD Connectivity Agent** stays in the UI.
 

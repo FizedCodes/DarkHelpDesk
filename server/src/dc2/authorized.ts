@@ -46,7 +46,18 @@ export async function appendAuthorizedKeyLine(
   }
   const blob = authorizedKeyBlob(trimmed);
   if (!blob) return "unavailable";
-  if (fileHasBlob(current, blob)) return "exists";
+  if (fileHasBlob(current, blob)) {
+    const lines = current.split(/\r?\n/);
+    const existing = lines.find((line) => authorizedKeyBlob(line) === blob) ?? "";
+    if (existing.trim() === trimmed) return "exists";
+    const next = lines
+      .map((line) => (authorizedKeyBlob(line) === blob ? trimmed : line))
+      .filter((line, index, all) => line.trim() || index < all.length - 1)
+      .join("\n")
+      .replace(/\s*$/, "\n");
+    await fs.writeFile(filePath, next.endsWith("\n") ? next : `${next}\n`, { encoding: "utf8", mode: 0o600 });
+    return "appended";
+  }
   const next = `${current.replace(/\s*$/, "")}${current.trim() ? "\n" : ""}${trimmed}\n`;
   await fs.writeFile(filePath, next, { encoding: "utf8", mode: 0o600 });
   return "appended";

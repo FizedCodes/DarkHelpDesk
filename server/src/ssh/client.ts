@@ -4,7 +4,8 @@ import { Client, type ClientChannel, type ConnectConfig, type SFTPWrapper } from
 import type { FriendHost, Socks5Prefs, SshRouteId } from "../types.js";
 import { DashboardStore } from "../dashboard/store.js";
 import { sshBannerProbe } from "../hosts/probe.js";
-import { pathLabel, planRoutes, type RouteAttempt } from "./routes.js";
+import { attemptLabel, pathLabel, planRoutes, type RouteAttempt } from "./routes.js";
+import { orderedPathTargets } from "../dc2/paths.js";
 import { sshKexAlgorithms } from "./kex.js";
 import { socks5Connect } from "./socks.js";
 import {
@@ -253,6 +254,10 @@ export const SSH_KEEPALIVE_COUNT_MAX = 6;
 
 export interface Dc2SshTarget {
   reverseSshPort: number;
+  ipv4ReverseSshPort?: number;
+  lanIp?: string;
+  tailscaleIp?: string;
+  zerotierIp?: string;
 }
 
 export class SshGateway {
@@ -267,6 +272,8 @@ export class SshGateway {
   private readonly liveConns = new Map<string, Set<Client>>();
   readonly channels = new HostChannelPool();
   private onConnected?: (host: FriendHost, conn: Client) => void;
+  private onPath?: (host: FriendHost, attempt: RouteAttempt) => void;
+  private readonly lastPath = new Map<string, string>();
 
   leakWarning(hostId: string): HostLeakWarning | undefined {
     return this.leakWarnings.get(hostId);
@@ -274,6 +281,10 @@ export class SshGateway {
 
   setOnConnected(hook: ((host: FriendHost, conn: Client) => void) | undefined): void {
     this.onConnected = hook;
+  }
+
+  setOnPath(hook: ((host: FriendHost, attempt: RouteAttempt) => void) | undefined): void {
+    this.onPath = hook;
   }
 
   private noteLanSession(host: FriendHost, conn: Client): void {
@@ -313,28 +324,47 @@ export class SshGateway {
     return (this.liveConns.get(hostId)?.size ?? 0) > 0;
   }
 
+  async pathAttempts(host: FriendHost): Promise<RouteAttempt[]> {
+    const target = this.dc2Lookup ? await this.dc2Lookup(host.id) : null;
+    const ordered = orderedPathTargets(host, target);
+    if (ordered.length) {
+      const socks5 = this.dashboard.getSocks5();
+      return ordered.map((item) => ({
+        id: "lab" as const,
+        endpoint: { host: item.host, port: item.port },
+        via: item.leg,
+        socks5: socks5.enabled && item.leg !== "ipv6-tunnel" && item.leg !== "ipv4-tunnel" ? socks5 : undefined,
+      }));
+    }
+    return this.plan(host).attempts;
+  }
+
+  private notePath(host: FriendHost, attempt: RouteAttempt): void {
+    const key = `${attempt.via ?? "direct"}:${attempt.endpoint.host}:${attempt.endpoint.port}`;
+    const previous = this.lastPath.get(host.id);
+    if (previous && previous !== key) {
+      console.warn(`[${new Date().toISOString()}] [failover] ${host.name} ${previous} -> ${attemptLabel(attempt)} ${attempt.endpoint.host}:${attempt.endpoint.port}`);
+    }
+    this.lastPath.set(host.id, key);
+    this.onPath?.(host, attempt);
+  }
+
   async resolveReachable(host: FriendHost): Promise<RouteAttempt> {
-    const plan = this.plan(host);
+    const attempts = await this.pathAttempts(host);
     const errors: string[] = [];
-    for (const attempt of plan.attempts) {
+    for (const attempt of attempts) {
       const probe = await probeAttempt(attempt, this.probeTimeoutMs);
       if (probe.online) return attempt;
       errors.push(`${describeAttempt(attempt)} (${probe.error ?? "unreachable"})`);
-    }
-    const fallback = await this.dc2Attempt(host);
-    if (fallback) {
-      const probe = await probeAttempt(fallback, this.probeTimeoutMs);
-      if (probe.online) return fallback;
-      errors.push(`${describeAttempt(fallback)} (${probe.error ?? "unreachable"})`);
     }
     throw new SshError(`No SSH route reachable for ${host.name}: ${errors.join("; ")}`);
   }
 
   async connect(host: FriendHost, onProgress?: (progress: SshConnectProgress) => void): Promise<ResolvedSsh> {
     const key = await loadPrivateKey(host.sshKeyPath);
-    const plan = this.plan(host);
+    const attempts = await this.pathAttempts(host);
     const errors: string[] = [];
-    for (const attempt of plan.attempts) {
+    for (const attempt of attempts) {
       const probe = await probeAttempt(attempt, this.probeTimeoutMs);
       if (!probe.online) {
         errors.push(`${describeAttempt(attempt)} unreachable: ${probe.error ?? "TCP probe failed"}`);
@@ -344,6 +374,7 @@ export class SshGateway {
         const conn = await connectAttempt(attempt, host.sshUsername, key, this.connectTimeoutMs, onProgress);
         this.bindConnection(host, conn, "long");
         this.noteLanSession(host, conn);
+        this.notePath(host, attempt);
         this.scheduleReap(host);
         this.armPeriodicReap(host);
         return {
@@ -357,38 +388,7 @@ export class SshGateway {
         errors.push(`${describeAttempt(attempt)} SSH failed: ${message}`);
       }
     }
-    const fallback = await this.dc2Attempt(host);
-    if (fallback) {
-      const probe = await probeAttempt(fallback, this.probeTimeoutMs);
-      if (!probe.online) {
-        errors.push(`${describeAttempt(fallback)} unreachable: ${probe.error ?? "TCP probe failed"}`);
-      } else {
-        try {
-          const conn = await connectAttempt(fallback, host.sshUsername, key, this.connectTimeoutMs, onProgress);
-          return {
-            conn,
-            route: fallback.id,
-            endpointHost: fallback.endpoint.host,
-            endpointPort: fallback.endpoint.port,
-          };
-        } catch (err) {
-          const message = err instanceof Error ? err.message : String(err);
-          errors.push(`${describeAttempt(fallback)} SSH failed: ${message}`);
-        }
-      }
-    }
     throw new SshError(`Unable to open SSH session to ${host.name}: ${errors.join("; ")}`);
-  }
-
-  private async dc2Attempt(host: FriendHost): Promise<RouteAttempt | null> {
-    if (!this.dc2Lookup) return null;
-    const target = await this.dc2Lookup(host.id);
-    if (!target?.reverseSshPort) return null;
-    return {
-      id: "lab",
-      endpoint: { host: "127.0.0.1", port: target.reverseSshPort },
-      via: "ipv6-tunnel",
-    };
   }
 
   async withSsh<T>(host: FriendHost, fn: (conn: Client, route: SshRouteId) => Promise<T>, options: WithSshOptions = {}): Promise<T> {
@@ -457,7 +457,7 @@ export class SshGateway {
       );
     } catch (err) {
       if (shouldTriggerOrphanReaper(err)) this.scheduleReap(host);
-      if (!isChannelOpenFailure(err)) throw err;
+      if (!isChannelOpenFailure(err) && !isTransientSshError(err) && !pooled.closed) throw err;
       this.dropPooled(pooled);
       this.release(pooled);
       pooled = await this.acquire(host, lane);
@@ -1189,7 +1189,7 @@ export async function probeAttempt(
   }
   // Reverse-tunnel endpoints live on Lab loopback. ICMP to 127.0.0.1 would
   // succeed even when the IPv6 tunnel is down, so require an SSH banner.
-  if (attempt.via === "ipv6-tunnel") {
+  if (attempt.via === "ipv6-tunnel" || attempt.via === "ipv4-tunnel") {
     return sshBannerProbe(attempt.endpoint.host, attempt.endpoint.port, timeoutMs);
   }
   return reachabilityProbe(attempt.endpoint.host, attempt.endpoint.port, timeoutMs);

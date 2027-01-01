@@ -58,7 +58,7 @@ export interface HostsFile {
   hosts: FriendHost[];
 }
 
-export type HostPathKind = "mesh" | "ipv6-tunnel";
+export type HostPathKind = "mesh" | "ipv6-tunnel" | "ipv4-tunnel";
 
 export interface HostStatus {
   hostId: string;

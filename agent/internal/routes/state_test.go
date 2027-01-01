@@ -22,4 +22,12 @@ func TestDecideParallelPaths(t *testing.T) {
 	if ClassifyIPv6(false, true) != IPv6Unavailable {
 		t.Fatal("expected unavailable")
 	}
+	bothTunnels := Decide(false, IPv6Up, true)
+	if bothTunnels.LivePaths != 2 || bothTunnels.Session != "ipv6" {
+		t.Fatalf("ipv6+ipv4: %+v", bothTunnels)
+	}
+	ipv4Only := Decide(false, IPv6Down, true)
+	if ipv4Only.Session != "ipv4" || ipv4Only.LivePaths != 1 {
+		t.Fatalf("ipv4 only: %+v", ipv4Only)
+	}
 }

@@ -35,3 +35,25 @@ func TestReverseArgsPinAndForward(t *testing.T) {
 		t.Fatalf("capped backoff %s", Backoff(20))
 	}
 }
+
+func TestReverseArgsV4UsesDdnsAndSeparatePort(t *testing.T) {
+	cfg := config.Default()
+	cfg.HostID = "h1"
+	cfg.ReverseSSHPort = 23000
+	cfg.IPv4ReverseSSHPort = 23001
+	args := ReverseArgsV4(cfg, `C:\key`, `C:\known_hosts`)
+	joined := strings.Join(args, " ")
+	for _, want := range []string{
+		"127.0.0.1:23001:127.0.0.1:22",
+		"AddressFamily=inet",
+		"dhd-dc2@ho44746.glddns.com",
+		"-p 47822",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("missing %s in %s", want, joined)
+		}
+	}
+	if strings.Contains(joined, "AddressFamily=inet6") {
+		t.Fatal("IPv4 tunnel must not force inet6")
+	}
+}

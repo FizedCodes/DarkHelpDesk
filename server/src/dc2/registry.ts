@@ -9,6 +9,10 @@ const hostRecordSchema = z.object({
   publicKeyOpenSsh: z.string().min(1),
   privateKeyPem: z.string().min(1),
   reverseSshPort: z.number().int().min(1).max(65535),
+  ipv4ReverseSshPort: z.number().int().min(1).max(65535).optional(),
+  lanIp: z.string().max(64).optional().default(""),
+  tailscaleIp: z.string().max(64).optional().default(""),
+  zerotierIp: z.string().max(64).optional().default(""),
   reverseWebrtcPort: z.number().int().min(1).max(65535).optional(),
   reverseVncPort: z.number().int().min(1).max(65535).optional(),
   provisionToken: z.string().min(8),
@@ -55,14 +59,20 @@ export class Dc2Registry {
     return this.mutate(async (hosts) => {
       const existing = hosts.find((host) => host.hostId === hostId);
       if (existing) return existing;
-      const used = new Set(hosts.map((host) => host.reverseSshPort));
+      const used = usedPorts(hosts);
       const reverseSshPort = nextFreePort(this.reversePortStart, used);
+      used.add(reverseSshPort);
+      const ipv4ReverseSshPort = nextFreePort(this.reversePortStart, used);
       const keys = await generateDc2KeyPair(`dhd-${hostname || hostId}`);
       const record: Dc2HostRecord = {
         hostId,
         publicKeyOpenSsh: keys.publicKeyOpenSsh,
         privateKeyPem: keys.privateKeyPem,
         reverseSshPort,
+        ipv4ReverseSshPort,
+        lanIp: "",
+        tailscaleIp: "",
+        zerotierIp: "",
         provisionToken: crypto.randomBytes(18).toString("hex"),
         createdAt: new Date().toISOString(),
         lastBundleAt: null,
@@ -89,6 +99,9 @@ export class Dc2Registry {
     publicKeyOpenSsh: string;
     machineId: string;
     enrollmentPending?: boolean;
+    lanIp?: string;
+    tailscaleIp?: string;
+    zerotierIp?: string;
   }): Promise<Dc2HostRecord> {
     return this.mutate(async (hosts) => {
       const byMachine = opts.machineId ? hosts.find((host) => host.machineId === opts.machineId) : undefined;
@@ -99,15 +112,28 @@ export class Dc2Registry {
         existing.localKey = true;
         existing.enrollmentPending = Boolean(opts.enrollmentPending);
         existing.lastBundleAt = new Date().toISOString();
+        if (opts.lanIp) existing.lanIp = opts.lanIp;
+        if (opts.tailscaleIp) existing.tailscaleIp = opts.tailscaleIp;
+        if (opts.zerotierIp) existing.zerotierIp = opts.zerotierIp;
+        if (!existing.ipv4ReverseSshPort) {
+          const used = usedPorts(hosts);
+          existing.ipv4ReverseSshPort = nextFreePort(this.reversePortStart, used);
+        }
         return existing;
       }
-      const used = new Set(hosts.map((host) => host.reverseSshPort));
+      const used = usedPorts(hosts);
       const reverseSshPort = nextFreePort(this.reversePortStart, used);
+      used.add(reverseSshPort);
+      const ipv4ReverseSshPort = nextFreePort(this.reversePortStart, used);
       const record: Dc2HostRecord = {
         hostId: opts.hostId,
         publicKeyOpenSsh: opts.publicKeyOpenSsh,
         privateKeyPem: "local-only",
         reverseSshPort,
+        ipv4ReverseSshPort,
+        lanIp: opts.lanIp ?? "",
+        tailscaleIp: opts.tailscaleIp ?? "",
+        zerotierIp: opts.zerotierIp ?? "",
         provisionToken: crypto.randomBytes(18).toString("hex"),
         createdAt: new Date().toISOString(),
         lastBundleAt: new Date().toISOString(),
@@ -166,6 +192,7 @@ export class Dc2Registry {
       authorizedKeyLine({
         publicKeyOpenSsh: host.publicKeyOpenSsh,
         reverseSshPort: host.reverseSshPort,
+        ipv4ReverseSshPort: host.ipv4ReverseSshPort,
         comment: `dhd-${host.hostId}`,
       }),
     );
@@ -176,7 +203,19 @@ export class Dc2Registry {
     return authorizedKeyLine({
       publicKeyOpenSsh: record.publicKeyOpenSsh,
       reverseSshPort: record.reverseSshPort,
+      ipv4ReverseSshPort: record.ipv4ReverseSshPort,
       comment: `dhd-${record.hostId}`,
+    });
+  }
+
+  async ensureIpv4Ports(): Promise<Dc2HostRecord[]> {
+    return this.mutate((hosts) => {
+      for (const host of hosts) {
+        if (host.ipv4ReverseSshPort) continue;
+        const used = usedPorts(hosts);
+        host.ipv4ReverseSshPort = nextFreePort(this.reversePortStart, used);
+      }
+      return hosts;
     });
   }
 
@@ -202,6 +241,15 @@ export class Dc2Registry {
     await this.writeChain;
     return result;
   }
+}
+
+function usedPorts(hosts: Dc2HostRecord[]): Set<number> {
+  const used = new Set<number>();
+  for (const host of hosts) {
+    used.add(host.reverseSshPort);
+    if (host.ipv4ReverseSshPort) used.add(host.ipv4ReverseSshPort);
+  }
+  return used;
 }
 
 export function nextFreePort(start: number, used: Set<number>): number {

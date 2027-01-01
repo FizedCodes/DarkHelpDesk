@@ -92,21 +92,67 @@ async function handleConsole(
     }
     resolved.conn.on("close", () => {
       if (closed) return;
-      send(socket, { type: "status", message: "SSH connection lost" });
-      socket.close();
+      void resumeConsole();
     });
     send(socket, { type: "progress", stage: 4, total: 4, id: "shell", label: "Waiting for channel", percent: 88 });
     send(socket, { type: "status", message: "Stage 4/4: Waiting for channel" });
-    const stream = await openShell(resolved.conn, 120, 32);
+    let stream = await openShell(resolved.conn, 120, 32);
     connCleanup.push(() => stream.close());
     if (closed) {
       closeAll();
       return;
     }
-    stream.on("error", (err: Error) => {
-      send(socket, { type: "error", message: `Remote shell error: ${err.message}` });
-      socket.close();
-    });
+    let resuming = false;
+    const resumeConsole = async () => {
+      if (closed || resuming) return;
+      resuming = true;
+      send(socket, { type: "status", message: "SSH connection lost; reconnecting" });
+      try {
+        const next = await ssh.connect(host);
+        if (closed) {
+          next.conn.end();
+          return;
+        }
+        connCleanup.push(() => next.conn.end());
+        stream = await openShell(next.conn, 120, 32);
+        connCleanup.push(() => stream.close());
+        bindShell(stream);
+        next.conn.on("close", () => {
+          void resumeConsole();
+        });
+        send(socket, { type: "status", message: `SSH session resumed via ${next.endpointHost}:${next.endpointPort}` });
+        console.warn(`[${new Date().toISOString()}] [failover] console ${host.name} resumed on ${next.endpointHost}:${next.endpointPort}`);
+      } catch (err) {
+        send(socket, { type: "error", message: err instanceof Error ? err.message : String(err) });
+        socket.close();
+      } finally {
+        resuming = false;
+      }
+    };
+    const bindShell = (shell: typeof stream) => {
+      shell.on("error", (err: Error) => {
+        if (closed || shell !== stream) return;
+        send(socket, { type: "status", message: `Remote shell error: ${err.message}` });
+        void resumeConsole();
+      });
+      shell.on("data", (chunk: Buffer) => {
+        const data = sendData(chunk);
+        if (mirror) {
+          const plain = stripAnsi(data).replace(/\r/g, "");
+          for (const line of plain.split("\n")) {
+            if (line.trim().length === 0) continue;
+            void liveLog.append(formatLiveLine(host, line));
+          }
+        }
+      });
+      shell.stderr.on("data", (chunk: Buffer) => {
+        sendData(chunk);
+      });
+      shell.on("close", () => {
+        if (closed || shell !== stream) return;
+        void resumeConsole();
+      });
+    };
 
     send(socket, {
       type: "route",
@@ -127,23 +173,7 @@ async function handleConsole(
       if (socket.bufferedAmount > highWater) stream.pause();
       return data;
     };
-    stream.on("data", (chunk: Buffer) => {
-      const data = sendData(chunk);
-      if (mirror) {
-        const plain = stripAnsi(data).replace(/\r/g, "");
-        for (const line of plain.split("\n")) {
-          if (line.trim().length === 0) continue;
-          void liveLog.append(formatLiveLine(host, line));
-        }
-      }
-    });
-    stream.stderr.on("data", (chunk: Buffer) => {
-      sendData(chunk);
-    });
-    stream.on("close", () => {
-      send(socket, { type: "status", message: "Remote shell closed" });
-      socket.close();
-    });
+    bindShell(stream);
 
     socket.on("message", (raw) => {
       let msg: ConsoleMessage;

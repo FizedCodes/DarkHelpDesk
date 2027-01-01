@@ -4,7 +4,7 @@ export interface RouteAttempt {
   id: SshRouteId;
   endpoint: RouteEndpoint;
   socks5?: Socks5Prefs;
-  via?: "ipv6-tunnel";
+  via?: "lan" | "tailscale" | "zerotier" | "ipv6-tunnel" | "ipv4-tunnel";
 }
 
 export interface RoutePlan {
@@ -22,6 +22,14 @@ export function pathLabel(socks5Enabled: boolean): string {
 
 export function attemptLabel(attempt: RouteAttempt): string {
   if (attempt.via === "ipv6-tunnel") return "IPv6 tunnel";
+  if (attempt.via === "ipv4-tunnel") return "IPv4 tunnel";
+  if (attempt.via === "lan") return "LAN";
+  if (attempt.via === "tailscale") return "Tailscale";
+  if (attempt.socks5?.enabled) return "SOCKS5";
+  if (attempt.endpoint.host === "127.0.0.1" || attempt.endpoint.host === "localhost") {
+    return "Direct";
+  }
+  if (attempt.via === "zerotier") return "ZeroTier";
   return pathLabel(Boolean(attempt.socks5?.enabled));
 }
 

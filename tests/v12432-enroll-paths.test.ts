@@ -13,7 +13,7 @@ Match LocalPort 47822
     PasswordAuthentication no
 `;
 
-describe("v1.24.32 enrollment paths", () => {
+describe("v1.24.33 enrollment paths", () => {
   it("pins the Tailscale, LAN, ZeroTier, and IPv6 client endpoints", async () => {
     const installer = await fs.readFile(path.join(process.cwd(), "scripts/connectivity/Install-Agent.ps1"), "utf8");
     expect(installer).toContain("https://lab.mouse-rudd.ts.net/api/connectivity/enroll");

@@ -24,6 +24,7 @@ import { ScreenshotCache } from "./screenshots/cache.js";
 import { parseCaptureMetadata } from "./screenshots/layout.js";
 import { DEVICE_QUERY_SCRIPT, parseDeviceOutput } from "./hosts/device.js";
 import { execCommand, powershellCommand } from "./ssh/client.js";
+import { attemptLabel } from "./ssh/routes.js";
 import { registerRemoteRoutes, type RemoteServices } from "./remote/routes.js";
 import { proxyPreviewHttp, proxyTunnelHttp } from "./remote/proxy.js";
 import { SizeScanStore } from "./remote/scan.js";
@@ -48,7 +49,7 @@ import { ZEROTIER_NETWORK_ID } from "./dc2/detect.js";
 import { readLabHostPublicKey, readLabHostPublicKeys } from "./dc2/hostkey.js";
 import { looksLikeOpenSshPublicKey } from "./dc2/keys.js";
 import { labSshdSnippet, operatorChecklist } from "./dc2/sshd.js";
-import { removeAuthorizedKeyLine } from "./dc2/authorized.js";
+import { appendAuthorizedKeyLine, removeAuthorizedKeyLine } from "./dc2/authorized.js";
 import { enrollHost, ensureEnrollmentToken, type EnrollmentRequest } from "./dc2/enroll.js";
 import { ENROLL_BODY_LIMIT } from "./dc2/enroll.js";
 import { ensureEnrollClientKey } from "./dc2/enroll-key.js";
@@ -98,13 +99,26 @@ export async function createContext(env: EnvConfig): Promise<AppContext> {
   const jobs = new JobStore();
   const auth = new AuthService(env.dashboardPin, env.sessionSecret);
   const dc2 = new Dc2Registry(env.dc2RegistryPath, env.dc2ReversePortStart);
+  await dc2.ensureIpv4Ports();
   const ssh = new SshGateway(dashboard, env.probeTimeoutMs);
   ssh.setOnConnected((host, conn) => {
     void noteLanConnection(host, conn, hosts);
   });
+  ssh.setOnPath((host, attempt) => {
+    const pathKind = attempt.via === "ipv6-tunnel" || attempt.via === "ipv4-tunnel" ? attempt.via : "mesh";
+    probes.noteActivePath(host.id, attemptLabel(attempt), pathKind);
+  });
   const dc2Lookup = async (hostId: string) => {
     const record = await dc2.get(hostId);
-    return record ? { reverseSshPort: record.reverseSshPort } : null;
+    return record
+      ? {
+          reverseSshPort: record.reverseSshPort,
+          ipv4ReverseSshPort: record.ipv4ReverseSshPort,
+          lanIp: record.lanIp,
+          tailscaleIp: record.tailscaleIp,
+          zerotierIp: record.zerotierIp,
+        }
+      : null;
   };
   ssh.setDc2Lookup(dc2Lookup);
   probes.setDc2Lookup(dc2Lookup);
@@ -125,6 +139,13 @@ export async function createContext(env: EnvConfig): Promise<AppContext> {
   if (!connectivity.get().labHostKey) {
     const detected = await readLabHostPublicKey(env.dc2LabHostKey);
     if (detected) connectivity.rememberHostKey(detected);
+  }
+  try {
+    for (const record of await dc2.list()) {
+      await appendAuthorizedKeyLine(env.dc2AuthorizedKeysPath, dc2.authorizedKeyLineFor(record));
+    }
+  } catch {
+    // Lab authorized_keys may be absent in tests and on first boot.
   }
   const screenshots = new ScreenshotCache(env.screenshotCacheDir);
   await screenshots.ensure();
@@ -419,7 +440,16 @@ export function createApp(ctx: AppContext): express.Express {
         } else if (record?.lastAgentStatus?.ipv6Tunnel === "unavailable") {
           ipv6Tunnel = "unavailable";
         }
+        let ipv4Tunnel: "up" | "down" = "down";
+        if (record?.ipv4ReverseSshPort) {
+          const tunnel = await tcpProbe("127.0.0.1", record.ipv4ReverseSshPort, Math.min(ctx.env.probeTimeoutMs, 400));
+          ipv4Tunnel = tunnel.online ? "up" : "down";
+        }
         const meshUp = status.pathKind === "mesh" && status.online;
+        const legTimeout = Math.min(ctx.env.probeTimeoutMs, 400);
+        const lanUp = record?.lanIp ? (await tcpProbe(record.lanIp, host.sshPort, legTimeout)).online : false;
+        const tailscaleUp = record?.tailscaleIp ? (await tcpProbe(record.tailscaleIp, host.sshPort, legTimeout)).online : false;
+        const zerotierUp = record?.zerotierIp ? (await tcpProbe(record.zerotierIp, host.sshPort, legTimeout)).online : meshUp;
         const decided = decideRoutes(Boolean(meshUp), ipv6Tunnel);
         hostRows.push({
           ...host,
@@ -430,10 +460,21 @@ export function createApp(ctx: AppContext): express.Express {
           dc2: {
             provisioned: Boolean(record),
             reverseSshPort: record?.reverseSshPort ?? null,
+            ipv4ReverseSshPort: record?.ipv4ReverseSshPort ?? null,
             lastBundleAt: record?.lastBundleAt ?? null,
             mesh: record ? (meshUp ? "up" : "down") : null,
             ipv6Tunnel: record ? ipv6Tunnel : null,
-            sessionPath: record ? decided.sessionPath : null,
+            ipv4Tunnel: record ? ipv4Tunnel : null,
+            legs: record
+              ? {
+                  lan: lanUp,
+                  tailscale: tailscaleUp,
+                  zerotier: zerotierUp,
+                  ipv6Tunnel: ipv6Tunnel === "up",
+                  ipv4Tunnel: ipv4Tunnel === "up",
+                }
+              : null,
+            sessionPath: record ? (status.pathKind === "ipv4-tunnel" ? "ipv4" : status.pathKind === "ipv6-tunnel" ? "ipv6" : decided.sessionPath) : null,
             lastSeen: status.lastSeen ?? record?.lastAgentStatus?.lastSeen ?? null,
             zerotierPending: Boolean(record?.zerotierPending),
             enrollmentPending: Boolean(record?.enrollmentPending),

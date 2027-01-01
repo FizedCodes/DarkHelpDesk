@@ -7,7 +7,12 @@ import (
 
 	"dhd-connectivity-agent/internal/config"
 	"dhd-connectivity-agent/internal/log"
+	"dhd-connectivity-agent/internal/watchdog"
 )
+
+func watchdogStart() (bool, error) {
+	return watchdog.EnsureService(watchdog.WindowsServices{}, watchdog.AgentService)
+}
 
 func main() {
 	dir := dataDir()
@@ -15,6 +20,17 @@ func main() {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "log: %v\n", err)
 		os.Exit(1)
+	}
+	if len(os.Args) > 1 && os.Args[1] == "-watchdog" {
+		started, err := watchdogStart()
+		if err != nil {
+			logger.Printf("watchdog: %v", err)
+			os.Exit(1)
+		}
+		if started {
+			logger.Printf("watchdog started %s", "DHDConnectivityAgent")
+		}
+		return
 	}
 	if err := run(dir, logger); err != nil {
 		logger.Printf("fatal: %v", err)

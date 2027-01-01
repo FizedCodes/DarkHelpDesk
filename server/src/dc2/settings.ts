@@ -24,6 +24,9 @@ export interface ConnectivitySettings {
   enrollListenerPort: number;
   enrollLanAddress: string;
   enrollZeroTierAddress: string;
+  ddnsHost: string;
+  ddnsPort: number;
+  ddnsEnabled: boolean;
 }
 
 const settingsSchema = z.object({
@@ -48,6 +51,9 @@ const settingsSchema = z.object({
   enrollListenerPort: z.coerce.number().int().min(1).max(65535).default(3845),
   enrollLanAddress: z.string().trim().max(64).default("192.168.5.110"),
   enrollZeroTierAddress: z.string().trim().max(64).default("10.241.72.0"),
+  ddnsHost: z.string().trim().min(1).max(253).default("ho44746.glddns.com"),
+  ddnsPort: z.coerce.number().int().min(1).max(65535).default(47822),
+  ddnsEnabled: z.boolean().default(true),
 });
 
 export const DEFAULT_CONNECTIVITY: ConnectivitySettings = {
@@ -72,6 +78,9 @@ export const DEFAULT_CONNECTIVITY: ConnectivitySettings = {
   enrollListenerPort: 3845,
   enrollLanAddress: "192.168.5.110",
   enrollZeroTierAddress: "10.241.72.0",
+  ddnsHost: "ho44746.glddns.com",
+  ddnsPort: 47822,
+  ddnsEnabled: true,
 };
 
 export function redactConnectivity(settings: ConnectivitySettings) {

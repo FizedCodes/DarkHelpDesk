@@ -18,9 +18,8 @@ type Snapshot struct {
 	WantTunnel bool
 }
 
-// Decide reports the parallel mesh + IPv6 state. The IPv6 tunnel stays wanted
-// whenever IPv6 is usable. Mesh is never restarted by this decision.
-func Decide(meshUp bool, ipv6 IPv6State) Snapshot {
+// Decide reports the parallel mesh + IPv6 + IPv4 state. Mesh is never restarted by this decision.
+func Decide(meshUp bool, ipv6 IPv6State, ipv4Up ...bool) Snapshot {
 	if ipv6 == "" {
 		ipv6 = IPv6Down
 	}
@@ -31,14 +30,17 @@ func Decide(meshUp bool, ipv6 IPv6State) Snapshot {
 	if ipv6 == IPv6Up {
 		live++
 	}
-	if live > 3 {
-		live = 3
+	v4 := len(ipv4Up) > 0 && ipv4Up[0]
+	if v4 {
+		live++
 	}
 	session := "none"
 	if meshUp {
 		session = "mesh"
 	} else if ipv6 == IPv6Up {
 		session = "ipv6"
+	} else if v4 {
+		session = "ipv4"
 	}
 	return Snapshot{
 		MeshUp:     meshUp,

@@ -26,6 +26,7 @@ if (-not (Confirm-AgentUninstall)) {
   exit 0
 }
 
+Unregister-ScheduledTask -TaskName "DHD Connectivity Agent Watchdog" -Confirm:$false -ErrorAction SilentlyContinue
 $svc = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
 if ($svc) {
   Stop-Service -Name $serviceName -Force -ErrorAction SilentlyContinue

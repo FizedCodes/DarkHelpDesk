@@ -9,7 +9,7 @@ export interface RouteEndpoint {
   port: number;
 }
 
-export type HostPathKind = "mesh" | "ipv6-tunnel";
+export type HostPathKind = "mesh" | "ipv6-tunnel" | "ipv4-tunnel";
 
 export interface HostStatus {
   hostId: string;
@@ -52,10 +52,13 @@ export interface FriendHost {
   dc2?: {
     provisioned: boolean;
     reverseSshPort: number | null;
+    ipv4ReverseSshPort?: number | null;
     lastBundleAt: string | null;
     mesh?: "up" | "down" | null;
     ipv6Tunnel?: "up" | "down" | "unavailable" | null;
-    sessionPath?: "mesh" | "ipv6" | "none" | null;
+    ipv4Tunnel?: "up" | "down" | null;
+    legs?: { lan?: boolean; tailscale?: boolean; zerotier?: boolean; ipv6Tunnel?: boolean; ipv4Tunnel?: boolean } | null;
+    sessionPath?: "mesh" | "ipv6" | "ipv4" | "none" | null;
     lastSeen?: string | null;
     zerotierPending?: boolean;
     enrollmentPending?: boolean;

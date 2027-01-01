@@ -213,6 +213,7 @@ async function handleWebrtc(
   }
 
   let stream: ClientChannel;
+  let resumeTunnel: (() => Promise<boolean>) | null = null;
   try {
     stream = await openLoopbackForward(session.conn, WEBRTC_PORT);
   } catch (err) {
@@ -506,7 +507,7 @@ async function handleWebrtc(
     }
   };
 
-  stream.on("data", (chunk: Buffer) => {
+  const onTunnelData = (chunk: Buffer) => {
     try {
       if (!dataChannelOpen && !wsRelay && Date.now() - startedAt >= WS_FALLBACK_MS) enableWsRelay();
       for (const packet of reader.push(chunk)) {
@@ -541,7 +542,7 @@ async function handleWebrtc(
     } catch (err) {
       webrtcLog(`streamer packet error session=${sessionId} conn=${bridgeId}: ${err instanceof Error ? err.message : String(err)}`);
     }
-  });
+  };
 
   socket.on("message", (raw) => {
     const buffer = rawToBuffer(raw);
@@ -609,14 +610,33 @@ async function handleWebrtc(
     close("viewer socket closed");
   });
   socket.on("error", (err: Error) => close(`viewer socket error: ${err.message}`));
-  stream.on("close", () => {
-    webrtcLog(`tunnel closed session=${sessionId} conn=${bridgeId}`);
-    if (socket.readyState === socket.OPEN) {
-      if (replaced) socket.close(VIEWER_REPLACED_CODE, VIEWER_REPLACED_REASON);
-      else socket.close();
+  const bindTunnel = (next: ClientChannel) => {
+    next.on("data", onTunnelData);
+    next.on("close", () => {
+      webrtcLog(`tunnel closed session=${sessionId} conn=${bridgeId}`);
+      if (closed || replaced || socket.readyState !== socket.OPEN) return;
+      void (resumeTunnel?.() ?? Promise.resolve(false)).then((ok) => {
+        if (ok || closed) return;
+        if (socket.readyState === socket.OPEN) socket.close();
+      });
+    });
+    next.on("error", (err: Error) => close(`tunnel error: ${err.message}`));
+  };
+  resumeTunnel = async () => {
+    const recovered = await sessions.recoverConnection(sessionId);
+    if (!recovered || closed) return false;
+    try {
+      const next = await openLoopbackForward(recovered.conn, WEBRTC_PORT);
+      stream = next;
+      bindTunnel(next);
+      webrtcLog(`tunnel resumed session=${sessionId} conn=${bridgeId}`);
+      return true;
+    } catch (err) {
+      webrtcLog(`tunnel resume failed session=${sessionId}: ${err instanceof Error ? err.message : String(err)}`);
+      return false;
     }
-  });
-  stream.on("error", (err: Error) => close(`tunnel error: ${err.message}`));
+  };
+  bindTunnel(stream);
 
   requestStreamerKeyframe("viewer-attach");
   sendBrowser({ type: "hello", sessionId, engine: "webrtc", micDefault: true, featureFlags: sessionFlags });

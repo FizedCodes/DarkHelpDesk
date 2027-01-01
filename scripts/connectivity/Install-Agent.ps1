@@ -365,8 +365,15 @@ if ($existing) {
 $binPath = Join-Path $installDir "dhd-connectivity-agent.exe"
 New-Service -Name $serviceName -BinaryPathName "`"$binPath`"" -DisplayName $displayName -StartupType Automatic -Description "Keeps this PC reachable by DarkHelpDesk over the mesh and a warm IPv6 reverse SSH tunnel to Lab." | Out-Null
 sc.exe config $serviceName obj= LocalSystem start= auto | Out-Null
-sc.exe failure $serviceName reset= 86400 actions= restart/5000/restart/5000/restart/5000 | Out-Null
+sc.exe failure $serviceName reset= 86400 actions= restart/1000/restart/1000/restart/5000 | Out-Null
 sc.exe failureflag $serviceName 1 | Out-Null
+sc.exe failure sshd reset= 86400 actions= restart/1000/restart/1000/restart/5000 | Out-Null
+sc.exe failureflag sshd 1 | Out-Null
+$watchdogAction = New-ScheduledTaskAction -Execute $binPath -Argument "-watchdog"
+$watchdogBoot = New-ScheduledTaskTrigger -AtStartup
+$watchdogMinute = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 1) -RepetitionDuration (New-TimeSpan -Days 3650)
+$watchdogSettings = New-ScheduledTaskSettingsSet -Hidden -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+Register-ScheduledTask -TaskName "DHD Connectivity Agent Watchdog" -Action $watchdogAction -Trigger @($watchdogBoot, $watchdogMinute) -Settings $watchdogSettings -User "SYSTEM" -RunLevel Highest -Force | Out-Null
 Start-Service -Name $serviceName
 
 Write-InstallLog "DHD Connectivity Agent installed."

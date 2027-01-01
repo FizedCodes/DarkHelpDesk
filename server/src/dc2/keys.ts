@@ -64,10 +64,14 @@ function u32(n: number): Buffer {
 export function authorizedKeyLine(opts: {
   publicKeyOpenSsh: string;
   reverseSshPort: number;
+  ipv4ReverseSshPort?: number;
   comment?: string;
 }): string {
   const key = opts.publicKeyOpenSsh.trim().split(/\s+/).slice(0, 2).join(" ");
-  const line = `restrict,port-forwarding,permitlisten="127.0.0.1:${opts.reverseSshPort}" ${key}`;
+  const ports = [opts.reverseSshPort];
+  if (opts.ipv4ReverseSshPort && opts.ipv4ReverseSshPort !== opts.reverseSshPort) ports.push(opts.ipv4ReverseSshPort);
+  const permits = ports.map((port) => `permitlisten="127.0.0.1:${port}"`).join(",");
+  const line = `restrict,port-forwarding,${permits} ${key}`;
   return opts.comment ? `${line} ${opts.comment}` : line;
 }
 

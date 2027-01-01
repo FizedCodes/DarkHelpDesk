@@ -18,6 +18,9 @@ export interface Dc2BundleSettings {
   labProbePort: number;
   tailscaleAuthKey?: string;
   zerotierApiToken?: string;
+  ddnsHost?: string;
+  ddnsPort?: number;
+  ddnsEnabled?: boolean;
 }
 
 export function companionConfigJson(host: FriendHost, record: Dc2HostRecord, settings: Dc2BundleSettings): string {
@@ -30,7 +33,11 @@ export function companionConfigJson(host: FriendHost, record: Dc2HostRecord, set
       labIpv6Port: settings.labIpv6Port,
       sshUser: settings.sshUser,
       reverseSshPort: record.reverseSshPort,
+      ipv4ReverseSshPort: record.ipv4ReverseSshPort ?? 0,
       hostSshPort: host.sshPort,
+      labDdnsHost: settings.ddnsHost || "ho44746.glddns.com",
+      labDdnsPort: settings.ddnsPort ?? 47822,
+      ddnsEnabled: settings.ddnsEnabled !== false,
       labTailscaleHost: settings.labTailscaleHost,
       labZeroTierIp: settings.labZeroTierIp,
       labProbePort: settings.labProbePort,
@@ -107,7 +114,8 @@ export async function buildInstallerBat(opts: {
     );
   }
   const hostKeys = opts.settings.labHostKeys?.length ? opts.settings.labHostKeys : [opts.settings.labHostKey];
-  const known = knownHostsFile(opts.settings.labIpv6Host, opts.settings.labIpv6Port, hostKeys);
+  const extra = opts.settings.ddnsEnabled === false ? [] : [{ host: opts.settings.ddnsHost || "ho44746.glddns.com", port: opts.settings.ddnsPort ?? 47822 }];
+  const known = knownHostsFile(opts.settings.labIpv6Host, opts.settings.labIpv6Port, hostKeys, extra);
   const entries = [
     { name: "Install-Agent.ps1", data: await fs.readFile(path.join(opts.scriptsDir, "connectivity", "Install-Agent.ps1")) },
     { name: "Uninstall-Agent.ps1", data: await fs.readFile(path.join(opts.scriptsDir, "connectivity", "Uninstall-Agent.ps1")) },

@@ -1,8 +1,8 @@
 # DHD Connectivity Agent
 
-The DHD Connectivity Agent keeps Lab able to reach the owner's own Windows PCs when the DarkHelpDesk dashboard is closed. Those PCs sit behind carrier-grade NAT, so there is no public IPv4. Mesh (Tailscale and/or ZeroTier) stays the preferred path. A warm IPv6 reverse-SSH tunnel to Lab stays up in parallel, so a session drops only if both paths die.
+The DHD Connectivity Agent keeps Lab able to reach the owner's own Windows PCs when the DarkHelpDesk dashboard is closed. Mesh (Tailscale and/or ZeroTier) stays the preferred path. A warm IPv6 reverse-SSH tunnel and a warm IPv4 DDNS reverse-SSH tunnel to Lab stay up in parallel.
 
-This is for the owner's machines. DDNS is not used. A VPS relay is future work: the installer writes a disabled `relay` config slot and the agent refuses to enable it.
+This is for the owner's machines. The IPv4 leg uses `ho44746.glddns.com`. A VPS relay is future work: the installer writes a disabled `relay` config slot and the agent refuses to enable it.
 
 ## Service
 
@@ -15,7 +15,7 @@ The agent is a real Windows service:
 | Account | LocalSystem |
 | Start type | Automatic (starts at boot, before logon) |
 | Window | None |
-| Recovery | Restart on first, second, and later failures after 5 seconds; reset the failure count after 1 day |
+| Recovery | Restart on every failure after 1 second, 1 second, then 5 seconds; reset the failure count after 1 day |
 
 Non-administrators cannot stop the service under the default service ACL. If a standard user kills the process, recovery starts it again.
 
@@ -33,11 +33,14 @@ That cross-compiles windows/amd64 and writes `tools/connectivity/dhd-connectivit
 
 Mesh and IPv6 run in parallel. The agent health-checks mesh and reports status. It never restarts ZeroTier or Tailscale on its own.
 
-The IPv6 tunnel is kept up continuously:
+The IPv6 and IPv4 tunnels are kept up continuously, each as its own ssh process:
 
 ```text
-ssh -N -R 127.0.0.1:<labReversePort>:127.0.0.1:<hostSshPort> -p 47822 dhd-dc2@[Lab IPv6]
+ssh -N -R 127.0.0.1:<ipv6ReversePort>:127.0.0.1:<hostSshPort> -p 47822 dhd-dc2@[Lab IPv6]
+ssh -N -R 127.0.0.1:<ipv4ReversePort>:127.0.0.1:<hostSshPort> -p 47822 dhd-dc2@ho44746.glddns.com
 ```
+
+They use separate Lab listen ports because two reverse forwards cannot share one port.
 
 Default Lab target: `[2600:4040:7cd9:7100::110]` port `47822`. The address or hostname is configurable in Settings and in the installer bat, because the ISP prefix can change. Those settings live in `config/connectivity.json`. Startup does not write them into `config/dashboard.json`.
 
@@ -60,12 +63,13 @@ Lab host keys are pinned in `known_hosts`:
 - `AllowTcpForwarding remote`, `PermitListen 127.0.0.1:*`, `GatewayPorts no`, `PermitTTY no`
 - `AuthorizedKeysFile C:/ProgramData/ssh/dhd-dc2_authorized_keys`
 - The file ACL stays SYSTEM + Administrators only
-- The router allows inbound IPv6 TCP 47822 only to Lab's address
+- The router allows inbound IPv6 TCP 47822 to Lab's address
+- The router forwards public IPv4 TCP 47822 to 192.168.5.110
 
 Each install produces this authorized_keys line:
 
 ```text
-restrict,port-forwarding,permitlisten="127.0.0.1:<port>" <key>
+restrict,port-forwarding,permitlisten="127.0.0.1:<ipv6-port>",permitlisten="127.0.0.1:<ipv4-port>" <key>
 ```
 
 If the Lab DHD server can write that file, it appends the line itself. Otherwise the operator appends the line shown in the installer README.

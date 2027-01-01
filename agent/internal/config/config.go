@@ -24,6 +24,8 @@ const (
 	ReconnectResName   = "reconnect.result"
 	DefaultIPv6Host    = "2600:4040:7cd9:7100::110"
 	DefaultIPv6Port    = 47822
+	DefaultDdnsHost    = "ho44746.glddns.com"
+	DefaultDdnsPort    = 47822
 	DefaultSSHUser     = "dhd-dc2"
 	DefaultHostSSH     = 22
 	DefaultProbePort   = 3844
@@ -53,6 +55,10 @@ type File struct {
 	LabIPv6Port         int       `json:"labIpv6Port"`
 	SSHUser             string    `json:"sshUser"`
 	ReverseSSHPort      int       `json:"reverseSshPort"`
+	IPv4ReverseSSHPort  int       `json:"ipv4ReverseSshPort"`
+	LabDdnsHost         string    `json:"labDdnsHost"`
+	LabDdnsPort         int       `json:"labDdnsPort"`
+	DdnsEnabled         bool      `json:"ddnsEnabled"`
 	HostSSHPort         int       `json:"hostSshPort"`
 	LabTailscaleHost    string    `json:"labTailscaleHost"`
 	LabZeroTierIP       string    `json:"labZeroTierIp"`
@@ -66,6 +72,9 @@ func Default() File {
 	return File{
 		LabIPv6Host:         DefaultIPv6Host,
 		LabIPv6Port:         DefaultIPv6Port,
+		LabDdnsHost:         DefaultDdnsHost,
+		LabDdnsPort:         DefaultDdnsPort,
+		DdnsEnabled:         true,
 		SSHUser:             DefaultSSHUser,
 		HostSSHPort:         DefaultHostSSH,
 		LabTailscaleHost:    "lab.mouse-rudd.ts.net",
@@ -106,6 +115,17 @@ func (c File) Validate() error {
 	}
 	if c.ReverseSSHPort < 1 || c.ReverseSSHPort > 65535 {
 		return fmt.Errorf("reverseSshPort is invalid")
+	}
+	if c.DdnsEnabled {
+		if strings.TrimSpace(c.LabDdnsHost) == "" {
+			return fmt.Errorf("labDdnsHost is required")
+		}
+		if c.LabDdnsPort < 1 || c.LabDdnsPort > 65535 {
+			return fmt.Errorf("labDdnsPort is invalid")
+		}
+		if c.IPv4ReverseSSHPort != 0 && (c.IPv4ReverseSSHPort < 1 || c.IPv4ReverseSSHPort > 65535 || c.IPv4ReverseSSHPort == c.ReverseSSHPort) {
+			return fmt.Errorf("ipv4ReverseSshPort is invalid")
+		}
 	}
 	if c.HostSSHPort < 1 || c.HostSSHPort > 65535 {
 		return fmt.Errorf("hostSshPort is invalid")

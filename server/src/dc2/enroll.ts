@@ -227,6 +227,9 @@ export async function enrollHost(opts: {
     publicKeyOpenSsh: publicKey.split(/\s+/).slice(0, 2).join(" "),
     machineId,
     enrollmentPending: pending || Boolean(previous?.enrollmentPending && settings.enrollmentRequireApproval),
+    lanIp: String(opts.body.lanIp ?? "").trim(),
+    tailscaleIp: String(opts.body.tailscaleIp ?? "").trim(),
+    zerotierIp: String(opts.body.zerotierIp ?? "").trim(),
   });
   if (previous && previous.publicKeyOpenSsh !== record.publicKeyOpenSsh) {
     await removeAuthorizedKeyLine(opts.authorizedKeysPath ?? LAB_AUTHORIZED_KEYS, previous.publicKeyOpenSsh);

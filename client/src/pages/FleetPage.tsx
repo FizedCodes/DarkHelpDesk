@@ -453,11 +453,17 @@ export function FleetPage() {
                     })()}
                     {host.dc2?.mesh === "up" ? <span className="badge">Mesh up</span> : null}
                     {host.dc2?.mesh === "down" ? <span className="badge">Mesh down</span> : null}
+                    {host.dc2?.legs?.lan ? <span className="badge">LAN up</span> : null}
+                    {host.dc2?.legs?.tailscale ? <span className="badge">Tailscale up</span> : null}
+                    {host.dc2?.legs?.zerotier ? <span className="badge">ZeroTier up</span> : null}
                     {host.dc2?.ipv6Tunnel === "up" ? <span className="badge">IPv6 tunnel up</span> : null}
                     {host.dc2?.ipv6Tunnel === "down" ? <span className="badge">IPv6 tunnel down</span> : null}
                     {host.dc2?.ipv6Tunnel === "unavailable" ? <span className="badge">IPv6 unavailable</span> : null}
+                    {host.dc2?.ipv4Tunnel === "up" ? <span className="badge">IPv4 tunnel up</span> : null}
+                    {host.dc2?.ipv4Tunnel === "down" ? <span className="badge">IPv4 tunnel down</span> : null}
                     {host.dc2?.sessionPath === "mesh" ? <span className="badge">Session: mesh</span> : null}
                     {host.dc2?.sessionPath === "ipv6" ? <span className="badge">Session: IPv6</span> : null}
+                    {host.dc2?.sessionPath === "ipv4" ? <span className="badge">Session: IPv4</span> : null}
                     {host.dc2?.provisioned ? <span className="badge">Agent ready</span> : null}
                     {host.dc2?.zerotierPending ? <span className="badge">ZeroTier pending approval</span> : null}
                     {devices[host.id]?.lidClosed === true ? <span className="badge">Lid Closed</span> : null}

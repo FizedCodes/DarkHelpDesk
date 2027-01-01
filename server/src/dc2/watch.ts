@@ -68,10 +68,54 @@ export function knownHostsLine(labIpv6Host: string, labIpv6Port: number, labHost
   return `[${host}]:${labIpv6Port} ${key}`;
 }
 
-export function knownHostsFile(labIpv6Host: string, labIpv6Port: number, labHostKeys: string[]): string {
-  const lines = labHostKeys
-    .map((key) => key.trim())
-    .filter(Boolean)
-    .map((key) => knownHostsLine(labIpv6Host, labIpv6Port, key));
+export function knownHostsFile(labIpv6Host: string, labIpv6Port: number, labHostKeys: string[], extraHosts: Array<{ host: string; port: number }> = []): string {
+  const targets = [{ host: labIpv6Host, port: labIpv6Port }, ...extraHosts];
+  const lines = targets.flatMap((target) =>
+    labHostKeys
+      .map((key) => key.trim())
+      .filter(Boolean)
+      .map((key) => knownHostsLine(target.host, target.port, key)),
+  );
   return `${lines.join("\n")}${lines.length ? "\n" : ""}`;
+}
+
+export function sshReverseArgsV4(opts: {
+  keyPath: string;
+  knownHostsPath: string;
+  labDdnsHost: string;
+  labDdnsPort: number;
+  sshUser: string;
+  reverseSshPort: number;
+  hostSshPort: number;
+}): string[] {
+  return [
+    "-N",
+    "-R",
+    `127.0.0.1:${opts.reverseSshPort}:127.0.0.1:${opts.hostSshPort}`,
+    "-i",
+    opts.keyPath,
+    "-o",
+    "IdentitiesOnly=yes",
+    "-o",
+    "BatchMode=yes",
+    "-o",
+    "PasswordAuthentication=no",
+    "-o",
+    "KbdInteractiveAuthentication=no",
+    "-o",
+    "StrictHostKeyChecking=yes",
+    "-o",
+    `UserKnownHostsFile=${opts.knownHostsPath}`,
+    "-o",
+    "ServerAliveInterval=30",
+    "-o",
+    "ServerAliveCountMax=3",
+    "-o",
+    "ExitOnForwardFailure=yes",
+    "-o",
+    "AddressFamily=inet",
+    "-p",
+    String(opts.labDdnsPort),
+    sshDestination(opts.sshUser, opts.labDdnsHost),
+  ];
 }

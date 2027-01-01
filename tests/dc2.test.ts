@@ -57,15 +57,18 @@ describe("Connectivity Agent keys, registry, and installer helpers", () => {
     const second = await registry.ensureHost("host-b", "B-PC");
     const again = await registry.ensureHost("host-a", "A-PC");
     expect(first.reverseSshPort).toBe(23000);
-    expect(second.reverseSshPort).toBe(23001);
+    expect(first.ipv4ReverseSshPort).toBe(23001);
+    expect(second.reverseSshPort).toBe(23002);
+    expect(second.ipv4ReverseSshPort).toBe(23003);
     expect(again.publicKeyOpenSsh).toBe(first.publicKeyOpenSsh);
     expect(first.publicKeyOpenSsh).not.toBe(second.publicKeyOpenSsh);
     const keys = await registry.authorizedKeysFile();
     expect(keys).toContain("dhd-host-a");
     expect(keys).toContain('permitlisten="127.0.0.1:23000"');
+    expect(keys).toContain('permitlisten="127.0.0.1:23001"');
   });
 
-  it("builds service config with IPv6 target, disabled relay, and no DDNS", async () => {
+  it("builds service config with IPv6 target, IPv4 DDNS, and disabled relay", async () => {
     const zip = buildZip([
       { name: "agent.json", data: Buffer.from("{}", "utf8") },
       { name: "README.txt", data: Buffer.from("ok", "utf8") },
@@ -79,6 +82,7 @@ describe("Connectivity Agent keys, registry, and installer helpers", () => {
         publicKeyOpenSsh: keys.publicKeyOpenSsh,
         privateKeyPem: keys.privateKeyPem,
         reverseSshPort: 23000,
+        ipv4ReverseSshPort: 23001,
         provisionToken: "abc12345",
         createdAt: new Date().toISOString(),
         lastBundleAt: null,
@@ -93,12 +97,15 @@ describe("Connectivity Agent keys, registry, and installer helpers", () => {
         labTailscaleHost: "lab.mouse-rudd.ts.net",
         labZeroTierIp: "10.241.0.2",
         labProbePort: 3844,
+        ddnsHost: "ho44746.glddns.com",
+        ddnsPort: 47822,
+        ddnsEnabled: true,
       },
     );
     expect(json).toContain("2600:4040:7cd9:7100::110");
     expect(json).toContain('"enabled": false');
-    expect(json).not.toContain("ho44746");
-    expect(json).not.toContain("ddns");
+    expect(json).toContain("ho44746.glddns.com");
+    expect(json).toContain('"ipv4ReverseSshPort": 23001');
     expect(json).not.toContain("privateKeyPem");
   });
 
@@ -112,8 +119,8 @@ describe("Connectivity Agent keys, registry, and installer helpers", () => {
       sshUser: "dhd-dc2",
     });
     expect(checklist.join("\n")).toContain("TCP 47822");
-    expect(checklist.join("\n")).toContain("carrier-grade NAT");
-    expect(checklist.join("\n")).not.toContain("ho44746");
+    expect(checklist.join("\n")).toContain("ho44746.glddns.com");
+    expect(checklist.join("\n")).toContain("192.168.5.110");
   });
 
   it("skips used reverse ports and appends an authorized_keys line once", async () => {
@@ -234,10 +241,13 @@ describe("Connectivity Agent installer scripts", () => {
     expect(install).toContain("OpenSSH.Server");
     expect(install).toContain("New-Service");
     expect(install).toContain("LocalSystem");
-    expect(install).toContain("restart/5000/restart/5000/restart/5000");
+    expect(install).toContain("restart/1000/restart/1000/restart/5000");
     expect(install).toContain("reset= 86400");
+    expect(install).toContain("sc.exe failure sshd");
     expect(install.toLowerCase()).not.toContain("svchost");
-    expect(install).not.toContain("Register-ScheduledTask");
+    expect(install).toContain("Register-ScheduledTask");
+    expect(install).toContain("DHD Connectivity Agent Watchdog");
+    expect(install).not.toContain("ZeroTierOneService\") { Set-Service");
     expect(install).toContain("Detecting Tailscale, ZeroTier, IPv6, and Lab LAN...");
     expect(install).toContain("[1] ZeroTier headless, joined to network 2873fd00f2a7b6d9");
     expect(install).toContain("[2] Tailscale, joined to the tailnet");
@@ -249,6 +259,7 @@ describe("Connectivity Agent installer scripts", () => {
     expect(uninstall).toContain("sc.exe delete");
     expect(uninstall).toContain("ConnectivityAgent");
     expect(uninstall).toContain("ZeroTier, Tailscale, and OpenSSH server settings stay in place");
+    expect(uninstall).toContain("DHD Connectivity Agent Watchdog");
   });
 });
 
@@ -302,7 +313,7 @@ describe("Connectivity dashboard API and mesh vs IPv6 probe", () => {
     expect(listed.status).toBe(200);
     expect(listed.body.sshdSnippet).toContain("dhd-dc2");
     expect(listed.body.settings.labHostKey).toBeUndefined();
-    expect(JSON.stringify(listed.body)).not.toContain("ho44746");
+    expect(JSON.stringify(listed.body)).toContain("ho44746.glddns.com");
   });
 
   it("builds a single self-contained installer bat that includes the service binary", async () => {

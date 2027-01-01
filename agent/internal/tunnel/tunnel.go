@@ -38,6 +38,29 @@ func ReverseArgs(cfg config.File, keyPath, knownHostsPath string) []string {
 	}
 }
 
+// ReverseArgsV4 builds the outbound IPv4 DDNS reverse-SSH command.
+func ReverseArgsV4(cfg config.File, keyPath, knownHostsPath string) []string {
+	return []string{
+		"-N",
+		"-R",
+		fmt.Sprintf("127.0.0.1:%d:127.0.0.1:%d", cfg.IPv4ReverseSSHPort, cfg.HostSSHPort),
+		"-i", keyPath,
+		"-o", "IdentitiesOnly=yes",
+		"-o", "BatchMode=yes",
+		"-o", "PasswordAuthentication=no",
+		"-o", "KbdInteractiveAuthentication=no",
+		"-o", "StrictHostKeyChecking=yes",
+		"-o", "UserKnownHostsFile=" + knownHostsPath,
+		"-o", "GlobalKnownHostsFile=NUL",
+		"-o", fmt.Sprintf("ServerAliveInterval=%d", AliveInterval),
+		"-o", fmt.Sprintf("ServerAliveCountMax=%d", AliveCountMax),
+		"-o", "ExitOnForwardFailure=yes",
+		"-o", "AddressFamily=inet",
+		"-p", fmt.Sprintf("%d", cfg.LabDdnsPort),
+		config.SSHDestination(cfg.SSHUser, cfg.LabDdnsHost),
+	}
+}
+
 func Backoff(failures int) time.Duration {
 	if failures < 1 {
 		failures = 1
