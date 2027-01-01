@@ -12,6 +12,7 @@ const envSchema = z.object({
   LOG_ROOT: z.string().min(1).default("./data/logs"),
   CONFIG_PATH: z.string().min(1).default("./config/hosts.json"),
   DASHBOARD_PATH: z.string().min(1).default("./config/dashboard.json"),
+  CONNECTIVITY_PATH: z.string().min(1).default("./config/connectivity.json"),
   DASHBOARD_PIN: z.string().default(""),
   SESSION_SECRET: z.string().default(""),
   PROBE_INTERVAL_MS: z.coerce.number().int().min(2000).max(300000).default(15000),
@@ -62,6 +63,7 @@ export function loadEnv(overrides: Partial<EnvConfig> = {}, envFile?: string): E
     LOG_ROOT: process.env.LOG_ROOT,
     CONFIG_PATH: process.env.CONFIG_PATH,
     DASHBOARD_PATH: process.env.DASHBOARD_PATH,
+    CONNECTIVITY_PATH: process.env.CONNECTIVITY_PATH,
     DASHBOARD_PIN: process.env.DASHBOARD_PIN,
     SESSION_SECRET: process.env.SESSION_SECRET,
     PROBE_INTERVAL_MS: process.env.PROBE_INTERVAL_MS,
@@ -98,6 +100,10 @@ export function loadEnv(overrides: Partial<EnvConfig> = {}, envFile?: string): E
     root,
     overrides.dashboardPath ?? parsed.DASHBOARD_PATH ?? path.join(path.dirname(configPath), "dashboard.json"),
   );
+  const connectivityPath = path.resolve(
+    root,
+    overrides.connectivityPath ?? parsed.CONNECTIVITY_PATH ?? path.join(path.dirname(dashboardPath), "connectivity.json"),
+  );
   const clientDist = overrides.clientDist ?? path.join(root, "dist/client");
   const vncToolsDir = path.resolve(root, overrides.vncToolsDir ?? parsed.VNC_TOOLS_DIR);
   const webrtcToolsDir = path.resolve(root, overrides.webrtcToolsDir ?? parsed.WEBRTC_TOOLS_DIR);
@@ -108,6 +114,7 @@ export function loadEnv(overrides: Partial<EnvConfig> = {}, envFile?: string): E
     logRoot,
     configPath,
     dashboardPath,
+    connectivityPath,
     dashboardPin,
     sessionSecret,
     probeIntervalMs: overrides.probeIntervalMs ?? parsed.PROBE_INTERVAL_MS,

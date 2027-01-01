@@ -54,6 +54,7 @@ Important `.env` values:
 | `TUNNEL_PORT_START` | `18080` | First local port used by LAN tunnels. |
 | `TUNNEL_PORT_END` | `18180` | Last local port used by LAN tunnels. |
 | `TUNNEL_IDLE_MS` | `600000` | Close an idle LAN tunnel after this many milliseconds. |
+| `CONNECTIVITY_PATH` | `./config/connectivity.json` | Connectivity Agent settings. Not stored in `dashboard.json`. |
 | `DC2_LAB_IPV6_HOST` | `2600:4040:7cd9:7100::110` | Lab public IPv6 address or hostname for the warm reverse tunnel. |
 | `DC2_LAB_IPV6_PORT` | `47822` | Lab OpenSSH port used by `dhd-dc2` reverse tunnels. |
 | `DC2_LAB_TAILSCALE_HOST` | `lab.mouse-rudd.ts.net` | First mesh probe target from the agent. |

@@ -47,14 +47,6 @@ export interface DashboardPrefs {
   zerotierApiToken: string;
   relayMode: RelayModePref;
   silentMode: boolean;
-  dc2LabIpv6Host: string;
-  dc2LabIpv6Port: number;
-  dc2LabZeroTierIp: string;
-  dc2LabTailscaleHost: string;
-  dc2LabProbePort: number;
-  dc2LabHostKey: string;
-  dc2SshUser: string;
-  dc2ReversePortStart: number;
 }
 
 export function resolveRelayMode(prefs: Pick<DashboardPrefs, "relayMode"> | { relayMode?: string | null }): boolean {
@@ -163,6 +155,7 @@ export interface EnvConfig {
   probeIntervalMs: number;
   probeTimeoutMs: number;
   dashboardPath: string;
+  connectivityPath: string;
   vncToolsDir: string;
   webrtcToolsDir: string;
   tunnelPortStart: number;

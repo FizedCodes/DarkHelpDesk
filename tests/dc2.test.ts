@@ -1,8 +1,11 @@
+import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
 import request from "supertest";
 import { describe, expect, it } from "vitest";
+import { createContext } from "../server/src/app.js";
+import { DashboardStore } from "../server/src/dashboard/store.js";
 import { buildZip } from "../server/src/dc2/zip.js";
 import { authorizedKeyLine, generateDc2KeyPair, looksLikeOpenSshPublicKey } from "../server/src/dc2/keys.js";
 import { Dc2Registry, nextFreePort } from "../server/src/dc2/registry.js";
@@ -14,7 +17,6 @@ import { parseReconnectResult, reconnectRequestJson, reconnectWriteCommand } fro
 import { appendAuthorizedKeyLine } from "../server/src/dc2/authorized.js";
 import { ProbeService } from "../server/src/hosts/probe.js";
 import { parseHostInput } from "../server/src/hosts/schema.js";
-import { DashboardStore } from "../server/src/dashboard/store.js";
 import { makeTempEnv, sampleHost } from "./helpers.js";
 
 async function listenBanner(banner: string | null): Promise<{ port: number; close: () => Promise<void> }> {
@@ -229,9 +231,41 @@ describe("Connectivity Agent installer scripts", () => {
   });
 });
 
+describe("Connectivity settings stay out of dashboard.json", () => {
+  it("does not rewrite an existing dashboard.json that has no dc2 keys", async () => {
+    const { env } = await makeTempEnv();
+    const original = `${JSON.stringify(
+      {
+        sshRoute: "auto",
+        socks5Enabled: false,
+        socks5Host: "127.0.0.1",
+        socks5Port: 1080,
+        zerotierNetworkId: "",
+        zerotierApiToken: "",
+        relayMode: "off",
+        silentMode: true,
+      },
+      null,
+      2,
+    )}\n`;
+    await fs.writeFile(env.dashboardPath, original, "utf8");
+    const before = crypto.createHash("sha256").update(await fs.readFile(env.dashboardPath)).digest("hex");
+    const store = new DashboardStore(env.dashboardPath);
+    await store.load();
+    await createContext(env);
+    const afterBytes = await fs.readFile(env.dashboardPath);
+    const after = crypto.createHash("sha256").update(afterBytes).digest("hex");
+    expect(after).toBe(before);
+    expect(afterBytes.toString("utf8")).toBe(original);
+    expect(afterBytes.toString("utf8")).not.toContain("dc2LabIpv6Host");
+    expect(afterBytes.toString("utf8")).not.toContain("dc2");
+  });
+});
+
 describe("Connectivity dashboard API and mesh vs IPv6 probe", () => {
   it("saves IPv6 settings and lists registry state", async () => {
-    const { app } = await makeTempEnv();
+    const { app, env } = await makeTempEnv();
+    const dashboardBefore = await fs.readFile(env.dashboardPath);
     const saved = await request(app).put("/api/settings/dc2").send({
       labIpv6Host: "2600:4040:7cd9:7100::110",
       labIpv6Port: 47822,
@@ -240,6 +274,9 @@ describe("Connectivity dashboard API and mesh vs IPv6 probe", () => {
     });
     expect(saved.status).toBe(200);
     expect(saved.body.dc2LabIpv6Port).toBe(47822);
+    expect(await fs.readFile(env.dashboardPath)).toEqual(dashboardBefore);
+    const connectivity = JSON.parse(await fs.readFile(env.connectivityPath, "utf8")) as { labIpv6Port: number };
+    expect(connectivity.labIpv6Port).toBe(47822);
     const listed = await request(app).get("/api/dc2");
     expect(listed.status).toBe(200);
     expect(listed.body.sshdSnippet).toContain("dhd-dc2");

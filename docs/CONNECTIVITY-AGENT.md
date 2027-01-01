@@ -39,7 +39,7 @@ The IPv6 tunnel is kept up continuously:
 ssh -N -R 127.0.0.1:<labReversePort>:127.0.0.1:<hostSshPort> -p 47822 dhd-dc2@[Lab IPv6]
 ```
 
-Default Lab target: `[2600:4040:7cd9:7100::110]` port `47822`. The address or hostname is configurable in Settings and in the installer zip, because the ISP prefix can change.
+Default Lab target: `[2600:4040:7cd9:7100::110]` port `47822`. The address or hostname is configurable in Settings and in the installer zip, because the ISP prefix can change. Those settings live in `config/connectivity.json`. Startup does not write them into `config/dashboard.json`.
 
 SSH options: `ExitOnForwardFailure=yes`, `ServerAliveInterval=30`, `ServerAliveCountMax=3`, `StrictHostKeyChecking=yes`, `AddressFamily=inet6`, per-host key, reconnect with capped backoff.
 

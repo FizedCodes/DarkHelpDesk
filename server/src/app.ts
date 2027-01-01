@@ -41,6 +41,7 @@ import { noteLanConnection } from "./lanExpiry.js";
 import { registerLanRoutes } from "./lanRoutes.js";
 import { projectRoot } from "./env.js";
 import { Dc2Registry } from "./dc2/registry.js";
+import { ConnectivityStore, readLegacyDashboardConnectivity } from "./dc2/settings.js";
 import { buildInstallerBundle, buildUninstallBundle, resolveDc2Paths } from "./dc2/bundle.js";
 import { readLabHostPublicKey, readLabHostPublicKeys } from "./dc2/hostkey.js";
 import { looksLikeOpenSshPublicKey } from "./dc2/keys.js";
@@ -75,6 +76,7 @@ export interface AppContext {
   discoverLan: (hosts: FriendHost[]) => Promise<LanDiscoveryResult>;
   onboardExec?: (target: { host: string; port: number; username: string }, script: string) => Promise<{ stdout: string }>;
   dc2: Dc2Registry;
+  connectivity: ConnectivityStore;
 }
 
 export async function createContext(env: EnvConfig): Promise<AppContext> {
@@ -103,20 +105,22 @@ export async function createContext(env: EnvConfig): Promise<AppContext> {
   ssh.setDc2Lookup(dc2Lookup);
   probes.setDc2Lookup(dc2Lookup);
   probes.setLiveSshCheck((hostId) => ssh.hasLiveConnection(hostId));
-  if (!dashboard.getDc2().labHostKey) {
+  const connectivity = new ConnectivityStore(env.connectivityPath);
+  await connectivity.load();
+  connectivity.seedFromEnv({
+    labIpv6Host: env.dc2LabIpv6Host,
+    labIpv6Port: env.dc2LabIpv6Port,
+    labZeroTierIp: env.dc2LabZeroTierIp,
+    labTailscaleHost: env.dc2LabTailscaleHost,
+    labProbePort: env.dc2LabProbePort,
+    labHostKey: env.dc2LabHostKey,
+    sshUser: env.dc2SshUser,
+    reversePortStart: env.dc2ReversePortStart,
+    ...(await readLegacyDashboardConnectivity(env.dashboardPath)),
+  });
+  if (!connectivity.get().labHostKey) {
     const detected = await readLabHostPublicKey(env.dc2LabHostKey);
-    if (detected) await dashboard.setDc2({ labHostKey: detected });
-  }
-  if (env.dc2LabIpv6Host || env.dc2LabZeroTierIp) {
-    const current = dashboard.getDc2();
-    await dashboard.setDc2({
-      labIpv6Host: current.labIpv6Host || env.dc2LabIpv6Host,
-      labIpv6Port: current.labIpv6Port || env.dc2LabIpv6Port,
-      labZeroTierIp: current.labZeroTierIp || env.dc2LabZeroTierIp,
-      labTailscaleHost: current.labTailscaleHost || env.dc2LabTailscaleHost,
-      labProbePort: current.labProbePort || env.dc2LabProbePort,
-      sshUser: current.sshUser || env.dc2SshUser,
-    });
+    if (detected) connectivity.rememberHostKey(detected);
   }
   const screenshots = new ScreenshotCache(env.screenshotCacheDir);
   await screenshots.ensure();
@@ -156,6 +160,7 @@ export async function createContext(env: EnvConfig): Promise<AppContext> {
     inflight: new Map(),
     discoverLan: (known) => discoverLan(known),
     dc2,
+    connectivity,
   };
 }
 
@@ -252,13 +257,13 @@ export function createApp(ctx: AppContext): express.Express {
         webrtcToolsReady: webrtcTools.ready,
         dc2ToolsDir: ctx.env.dc2ToolsDir,
         dc2ToolsReady: fs.existsSync(path.join(ctx.env.dc2ToolsDir, "dhd-connectivity-agent.exe")),
-        dc2LabIpv6Host: ctx.dashboard.getDc2().labIpv6Host,
-        dc2LabIpv6Port: ctx.dashboard.getDc2().labIpv6Port,
-        dc2LabZeroTierIp: ctx.dashboard.getDc2().labZeroTierIp,
-        dc2LabTailscaleHost: ctx.dashboard.getDc2().labTailscaleHost,
-        dc2LabProbePort: ctx.dashboard.getDc2().labProbePort,
-        dc2LabHostKeyConfigured: Boolean(ctx.dashboard.getDc2().labHostKey),
-        dc2SshUser: ctx.dashboard.getDc2().sshUser,
+        dc2LabIpv6Host: ctx.connectivity.get().labIpv6Host,
+        dc2LabIpv6Port: ctx.connectivity.get().labIpv6Port,
+        dc2LabZeroTierIp: ctx.connectivity.get().labZeroTierIp,
+        dc2LabTailscaleHost: ctx.connectivity.get().labTailscaleHost,
+        dc2LabProbePort: ctx.connectivity.get().labProbePort,
+        dc2LabHostKeyConfigured: Boolean(ctx.connectivity.get().labHostKey),
+        dc2SshUser: ctx.connectivity.get().sshUser,
         tunnelPortStart: ctx.env.tunnelPortStart,
         tunnelPortEnd: ctx.env.tunnelPortEnd,
         socks5Enabled: ctx.dashboard.get().socks5Enabled,
@@ -816,7 +821,15 @@ export function createApp(ctx: AppContext): express.Express {
   app.put("/api/settings/dc2", async (req, res, next) => {
     try {
       const body = req.body ?? {};
-      const patch: Record<string, unknown> = {};
+      const patch: {
+        labIpv6Host?: string;
+        labIpv6Port?: number;
+        labZeroTierIp?: string;
+        labTailscaleHost?: string;
+        labProbePort?: number;
+        labHostKey?: string;
+        sshUser?: string;
+      } = {};
       if (typeof body.labIpv6Host === "string" && body.labIpv6Host.trim()) patch.labIpv6Host = body.labIpv6Host.trim();
       if (body.labIpv6Port !== undefined) {
         const port = Number(body.labIpv6Port);
@@ -847,15 +860,15 @@ export function createApp(ctx: AppContext): express.Express {
         patch.labHostKey = key;
       }
       if (typeof body.sshUser === "string" && body.sshUser.trim()) patch.sshUser = body.sshUser.trim();
-      const prefs = await ctx.dashboard.setDc2(patch);
+      const prefs = await ctx.connectivity.set(patch);
       res.json({
-        dc2LabIpv6Host: prefs.dc2LabIpv6Host,
-        dc2LabIpv6Port: prefs.dc2LabIpv6Port,
-        dc2LabZeroTierIp: prefs.dc2LabZeroTierIp,
-        dc2LabTailscaleHost: prefs.dc2LabTailscaleHost,
-        dc2LabProbePort: prefs.dc2LabProbePort,
-        dc2LabHostKeyConfigured: Boolean(prefs.dc2LabHostKey),
-        dc2SshUser: prefs.dc2SshUser,
+        dc2LabIpv6Host: prefs.labIpv6Host,
+        dc2LabIpv6Port: prefs.labIpv6Port,
+        dc2LabZeroTierIp: prefs.labZeroTierIp,
+        dc2LabTailscaleHost: prefs.labTailscaleHost,
+        dc2LabProbePort: prefs.labProbePort,
+        dc2LabHostKeyConfigured: Boolean(prefs.labHostKey),
+        dc2SshUser: prefs.sshUser,
       });
     } catch (err) {
       next(err);
@@ -864,7 +877,7 @@ export function createApp(ctx: AppContext): express.Express {
 
   app.get("/api/dc2", async (_req, res, next) => {
     try {
-      const settings = ctx.dashboard.getDc2();
+      const settings = ctx.connectivity.get();
       const records = await ctx.dc2.list();
       const authorizedKeys = await ctx.dc2.authorizedKeysFile();
       res.json({
@@ -902,7 +915,7 @@ export function createApp(ctx: AppContext): express.Express {
   app.post("/api/hosts/:id/dc2/installer", async (req, res, next) => {
     try {
       const host = await requireHost(ctx, req.params.id);
-      const settings = ctx.dashboard.getDc2();
+      const settings = ctx.connectivity.get();
       const labHostKeys = await readLabHostPublicKeys(settings.labHostKey || ctx.env.dc2LabHostKey);
       const labHostKey = labHostKeys[0] || settings.labHostKey || (await readLabHostPublicKey(ctx.env.dc2LabHostKey));
       const record = await ctx.dc2.ensureHost(host.id, host.hostname);

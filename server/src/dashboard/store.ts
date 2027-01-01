@@ -13,14 +13,6 @@ const prefsSchema = z.object({
   zerotierApiToken: z.string().max(200).default(""),
   relayMode: z.preprocess((value) => (value === "on" ? "on" : "off"), z.enum(["on", "off"])).default("off"),
   silentMode: z.boolean().default(true),
-  dc2LabIpv6Host: z.string().trim().min(1).max(253).default("2600:4040:7cd9:7100::110"),
-  dc2LabIpv6Port: z.coerce.number().int().min(1).max(65535).default(47822),
-  dc2LabZeroTierIp: z.string().trim().max(64).default(""),
-  dc2LabTailscaleHost: z.string().trim().min(1).max(253).default("lab.mouse-rudd.ts.net"),
-  dc2LabProbePort: z.coerce.number().int().min(1).max(65535).default(3844),
-  dc2LabHostKey: z.string().trim().max(2000).default(""),
-  dc2SshUser: z.string().trim().min(1).max(64).default("dhd-dc2"),
-  dc2ReversePortStart: z.coerce.number().int().min(1024).max(65535).default(23000),
 });
 
 export const DEFAULT_PREFS: DashboardPrefs = {
@@ -32,14 +24,6 @@ export const DEFAULT_PREFS: DashboardPrefs = {
   zerotierApiToken: "",
   relayMode: "off",
   silentMode: true,
-  dc2LabIpv6Host: "2600:4040:7cd9:7100::110",
-  dc2LabIpv6Port: 47822,
-  dc2LabZeroTierIp: "",
-  dc2LabTailscaleHost: "lab.mouse-rudd.ts.net",
-  dc2LabProbePort: 3844,
-  dc2LabHostKey: "",
-  dc2SshUser: "dhd-dc2",
-  dc2ReversePortStart: 23000,
 };
 
 export class DashboardStore {
@@ -51,10 +35,12 @@ export class DashboardStore {
   async load(): Promise<DashboardPrefs> {
     try {
       const raw = await fs.readFile(this.dashboardPath, "utf8");
+      // Fill schema defaults in memory only. Never rewrite an existing dashboard.json on load.
       this.prefs = prefsSchema.parse(JSON.parse(raw) as unknown);
-    } catch {
+    } catch (err) {
       this.prefs = { ...DEFAULT_PREFS };
-      await this.save(this.prefs);
+      const missing = err && typeof err === "object" && "code" in err && (err as { code?: string }).code === "ENOENT";
+      if (missing) await this.save(this.prefs);
     }
     return this.prefs;
   }
@@ -123,32 +109,6 @@ export class DashboardStore {
 
   async clearZeroTierToken(): Promise<DashboardPrefs> {
     return this.patch({ zerotierApiToken: "" });
-  }
-
-  getDc2() {
-    return {
-      labIpv6Host: this.prefs.dc2LabIpv6Host,
-      labIpv6Port: this.prefs.dc2LabIpv6Port,
-      labZeroTierIp: this.prefs.dc2LabZeroTierIp,
-      labTailscaleHost: this.prefs.dc2LabTailscaleHost,
-      labProbePort: this.prefs.dc2LabProbePort,
-      labHostKey: this.prefs.dc2LabHostKey,
-      sshUser: this.prefs.dc2SshUser,
-      reversePortStart: this.prefs.dc2ReversePortStart,
-    };
-  }
-
-  async setDc2(input: Partial<ReturnType<DashboardStore["getDc2"]>>): Promise<DashboardPrefs> {
-    return this.patch({
-      dc2LabIpv6Host: input.labIpv6Host ?? this.prefs.dc2LabIpv6Host,
-      dc2LabIpv6Port: input.labIpv6Port ?? this.prefs.dc2LabIpv6Port,
-      dc2LabZeroTierIp: input.labZeroTierIp ?? this.prefs.dc2LabZeroTierIp,
-      dc2LabTailscaleHost: input.labTailscaleHost ?? this.prefs.dc2LabTailscaleHost,
-      dc2LabProbePort: input.labProbePort ?? this.prefs.dc2LabProbePort,
-      dc2LabHostKey: input.labHostKey ?? this.prefs.dc2LabHostKey,
-      dc2SshUser: input.sshUser ?? this.prefs.dc2SshUser,
-      dc2ReversePortStart: input.reversePortStart ?? this.prefs.dc2ReversePortStart,
-    });
   }
 
   async patch(partial: Partial<DashboardPrefs>): Promise<DashboardPrefs> {
