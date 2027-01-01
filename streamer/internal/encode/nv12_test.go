@@ -40,9 +40,9 @@ func TestBitrateRampMultiMonitorAndLowData(t *testing.T) {
 		}
 		prev = got
 		wide := BitrateForQuality(slider, false, 2560)
-		expectWide := want[slider-1] * 3 / 2
-		if expectWide > 24_000_000 {
-			expectWide = 24_000_000
+		expectWide := want[slider-1] * 5 / 4
+		if expectWide > 12_000_000 {
+			expectWide = 12_000_000
 		}
 		if wide != expectWide {
 			t.Fatalf("Q%d wide bitrate=%d want %d", slider, wide, expectWide)
@@ -56,8 +56,23 @@ func TestBitrateRampMultiMonitorAndLowData(t *testing.T) {
 			t.Fatalf("Q%d lowData wide bitrate=%d", slider, lowWide)
 		}
 	}
-	if BitrateForQuality(9, false, 3840) != 24_000_000 {
+	if BitrateForQuality(9, false, 3840) != 12_000_000 {
 		t.Fatalf("Q9 dual-monitor bitrate=%d", BitrateForQuality(9, false, 3840))
+	}
+	if BitrateForQualityScaled(9, false, 1920, 0.5) >= BitrateForQuality(9, false, 1920) {
+		t.Fatal("congestion scale must lower the encoder target bitrate")
+	}
+	if BitrateForQualityScaled(6, false, 1920, 0.1) < 3_000_000 {
+		t.Fatal("quality 6 floor must keep 1080p text near 3 Mbps")
+	}
+	if BackgroundBitrateFloor(6, false) < 1_200_000 {
+		t.Fatal("background tile floor is too low")
+	}
+	if MaxQPForQuality(6) > 28 {
+		t.Fatal("quality 6 QP cap must keep static text sharp")
+	}
+	if BitrateForQualityScaled(1, false, 1920, 0.35) >= BitrateForQualityScaled(6, false, 1920, 0.35) {
+		t.Fatal("quality 1 and 6 must stay distinct under congestion scale")
 	}
 }
 
@@ -77,14 +92,20 @@ func TestQualityVsSpeedAndViewportRamp(t *testing.T) {
 			t.Fatalf("Q%d QualityVsSpeed=%d exceeds 35", slider, got)
 		}
 	}
-	if ViewportMaxWidth(2, false) != 1920 || ViewportMaxWidth(6, false) != 2560 || ViewportMaxWidth(9, false) != 3840 {
+	if ViewportMaxWidth(2, false) != 1920 || ViewportMaxWidth(3, false) != 2560 || ViewportMaxWidth(5, false) != 3072 || ViewportMaxWidth(6, false) != 3072 || ViewportMaxWidth(9, false) != 3840 {
 		t.Fatal("viewport max width should rise with quality")
+	}
+	if ViewportMaxWidthSharp(2, false, true) != 2560 || ViewportMaxWidthSharp(6, false, true) != 3840 {
+		t.Fatal("Sharp Text should raise the All-displays viewport cap")
 	}
 	if ViewportMaxWidth(9, true) != 1920 {
 		t.Fatal("lowData should keep All at 1920")
 	}
-	if MaxBitRateForTarget(16_000_000) != 32_000_000 || MaxBitRateForTarget(20_000_000) != 32_000_000 {
+	if MaxBitRateForTarget(16_000_000) != 16_000_000 || MaxBitRateForTarget(8_000_000) != 12_000_000 {
 		t.Fatal("peak bitrate cap")
+	}
+	if NextH264MaxWidth(3840) != 3072 || NextH264MaxWidth(3072) != 2560 || NextH264MaxWidth(2560) != 1920 {
+		t.Fatal("H.264 width should step down 3840 -> 3072 -> 2560 -> 1920")
 	}
 	if H264LevelForFrame(1920, 1080) != 42 || H264LevelForFrame(3840, 1080) < 50 {
 		t.Fatal("H.264 level must rise for dual-monitor frames")
@@ -119,7 +140,7 @@ func TestParallelScaleMatchesSerialReference(t *testing.T) {
 		bgra[i] = byte(i % 199)
 	}
 	dstW, dstH, parallel := ScaleForViewport(width, height, bgra, "all")
-	if dstW != 2560 || dstH != 720 {
+	if dstW != 3072 || dstH != 864 {
 		t.Fatalf("scaled size %dx%d", dstW, dstH)
 	}
 	serial := make([]byte, dstW*dstH*4)
@@ -155,8 +176,8 @@ func TestAnnexBFourByteStartCodesKeepExactNALBytes(t *testing.T) {
 }
 
 func TestClampFPSBounds(t *testing.T) {
-	if ClampFPS(0) != 30 || ClampFPS(-4) != 30 {
-		t.Fatal("missing fps should default to 30")
+	if ClampFPS(0) != 60 || ClampFPS(-4) != 60 {
+		t.Fatal("missing fps should default to 60")
 	}
 	if ClampFPS(1) != 5 || ClampFPS(4) != 5 {
 		t.Fatal("fps below 5 must clamp to 5")
@@ -169,6 +190,26 @@ func TestClampFPSBounds(t *testing.T) {
 	}
 	if FrameDurationHNS(30) != 333333 || FrameDurationHNS(60) != 166666 {
 		t.Fatalf("frame duration 30=%d 60=%d", FrameDurationHNS(30), FrameDurationHNS(60))
+	}
+}
+
+func TestSequenceHeaderParameterSetsReadsOutOfBandNVENCHeader(t *testing.T) {
+	sps := []byte{0x67, 0x42, 0xe0, 0x1f}
+	pps := []byte{0x68, 0xce, 0x3c, 0x80}
+	annex := append([]byte{0, 0, 0, 1}, sps...)
+	annex = append(annex, 0, 0, 0, 1)
+	annex = append(annex, pps...)
+	gotSPS, gotPPS := SequenceHeaderParameterSets(annex)
+	if string(gotSPS) != string(sps) || string(gotPPS) != string(pps) {
+		t.Fatalf("annex-B sequence header sps=%x pps=%x", gotSPS, gotPPS)
+	}
+	avcc := []byte{1, 0x42, 0xe0, 0x1f, 0xff, 0xe1, 0, byte(len(sps))}
+	avcc = append(avcc, sps...)
+	avcc = append(avcc, 1, 0, byte(len(pps)))
+	avcc = append(avcc, pps...)
+	gotSPS, gotPPS = SequenceHeaderParameterSets(avcc)
+	if string(gotSPS) != string(sps) || string(gotPPS) != string(pps) {
+		t.Fatalf("avcC sequence header sps=%x pps=%x", gotSPS, gotPPS)
 	}
 }
 

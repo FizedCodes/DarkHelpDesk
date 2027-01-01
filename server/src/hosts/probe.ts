@@ -160,6 +160,23 @@ export class ProbeService {
       activeRoute: previous.activeRoute ?? "lab",
       activeRouteLabel: previous.activeRouteLabel ?? "Direct",
       routeMode: "lab",
+      locked: previous.locked ?? null,
+      lockStateChangedAt: previous.lockStateChangedAt,
+    });
+  }
+
+  /**
+   * Record a lock/unlock observation from an existing device query.
+   * Does not open SSH or send extra probes.
+   */
+  noteLockState(hostId: string, locked: boolean | null): void {
+    if (locked !== true && locked !== false) return;
+    const previous = this.getStatus(hostId);
+    const changed = previous.locked !== locked || !previous.lockStateChangedAt;
+    this.statuses.set(hostId, {
+      ...previous,
+      locked,
+      lockStateChangedAt: changed ? new Date().toISOString() : previous.lockStateChangedAt,
     });
   }
 
@@ -175,12 +192,21 @@ export class ProbeService {
         activeRoute: null,
         activeRouteLabel: null,
         routeMode: "lab",
+        locked: null,
       }
     );
   }
 
   listStatuses(): HostStatus[] {
     return [...this.statuses.values()];
+  }
+
+  private keepLock(previous: HostStatus, status: HostStatus): HostStatus {
+    return {
+      ...status,
+      locked: previous.locked ?? status.locked ?? null,
+      lockStateChangedAt: previous.lockStateChangedAt ?? status.lockStateChangedAt,
+    };
   }
 
   async probeHost(host: FriendHost): Promise<HostStatus> {
@@ -190,7 +216,7 @@ export class ProbeService {
     try {
       plan = planRoutes(host, "lab", this.dashboard.getSocks5());
     } catch (err) {
-      const status: HostStatus = {
+      const status = this.keepLock(previous, {
         hostId: host.id,
         online: false,
         lastSeen: previous.lastSeen,
@@ -200,14 +226,14 @@ export class ProbeService {
         activeRoute: null,
         activeRouteLabel: null,
         routeMode: "lab",
-      };
+      });
       this.statuses.set(host.id, status);
       return status;
     }
 
     if (this.liveSsh?.(host.id)) {
       this.failStreak.set(host.id, 0);
-      const status: HostStatus = {
+      const status = this.keepLock(previous, {
         hostId: host.id,
         online: true,
         lastSeen: now,
@@ -217,7 +243,7 @@ export class ProbeService {
         activeRoute: previous.activeRoute ?? "lab",
         activeRouteLabel: previous.activeRouteLabel ?? "Direct",
         routeMode: "lab",
-      };
+      });
       this.statuses.set(host.id, status);
       return status;
     }
@@ -229,7 +255,7 @@ export class ProbeService {
         : await reachabilityProbe(attempt.endpoint.host, attempt.endpoint.port, this.timeoutMs, this.ping);
       if (result.online) {
         this.failStreak.set(host.id, 0);
-        const status: HostStatus = {
+        const status = this.keepLock(previous, {
           hostId: host.id,
           online: true,
           lastSeen: now,
@@ -239,7 +265,7 @@ export class ProbeService {
           activeRoute: attempt.id,
           activeRouteLabel: attemptLabel(attempt),
           routeMode: "lab",
-        };
+        });
         this.statuses.set(host.id, status);
         return status;
       }
@@ -264,7 +290,7 @@ export class ProbeService {
       return status;
     }
 
-    const status: HostStatus = {
+    const status = this.keepLock(previous, {
       hostId: host.id,
       online: false,
       lastSeen: previous.lastSeen,
@@ -274,7 +300,7 @@ export class ProbeService {
       activeRoute: null,
       activeRouteLabel: null,
       routeMode: "lab",
-    };
+    });
     this.statuses.set(host.id, status);
     return status;
   }

@@ -124,7 +124,7 @@ describe("live H.264, 48 kHz audio, outputs, and canvas alignment", () => {
     };
     expect(DEFAULT_MIXER.outputDevice).toBe("auto");
     expect(DEFAULT_MIXER.micDevice).toBe("auto");
-    expect(DEFAULT_MIXER.captureMic).toBe(false);
+    expect(DEFAULT_MIXER.captureMic).toBe(true);
     expect(next.outputs.map((item) => item.name)).toContain("SteelSeries Sonar - Media");
     expect(next.outputDevice).toBe("sonar-media");
   });
@@ -136,27 +136,29 @@ describe("live H.264, 48 kHz audio, outputs, and canvas alignment", () => {
     const source = await readFile(path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "client/src/webrtcSession.ts"), "utf8");
     expect(source).toContain('mediaDecodeTarget(frame.kind)');
     expect(source).toContain('if (target === "h264")');
-    expect(source).toContain("drawH264(frame.payload)");
+    expect(source).toContain("drawH264(media.payload, media.monitorIndex)");
     expect(source).toContain('if (target === "jpeg")');
-    expect(source).toContain("drawJpeg(options.canvas, frame.payload)");
+    expect(source).toContain("drawJpeg(canvasForMonitor(media.monitorIndex), media.payload)");
     expect(source).not.toContain("frame.kind === MediaKind.videoH264 || frame.kind === MediaKind.video");
-    expect(source).toContain('sendControl({ type: "keyframe" })');
+    expect(source).toContain('sendControl({ type: "keyframe", reason })');
     expect(source).toContain('sendControl({ type: "ping" })');
     expect(source).toContain("channel.onclose");
     expect(source).toContain("onStall");
   });
 
   it("marks a live stream stalled after missed heartbeats and decays FPS", () => {
-    expect(streamStalled({ now: 5_000, lastBeat: 2_000 })).toBe(true);
+    expect(streamStalled({ now: 8_000, lastBeat: 2_000 })).toBe(true);
     expect(streamStalled({ now: 3_000, lastBeat: 2_000 })).toBe(false);
+    expect(streamStalled({ now: 5_000, lastBeat: 2_000 })).toBe(false);
   });
 
   it("draws side-by-side WebRTC tiles from the live canvas and holds mixer controls", async () => {
     expect(sideBySideTileSource("webrtc")).toBe("canvas");
     expect(sideBySideTileSource("vnc")).toBe("vnc");
     const page = await readFile(path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "client/src/pages/DesktopPage.tsx"), "utf8");
-    expect(page).toContain('sideBySideTileSource(engine) === "canvas" ? canvas.current');
+    expect(page).toContain('data-monitor-id={monitor.id}');
     expect(page).toContain("canvas={canvasRef}");
+    expect(page).toContain('if (engine === "webrtc")');
     const mixerUi = await readFile(path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "client/src/components/AudioMixer.tsx"), "utf8");
     expect(mixerUi).toContain("Mute desktop audio");
     expect(mixerUi).toContain("Desktop Audio Volume");
@@ -177,7 +179,7 @@ describe("live H.264, 48 kHz audio, outputs, and canvas alignment", () => {
       ...DEFAULT_MIXER,
       sessions: [{ pid: 44, name: "Discord", volume: 80, muted: false }],
     };
-    const micOnly = mixerDeltaMessages(prev, { ...prev, captureMic: true, micDevice: "headset" });
+    const micOnly = mixerDeltaMessages(prev, { ...prev, captureMic: false, micDevice: "headset" });
     expect(micOnly.map((item) => item.type)).toEqual(["mixer-mic"]);
     expect(micOnly.some((item) => item.type === "mixer-output")).toBe(false);
 
@@ -194,15 +196,15 @@ describe("live H.264, 48 kHz audio, outputs, and canvas alignment", () => {
     expect(session).toContain("onMixerError");
     expect(session).toContain('kind === "mixer-warning"');
     const page = await readFile(path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "client/src/pages/DesktopPage.tsx"), "utf8");
-    expect(page).toContain("mixerDeltaMessages(mixer, next)");
+    expect(page).toContain("mixerDeltaMessages(prev, next)");
     expect(page).toContain("onMixerError:");
     expect(page).not.toContain('send({ type: "mixer-output", outputDevice: next.outputDevice })');
   });
 
   it("aligns single-monitor WebRTC frames at the top without VNC crop padding", () => {
     expect(webrtcViewerUsesCrop("webrtc")).toBe(false);
-    expect(webrtcViewerUsesCrop("vnc")).toBe(true);
-    expect(VIEWER_CANVAS_CLASS).toContain("object-top");
-    expect(VIEWER_CANVAS_CLASS).toContain("object-contain");
+    expect(webrtcViewerUsesCrop("vnc")).toBe(false);
+    expect(VIEWER_CANVAS_CLASS).toContain("desktop-viewer-canvas-fill");
+    expect(VIEWER_CANVAS_CLASS).not.toContain("object-contain");
   });
 });

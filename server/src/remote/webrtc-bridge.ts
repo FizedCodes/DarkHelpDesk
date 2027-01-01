@@ -16,6 +16,7 @@ import {
 import {
   closeViewerSocket,
   decideAudioRoute,
+  decideHiddenVideoDrop,
   decideVideoSend,
   enableTcpNoDelay,
   isAudioMediaKind,
@@ -24,6 +25,55 @@ import {
   type VideoBackpressureState,
 } from "./webrtc-backpressure.js";
 import type { WebrtcSessionManager } from "./webrtc.js";
+import { readFeatureFlags } from "./feature-flags.js";
+
+export const VIEWER_WS_PING_MS = 15_000;
+export const VIEWER_WS_PONG_TIMEOUT_MS = 45_000;
+
+export function protocolPingShouldClose(options: {
+  hiddenTab: boolean;
+  socketOpen: boolean;
+  missedPong: boolean;
+}): boolean {
+  if (!options.socketOpen) return false;
+  if (options.hiddenTab) return false;
+  return options.missedPong;
+}
+
+export function attachProtocolPing(socket: WebSocket, onDead: () => void, hiddenTab = readFeatureFlags().hiddenTab): () => void {
+  if (!hiddenTab) return () => undefined;
+  let alive = true;
+  const markAlive = () => {
+    alive = true;
+  };
+  socket.on("pong", markAlive);
+  const timer = setInterval(() => {
+    if (socket.readyState !== socket.OPEN) return;
+    if (!alive) {
+      if (
+        protocolPingShouldClose({
+          hiddenTab,
+          socketOpen: socket.readyState === socket.OPEN,
+          missedPong: true,
+        })
+      ) {
+        onDead();
+        return;
+      }
+    }
+    alive = false;
+    try {
+      socket.ping();
+    } catch {
+      onDead();
+    }
+  }, VIEWER_WS_PING_MS);
+  timer.unref?.();
+  return () => {
+    clearInterval(timer);
+    socket.off("pong", markAlive);
+  };
+}
 
 export function createWebrtcWss(): WebSocketServer {
   return new WebSocketServer({ noServer: true });
@@ -31,9 +81,17 @@ export function createWebrtcWss(): WebSocketServer {
 
 export const VIEWER_REPLACED_CODE = 4009;
 export const VIEWER_REPLACED_REASON = "replaced by another viewer";
-export const VIEWER_REPLACED_MESSAGE = "Taken over by another viewer";
+export const VIEWER_REPLACED_MESSAGE = "Another viewer took over this session";
 
 const activeViewers = new Map<string, { videoWs: WebSocket; audioWs: WebSocket | null }>();
+const streamerWriters = new Map<string, (message: StreamerMessage) => void>();
+
+export function sendStreamerControl(sessionId: string, message: StreamerMessage): boolean {
+  const write = streamerWriters.get(sessionId);
+  if (!write) return false;
+  write(message);
+  return true;
+}
 const pendingAudio = new Map<string, WebSocket>();
 
 export function replaceActiveViewer(sessionId: string, socket: WebSocket): void {
@@ -132,10 +190,25 @@ async function handleWebrtc(
   enableTcpNoDelay(session.conn);
   enableTcpNoDelay((session.conn as { _sock?: unknown })._sock);
 
+  const sessionFlags = session.flags ?? readFeatureFlags();
+
   if (url.searchParams.get("channel") === "audio") {
     attachAudioViewer(sessionId, socket);
-    socket.on("close", () => forgetAudioViewer(sessionId, socket));
-    socket.on("error", () => forgetAudioViewer(sessionId, socket));
+    const stopPing = attachProtocolPing(socket, () => {
+      try {
+        socket.close();
+      } catch {
+        // ignore
+      }
+    }, sessionFlags.hiddenTab);
+    socket.on("close", () => {
+      stopPing();
+      forgetAudioViewer(sessionId, socket);
+    });
+    socket.on("error", () => {
+      stopPing();
+      forgetAudioViewer(sessionId, socket);
+    });
     return;
   }
 
@@ -162,6 +235,7 @@ async function handleWebrtc(
 
   sessions.markAttached(session.id);
   replaceActiveViewer(sessionId, socket);
+  // Ask the streamer for an IDR as soon as this viewer is attached.
   const bridgeId = nextBridgeId++;
   const pc = new RTCPeerConnection({ iceServers: [] });
   const reader = new PacketReader();
@@ -171,10 +245,23 @@ async function handleWebrtc(
   let wsRelay = false;
   let replaced = false;
   let nextMessageId = 1;
+  let audioDesktopPackets = 0;
+  let audioMicPackets = 0;
+  let audioDropped = 0;
+  let audioLogAt = 0;
   const startedAt = Date.now();
   const highWater = 1_000_000;
   const lowWater = 256_000;
   let videoBackpressure: VideoBackpressureState = { awaitingKeyframeAfterDrop: false, lastKeyframeRequestAt: 0 };
+  let viewerHidden = false;
+  let lastKeyframeRequestAt = 0;
+  let lastClientKeyframeLogAt = 0;
+  let framesDc = 0;
+  let bytesDc = 0;
+  let framesWs = 0;
+  let bytesWs = 0;
+  let jsonWs = 0;
+  let keyframeRequests = 0;
   webrtcLog(`bridge open session=${sessionId} conn=${bridgeId}`);
 
   const bufferedAmount = () => {
@@ -208,14 +295,28 @@ async function handleWebrtc(
     if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(payload));
   };
 
+  const notifyTransport = (mode: "webrtc" | "ws") => {
+    sendBrowser({ type: "transport", mode });
+  };
+
   const enableWsRelay = () => {
     if (wsRelay) return;
     wsRelay = true;
-    sendBrowser({ type: "transport", mode: "ws" });
+    notifyTransport("ws");
   };
 
   const writeStreamer = (message: StreamerMessage) => {
     if (stream.writable) stream.write(encodeJson(message));
+  };
+  streamerWriters.set(sessionId, writeStreamer);
+
+  const requestStreamerKeyframe = (reason: string) => {
+    const now = Date.now();
+    if (now - lastKeyframeRequestAt < 750) return;
+    lastKeyframeRequestAt = now;
+    keyframeRequests += 1;
+    webrtcLog(`keyframe request session=${sessionId} conn=${bridgeId} reason=${reason}`);
+    writeStreamer({ type: "keyframe" });
   };
 
   const sendChunks = (target: WebSocket, kind: number, payload: Buffer) => {
@@ -226,20 +327,51 @@ async function handleWebrtc(
   };
 
   const sendMedia = (kind: number, payload: Buffer) => {
+    const hiddenTab = sessionFlags.hiddenTab;
+    if (decideHiddenVideoDrop({ hiddenTab, viewerHidden, kindIsVideo: isVideoMediaKind(kind) })) {
+      videoBackpressure = { ...videoBackpressure, awaitingKeyframeAfterDrop: true };
+      return;
+    }
     if (isAudioMediaKind(kind)) {
+      if (kind === MediaKind.micAudio || kind === MediaKind.micADPCM) audioMicPackets += 1;
+      else audioDesktopPackets += 1;
+      const nowAudio = Date.now();
+      if (nowAudio - audioLogAt >= 2000) {
+        audioLogAt = nowAudio;
+        webrtcLog(`[audio] session=${sessionId} desktop=${audioDesktopPackets} mic=${audioMicPackets} dropped=${audioDropped}`);
+      }
       const audioWs = activeAudioSocket(sessionId);
       const route = decideAudioRoute({
         audioWsOpen: Boolean(audioWs && audioWs.readyState === audioWs.OPEN),
         audioBufferedAmount: audioWs?.bufferedAmount ?? 0,
+        viewerHidden,
+        hiddenTab,
       });
-      if (route.drop) return;
+      if (route.drop) {
+        audioDropped += 1;
+        return;
+      }
       if (route.target === "audio" && audioWs) {
         sendChunks(audioWs, kind, payload);
         return;
       }
     }
 
-    if (wsRelay && isVideoMediaKind(kind) && !(dataChannelOpen && channel?.readyState === "open")) {
+    if (hiddenTab && isVideoMediaKind(kind)) {
+      const amount = wsRelay && !(dataChannelOpen && channel?.readyState === "open")
+        ? socket.bufferedAmount ?? 0
+        : bufferedAmount();
+      const decision = decideVideoSend({
+        kind,
+        payload,
+        bufferedAmount: amount,
+        state: videoBackpressure,
+        now: Date.now(),
+      });
+      videoBackpressure = decision.state;
+      if (decision.requestKeyframe) requestStreamerKeyframe("hidden-tab-backpressure");
+      if (decision.drop) return;
+    } else if (wsRelay && isVideoMediaKind(kind) && !(dataChannelOpen && channel?.readyState === "open")) {
       const decision = decideVideoSend({
         kind,
         payload,
@@ -248,23 +380,46 @@ async function handleWebrtc(
         now: Date.now(),
       });
       videoBackpressure = decision.state;
-      if (decision.requestKeyframe) writeStreamer({ type: "keyframe" });
+      if (decision.requestKeyframe) requestStreamerKeyframe("ws-backpressure");
       if (decision.drop) return;
     } else {
       const congested = bufferedAmount() > highWater;
-      if (congested) {
-        if (kind === MediaKind.audio || kind === MediaKind.audioADPCM) return;
-        if (kind === MediaKind.jpeg) return;
-        if (kind === MediaKind.videoH264 && (payload[0] ?? 0) !== 1) return;
-        if (kind === MediaKind.video && payload.byteLength > 0) return;
+      if (congested && isVideoMediaKind(kind)) {
+        const decision = decideVideoSend({
+          kind,
+          payload,
+          bufferedAmount: bufferedAmount(),
+          state: videoBackpressure,
+          now: Date.now(),
+        });
+        videoBackpressure = decision.state;
+        if (decision.requestKeyframe) requestStreamerKeyframe("dc-backpressure");
+        if (decision.drop) return;
       }
+    }
+    if (kind === MediaKind.json) {
+      if (dataChannelOpen && channel?.readyState === "open") {
+        const chunks = chunkMessage(kind, payload, nextMessageId++);
+        for (const chunk of chunks) channel.send(chunk);
+      } else if (socket.readyState === socket.OPEN) {
+        jsonWs += 1;
+        socket.send(payload.toString("utf8"));
+      }
+      return;
+    }
+    if (!(dataChannelOpen && channel?.readyState === "open")) {
+      enableWsRelay();
     }
     const chunks = chunkMessage(kind, payload, nextMessageId++);
     for (const chunk of chunks) {
       if (dataChannelOpen && channel?.readyState === "open") {
         channel.send(chunk);
-      } else if (wsRelay && socket.readyState === socket.OPEN) {
+        framesDc += 1;
+        bytesDc += chunk.byteLength;
+      } else if (socket.readyState === socket.OPEN) {
         socket.send(chunk, () => maybeResumeStream());
+        framesWs += 1;
+        bytesWs += chunk.byteLength;
       }
     }
     maybePauseStream();
@@ -283,6 +438,8 @@ async function handleWebrtc(
     armChannelBackpressure(next);
     next.onopen = () => {
       dataChannelOpen = true;
+      wsRelay = false;
+      notifyTransport("webrtc");
       sendMedia(MediaKind.json, Buffer.from(JSON.stringify({ type: "ready", engine: "webrtc" }), "utf8"));
     };
     next.onclose = () => markChannelClosed("close");
@@ -296,12 +453,33 @@ async function handleWebrtc(
     const text = typeof data === "string" ? data : Buffer.isBuffer(data) ? data.toString("utf8") : "";
     if (!text) return;
     try {
-      const msg = JSON.parse(text) as StreamerMessage & { mode?: string };
+      const msg = JSON.parse(text) as StreamerMessage & { mode?: string; hidden?: boolean };
       if (msg.type === "transport" && msg.mode === "ws") {
         enableWsRelay();
         return;
       }
       if (msg.type === "offer" || msg.type === "ice" || msg.type === "answer") return;
+      if (msg.type === "viewer-state") {
+        if (!sessionFlags.hiddenTab) return;
+        const nextHidden = Boolean(msg.hidden);
+        const becameVisible = viewerHidden && !nextHidden;
+        viewerHidden = nextHidden;
+        writeStreamer(msg);
+        if (becameVisible) requestStreamerKeyframe("viewer-visible");
+        return;
+      }
+      if (msg.type === "viewer-stats" && typeof (msg as { audioDiag?: string }).audioDiag === "string" && (msg as { audioDiag?: string }).audioDiag) {
+        webrtcLog(`[audio] session=${sessionId} ${(msg as { audioDiag?: string }).audioDiag}`);
+      }
+      if (msg.type === "keyframe") {
+        const now = Date.now();
+        if (now - lastClientKeyframeLogAt >= 1000) {
+          lastClientKeyframeLogAt = now;
+          const reason = msg.reason || "client";
+          const monitor = msg.monitorIndex == null ? "all" : String(msg.monitorIndex);
+          webrtcLog(`client keyframe session=${sessionId} conn=${bridgeId} monitor=${monitor} reason=${reason}`);
+        }
+      }
       writeStreamer(msg);
     } catch {
       const assembled = Buffer.isBuffer(data) ? assembler.push(data) : null;
@@ -346,10 +524,18 @@ async function handleWebrtc(
           sendMedia(MediaKind.jpeg, packet.payload);
         } else if (packet.kind === PacketType.video) {
           sendMedia(MediaKind.videoH264, packet.payload);
+        } else if (packet.kind === PacketType.jpegMonitor) {
+          sendMedia(MediaKind.jpegMonitor, packet.payload);
+        } else if (packet.kind === PacketType.videoMonitor) {
+          sendMedia(MediaKind.videoH264Monitor, packet.payload);
         } else if (packet.kind === PacketType.audio) {
           sendMedia(MediaKind.audio, packet.payload);
         } else if (packet.kind === PacketType.audioADPCM) {
           sendMedia(MediaKind.audioADPCM, packet.payload);
+        } else if (packet.kind === PacketType.micAudio) {
+          sendMedia(MediaKind.micAudio, packet.payload);
+        } else if (packet.kind === PacketType.micADPCM) {
+          sendMedia(MediaKind.micADPCM, packet.payload);
         }
       }
     } catch (err) {
@@ -394,16 +580,20 @@ async function handleWebrtc(
     writeStreamer({ type: "ping" });
   }, 10_000);
   keepaliveTimer.unref?.();
+  const stopViewerPing = attachProtocolPing(socket, () => close("viewer websocket ping timeout"), sessionFlags.hiddenTab);
 
   let closed = false;
   const close = (reason: string) => {
     if (closed) return;
     closed = true;
-    webrtcLog(`bridge close session=${sessionId} conn=${bridgeId}: ${reason}`);
+    webrtcLog(
+      `bridge close session=${sessionId} conn=${bridgeId}: ${reason} framesDc=${framesDc} bytesDc=${bytesDc} framesWs=${framesWs} bytesWs=${bytesWs} jsonWs=${jsonWs} keyframes=${keyframeRequests}`,
+    );
     forgetActiveViewer(sessionId, socket);
     sessions.markDetached?.(sessionId);
     clearTimeout(fallbackTimer);
     clearInterval(keepaliveTimer);
+    stopViewerPing();
     dataChannelOpen = false;
     try {
       channel?.close();
@@ -414,7 +604,10 @@ async function handleWebrtc(
     if (typeof stream.close === "function") stream.close();
     else stream.destroy();
   };
-  socket.on("close", () => close("viewer socket closed"));
+  socket.on("close", () => {
+    streamerWriters.delete(sessionId);
+    close("viewer socket closed");
+  });
   socket.on("error", (err: Error) => close(`viewer socket error: ${err.message}`));
   stream.on("close", () => {
     webrtcLog(`tunnel closed session=${sessionId} conn=${bridgeId}`);
@@ -425,7 +618,8 @@ async function handleWebrtc(
   });
   stream.on("error", (err: Error) => close(`tunnel error: ${err.message}`));
 
-  sendBrowser({ type: "hello", sessionId, engine: "webrtc", micDefault: false });
+  requestStreamerKeyframe("viewer-attach");
+  sendBrowser({ type: "hello", sessionId, engine: "webrtc", micDefault: true, featureFlags: sessionFlags });
 }
 
 async function handleSignal(

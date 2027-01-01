@@ -64,7 +64,7 @@ describe("H.264 decoder config selection", () => {
     const session = await readFile(path.join(root, "client/src/webrtcSession.ts"), "utf8");
     expect(session).toContain("selectH264DecoderConfig");
     expect(session).toContain("configCache");
-    expect(session).toContain('h264ChunkData(decoderMode, frame.annexB)');
+    expect(session).toContain("h264ChunkData(state.decoderMode, frame.annexB)");
     expect(session).toContain("fallbackUnsupported");
     expect(session).toContain("Unsupported configuration for");
     expect(session).not.toContain('hardwareAcceleration: "prefer-hardware"');

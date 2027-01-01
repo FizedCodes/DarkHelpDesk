@@ -25,10 +25,10 @@ $ErrorActionPreference = 'SilentlyContinue'
 $ProgressPreference = 'SilentlyContinue'
 $chassis = @()
 try {
-  $chassis = @(Get-CimInstance -ClassName Win32_SystemEnclosure | ForEach-Object { @($_.ChassisTypes) } | ForEach-Object { [int]$_ })
+  $chassis = @(Get-CimInstance -ClassName Win32_SystemEnclosure -OperationTimeoutSec 5 | ForEach-Object { @($_.ChassisTypes) } | ForEach-Object { [int]$_ })
 } catch {}
 $batteries = @()
-try { $batteries = @(Get-CimInstance -ClassName Win32_Battery) } catch {}
+try { $batteries = @(Get-CimInstance -ClassName Win32_Battery -OperationTimeoutSec 5) } catch {}
 $laptopChassis = @(8, 9, 10, 11, 12, 14, 18, 21, 30, 31, 32)
 $desktopChassis = @(3, 4, 5, 6, 7, 13, 15, 16, 35, 36)
 $kind = 'Unknown'
@@ -48,7 +48,7 @@ if ($battery) {
   $charging = ($code -eq 2 -or $code -eq 6 -or $code -eq 7 -or $code -eq 8 -or $code -eq 9)
   $plugged = ($code -eq 2 -or $charging)
   try {
-    $power = Get-CimInstance -Namespace root\\wmi -ClassName BatteryStatus -ErrorAction SilentlyContinue | Select-Object -First 1
+    $power = Get-CimInstance -Namespace root\\wmi -ClassName BatteryStatus -OperationTimeoutSec 5 -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($power) {
       if ($null -ne $power.PowerOnline) { $plugged = [bool]$power.PowerOnline }
       if ($null -ne $power.Charging) { $charging = [bool]$power.Charging }
@@ -59,11 +59,14 @@ if ($battery) {
   } catch {}
 }
 $locked = $null
-try { $locked = [bool](@(Get-Process -Name LogonUI,LockApp -ErrorAction SilentlyContinue).Count) } catch { $locked = $null }
+try {
+  $logonUi = @(Get-Process -Name LogonUI -ErrorAction SilentlyContinue)
+  $locked = [bool]($logonUi.Count -gt 0)
+} catch { $locked = $null }
 $lidClosed = $null
 $displayOff = $null
 try {
-  $mons = @(Get-CimInstance -ClassName Win32_DesktopMonitor -ErrorAction SilentlyContinue)
+  $mons = @(Get-CimInstance -ClassName Win32_DesktopMonitor -OperationTimeoutSec 5 -ErrorAction SilentlyContinue)
   if ($mons.Count -gt 0) {
     $off = @($mons | Where-Object { [int]$_.Availability -in 8,13,14,15 })
     if ($off.Count -eq $mons.Count) { $displayOff = $true }
@@ -72,7 +75,7 @@ try {
 } catch {}
 if ($kind -eq 'Laptop') {
   try {
-    $lid = @(Get-CimInstance -Namespace root\\wmi -ClassName LidSwitchState -ErrorAction SilentlyContinue)
+    $lid = @(Get-CimInstance -Namespace root\\wmi -ClassName LidSwitchState -OperationTimeoutSec 5 -ErrorAction SilentlyContinue)
     if ($lid.Count -gt 0 -and $null -ne $lid[0].LidClosed) { $lidClosed = [bool]$lid[0].LidClosed }
   } catch {}
 }
@@ -135,4 +138,15 @@ function numberOrNull(value: unknown): number | null {
 
 function boolOrNull(value: unknown): boolean | null {
   return typeof value === "boolean" ? value : null;
+}
+
+/** Dormant LockApp.exe alone is not a lock. Prefer LogonUI or a real session lock flag. */
+export function sessionLockedFromSignals(signals: {
+  logonUI?: boolean;
+  lockApp?: boolean;
+  sessionLocked?: boolean | null;
+}): boolean {
+  if (signals.sessionLocked === true) return true;
+  if (signals.sessionLocked === false) return false;
+  return Boolean(signals.logonUI);
 }

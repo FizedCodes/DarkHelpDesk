@@ -68,6 +68,25 @@ func stereoPacket(frames int, start int16) []byte {
 	return raw
 }
 
+func TestTakeFramesConcealsUnderrunInsteadOfHardZero(t *testing.T) {
+	var fifo SampleFIFO
+	fifo.EnableConceal(true)
+	fifo.Push([]int16{1000, -1000})
+	out := fifo.TakeFrames(2)
+	if fifo.Underruns != 1 {
+		t.Fatalf("underruns=%d", fifo.Underruns)
+	}
+	if fifo.Concealed != 1 {
+		t.Fatalf("concealed=%d", fifo.Concealed)
+	}
+	if out[2] == 0 && out[3] == 0 {
+		t.Fatal("concealed underrun must fade the last sample, not hard-zero")
+	}
+	if out[2] >= 1000 || out[2] <= 0 {
+		t.Fatalf("fade expected, got %d", out[2])
+	}
+}
+
 func TestDrainTenMsPacketsIntoTwentyMsFrames(t *testing.T) {
 	format := Format{SampleRate: 48000, Channels: 2, Bits: 16}
 	first := stereoPacket(480, 1000)

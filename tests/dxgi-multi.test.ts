@@ -60,7 +60,9 @@ describe("DXGI multi-monitor All capture", () => {
 
   it("implements multi-output DXGI duplication with GDI fallback logging", async () => {
     const source = await readFile(path.join(root, "streamer/internal/capture/dxgi_windows.go"), "utf8");
-    expect(source).toContain("duplicateAllOutputs");
+    expect(source).toContain("duplicateOutputsOnAllAdapters");
+    expect(source).toContain("EnumAdapters1");
+    expect(source).toContain("CreateDXGIFactory1");
     expect(source).toContain("AcquireNextFrame");
     expect(source).toContain("dxgiErrorWaitTimeout");
     expect(source).toContain("dxgiErrorAccessLost");
@@ -70,5 +72,14 @@ describe("DXGI multi-monitor All capture", () => {
     expect(source).toContain("CompositeBGRA");
     expect(source).not.toContain("syscall.NewCallback");
     expect(source).toContain("fallback.Capture");
+    expect(source).toContain("DXGIRetryDue");
+  });
+
+  it("fixes GDI fallback to use a DIB section and CAPTUREBLT", async () => {
+    const gdi = await readFile(path.join(root, "streamer/internal/capture/gdi_windows.go"), "utf8");
+    expect(gdi).toContain("CreateDIBSection");
+    expect(gdi).toContain("srccopy|captureblt");
+    expect(gdi).toContain("BitBlt failed");
+    expect(gdi).not.toContain("GetDIBits");
   });
 });

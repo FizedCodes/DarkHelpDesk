@@ -249,8 +249,15 @@ export function videoPath(options: { webCodecs: boolean; receivedH264: boolean; 
 
 export function mediaDecodeTarget(kind: number): "h264" | "jpeg" | "audio" | "json" | "other" {
   if (kind === MediaKind.json) return "json";
-  if (kind === MediaKind.audio || kind === MediaKind.audioADPCM) return "audio";
-  if (kind === MediaKind.videoH264) return "h264";
-  if (kind === MediaKind.jpeg || kind === MediaKind.video) return "jpeg";
+  if (kind === MediaKind.audio || kind === MediaKind.audioADPCM || kind === MediaKind.micAudio || kind === MediaKind.micADPCM) return "audio";
+  if (kind === MediaKind.videoH264 || kind === MediaKind.videoH264Monitor) return "h264";
+  if (kind === MediaKind.jpeg || kind === MediaKind.jpegMonitor || kind === MediaKind.video) return "jpeg";
   return "other";
+}
+
+export function unwrapMonitorMedia(kind: number, payload: Uint8Array): { monitorIndex: number; payload: Uint8Array; tagged: boolean } {
+  if ((kind === MediaKind.videoH264Monitor || kind === MediaKind.jpegMonitor) && payload.byteLength > 1) {
+    return { monitorIndex: payload[0] ?? 0, payload: payload.subarray(1), tagged: true };
+  }
+  return { monitorIndex: 0, payload, tagged: false };
 }

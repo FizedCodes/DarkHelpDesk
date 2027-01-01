@@ -1,6 +1,9 @@
 package encode
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 type bufferingEncoder struct{}
 
@@ -27,21 +30,32 @@ func TestCOMInitAcceptsSOKAndSFalse(t *testing.T) {
 }
 
 func TestMfNoEventsAvailableMasksHRESULT(t *testing.T) {
-	if !MfNoEventsAvailable(0xC00D3E8C) {
+	if !MfNoEventsAvailable(0xC00D3E80) {
 		t.Fatal("zero-extended MF_E_NO_EVENTS_AVAILABLE must be treated as a normal empty poll")
 	}
-	if !MfNoEventsAvailable(uintptr(0xFFFFFFFFC00D3E8C)) {
+	if !MfNoEventsAvailable(uintptr(0xFFFFFFFFC00D3E80)) {
 		t.Fatal("sign-extended MF_E_NO_EVENTS_AVAILABLE must be treated as a normal empty poll")
+	}
+	if MfNoEventsAvailable(0xC00D3E8C) {
+		t.Fatal("the old incorrect MF_E_NO_EVENTS_AVAILABLE constant must not match")
 	}
 	if MfNoEventsAvailable(0x80004005) {
 		t.Fatal("unexpected HRESULTs must still be reported")
 	}
 }
 
+func completeIDRAnnexB() []byte {
+	return []byte{
+		0, 0, 0, 1, 0x67, 0x42, 0x00, 0x1e,
+		0, 0, 0, 1, 0x68, 0xce, 0x3c, 0x80,
+		0, 0, 0, 1, 0x65, 0x88,
+	}
+}
+
 type solidEncoder struct{}
 
 func (solidEncoder) Encode(width, height int, _ []byte, _ int) (Encoded, error) {
-	return Encoded{Codec: "h264", Bytes: []byte{0, 0, 0, 1, 0x65}, Width: width, Height: height}, nil
+	return Encoded{Codec: "h264", Bytes: completeIDRAnnexB(), Width: width, Height: height}, nil
 }
 func (solidEncoder) RequestKeyframe() {}
 func (solidEncoder) Codec() string    { return "h264" }
@@ -80,26 +94,123 @@ func TestHardwareTimeoutFallsBackToSoftwareH264(t *testing.T) {
 }
 
 func TestTransientH264FailureDoesNotFlipToJPEG(t *testing.T) {
-	enc := &fallbackEncoder{hardware: failingEncoder{err: errString("ProcessInput 0x800401F0")}, software: jpegEncoder{}}
+	enc := &fallbackEncoder{
+		hardware:     failingEncoder{err: errString("ProcessInput 0x800401F0")},
+		softwareH264: failingEncoder{err: errString("software ProcessInput failed")},
+		software:     jpegEncoder{},
+	}
+	now := time.Now()
+	enc.clock = func() time.Time { return now }
 	bgra := make([]byte, 8*8*4)
 	out, err := enc.Encode(8, 8, bgra, 6)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out.JPEG || out.Codec != "h264" || !out.Buffering {
-		t.Fatalf("transient failure flipped codec: %+v", out)
-	}
-	if enc.Reason() == "" {
+	if enc.Reason() == "" && enc.FallbackReason() == "" {
 		t.Fatal("expected HRESULT reason to be recorded")
 	}
-	for i := 0; i < jpegFallbackAfter; i++ {
+	if !enc.usingSoftware && !enc.usingJPEG && (out.JPEG || out.Codec != "h264") {
+		t.Fatalf("transient failure flipped codec: %+v", out)
+	}
+	for i := 0; i < 8; i++ {
+		now = now.Add(2 * time.Second)
+		out, err = enc.Encode(8, 8, bgra, 6)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if enc.usingJPEG {
+			break
+		}
+	}
+	if !out.JPEG || enc.Codec() != "jpeg" {
+		t.Fatalf("expected JPEG after consecutive failures: %+v codec=%s", out, enc.Codec())
+	}
+}
+
+type widthLimitedEncoder struct{ max int }
+
+func (w widthLimitedEncoder) Encode(width, height int, _ []byte, _ int) (Encoded, error) {
+	if width > w.max {
+		return Encoded{}, errString("mft rejected frame width")
+	}
+	return Encoded{Codec: "h264", Bytes: completeIDRAnnexB(), Width: width, Height: height}, nil
+}
+func (widthLimitedEncoder) RequestKeyframe() {}
+func (widthLimitedEncoder) Codec() string    { return "h264" }
+func (widthLimitedEncoder) Close()           {}
+
+type recoveringEncoder struct{ failsLeft int }
+
+func (r *recoveringEncoder) Encode(width, height int, _ []byte, _ int) (Encoded, error) {
+	if r.failsLeft > 0 {
+		r.failsLeft--
+		return Encoded{}, errString("temporary h264 failure")
+	}
+	return Encoded{Codec: "h264", Bytes: completeIDRAnnexB(), Width: width, Height: height}, nil
+}
+func (recoveringEncoder) RequestKeyframe() {}
+func (recoveringEncoder) Codec() string    { return "h264" }
+func (recoveringEncoder) Close()           {}
+
+func TestH264WidthStepDownAvoidsJPEG(t *testing.T) {
+	enc := &fallbackEncoder{hardware: widthLimitedEncoder{max: 1920}, software: jpegEncoder{}}
+	bgra := make([]byte, 3840*8*4)
+	out, err := enc.Encode(3840, 8, bgra, 9)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.JPEG || out.Codec != "h264" || out.Width != 1920 {
+		t.Fatalf("wide H.264 failure should step down instead of JPEG: %+v jpeg=%v width=%d", out, enc.usingJPEG, enc.h264MaxWidth)
+	}
+	if enc.usingJPEG {
+		t.Fatal("usingJPEG must stay false after a successful width step-down")
+	}
+}
+
+func TestJPEGFallbackResetsOnQualityChange(t *testing.T) {
+	hw := &recoveringEncoder{failsLeft: 2}
+	enc := &fallbackEncoder{hardware: hw, software: jpegEncoder{}}
+	bgra := make([]byte, 8*8*4)
+	var out Encoded
+	var err error
+	for i := 0; i < 4; i++ {
 		out, err = enc.Encode(8, 8, bgra, 6)
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	if !out.JPEG || enc.Codec() != "jpeg" {
-		t.Fatalf("expected JPEG after consecutive failures: %+v codec=%s", out, enc.Codec())
+	if !enc.usingJPEG || enc.Codec() != "jpeg" {
+		t.Fatalf("expected JPEG lock after consecutive failures: %+v codec=%s", out, enc.Codec())
+	}
+	enc.ResetFallback()
+	if enc.usingJPEG || enc.fails != 0 || enc.h264MaxWidth != 0 {
+		t.Fatal("Quality/FPS/Monitor change must clear usingJPEG and the failure counter")
+	}
+	out, err = enc.Encode(8, 8, bgra, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.JPEG || out.Codec != "h264" || len(out.Bytes) == 0 {
+		t.Fatalf("H.264 should resume after fallback reset: %+v", out)
+	}
+}
+
+func TestScaleBGRAAreaAverageBeatsNearestNeighborOnChecker(t *testing.T) {
+	srcW, srcH, dstW, dstH := 4, 2, 2, 1
+	bgra := make([]byte, srcW*srcH*4)
+	for y := 0; y < srcH; y++ {
+		for x := 0; x < srcW; x++ {
+			i := (y*srcW + x) * 4
+			v := byte(0)
+			if (x+y)%2 == 0 {
+				v = 255
+			}
+			bgra[i], bgra[i+1], bgra[i+2], bgra[i+3] = v, v, v, 255
+		}
+	}
+	out := ScaleBGRAInto(nil, srcW, srcH, dstW, dstH, bgra)
+	if out[0] == 0 || out[0] == 255 {
+		t.Fatalf("area downscale should blend checker pixels, got %d", out[0])
 	}
 }
 

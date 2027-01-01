@@ -79,13 +79,11 @@ describe("network check speed, ping, and inspect watchdog", () => {
     expect(await measureTcpLatencySamples("127.0.0.1", 1, 4)).toBeNull();
   });
 
-  it("arms a 25s inspect watchdog that self-exits and always uses a 2 MB SFTP payload", () => {
+  it("inspects the adapter without a PowerShell timer and always uses a 2 MB SFTP payload", () => {
     expect(INSPECT_WATCHDOG_MS).toBe(25_000);
-    expect(INSPECT_SCRIPT).toContain("System.Threading.Timer");
-    expect(INSPECT_SCRIPT).toContain("[Environment]::Exit(124)");
-    expect(INSPECT_SCRIPT).toContain("25000");
-    expect(INSPECT_SCRIPT).toContain("$watchdog.Dispose()");
-    expect(INSPECT_SCRIPT).toContain("} finally {");
+    expect(INSPECT_SCRIPT).not.toContain("System.Threading.Timer");
+    expect(INSPECT_SCRIPT).not.toContain("Register-ObjectEvent");
+    expect(INSPECT_SCRIPT).toContain("$ProgressPreference = 'SilentlyContinue'");
     expect(INSPECT_SCRIPT).toContain("curl.exe -s -L --max-time 6 -o NUL -w '%{size_download} %{time_starttransfer} %{time_total}'");
     expect(INSPECT_SCRIPT).toContain("https://speed.cloudflare.com/__down?bytes=25000000");
     expect(INSPECT_SCRIPT).toContain("CURL_SPEED=");

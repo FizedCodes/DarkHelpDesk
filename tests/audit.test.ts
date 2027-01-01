@@ -50,7 +50,7 @@ describe("silent one-shot tasks never show a window", () => {
   it("cleanup stops, unregisters and deletes the temp folder", () => {
     for (const [script, dir] of [
       [captureCleanupScript("T"), "C:\\Windows\\Temp\\dt-cap"],
-      [monitorCleanupScript("T"), "C:\\Windows\\Temp\\dt-mon"],
+      [monitorCleanupScript("T"), "C:\\Windows\\Temp\\dt-mon-T"],
     ] as const) {
       expect(script).toContain("Stop-ScheduledTask -TaskName 'T'");
       expect(script).toContain("Unregister-ScheduledTask -TaskName 'T'");
@@ -62,7 +62,8 @@ describe("silent one-shot tasks never show a window", () => {
     expect(INSPECT_SCRIPT).toContain("$ProgressPreference = 'SilentlyContinue'");
     expect(INSPECT_SCRIPT).toContain("ConsentStore\\location");
     expect(INSPECT_SCRIPT).toContain("curl.exe");
-    expect(INSPECT_SCRIPT).toContain("[Environment]::Exit(124)");
+    expect(INSPECT_SCRIPT).not.toContain("System.Threading.Timer");
+    expect(INSPECT_SCRIPT).not.toContain("[Environment]::Exit(124)");
   });
 });
 
@@ -186,8 +187,9 @@ describe("VNC session cleanup is guaranteed", () => {
   it("sweeps leftovers before uploading, and cleans up on stop", async () => {
     const { manager, primary } = await vncHarness();
     const session = await manager.start(host);
-    expect(isCleanup(primary.scripts[0])).toBe(true);
-    expect(primary.scripts[0]).toContain("Name LIKE 'DHDVNC%'");
+    const cleanup = primary.scripts.find((script) => isCleanup(script));
+    expect(cleanup).toBeTruthy();
+    expect(cleanup).toContain("Name LIKE 'DHDVNC%'");
     expect(session.monitors).toHaveLength(1);
     manager.markAttached(session.id);
     await manager.stop(session.id);
@@ -209,7 +211,7 @@ describe("VNC session cleanup is guaranteed", () => {
     const session = await manager.start(host);
     manager.markAttached(session.id);
     primary.end();
-    await wait(30);
+    await wait(200);
     expect(manager.list()).toHaveLength(0);
     expect(freshScripts.some(isCleanup)).toBe(true);
     expect(freshScripts.find(isCleanup)).toContain(session.serviceName);

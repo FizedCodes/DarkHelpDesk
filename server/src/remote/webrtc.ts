@@ -4,11 +4,13 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import type { Client } from "ssh2";
 import type { FriendHost } from "../types.js";
-import { execCommand, isTransientSshError, powershellCommand, powershellWatchdogMs, SshGateway } from "../ssh/client.js";
+import { execCommand, isTransientSshError, openLoopbackForward, powershellCommand, powershellWatchdogMs, SshGateway } from "../ssh/client.js";
 import { queryRemoteMonitors } from "./vnc.js";
 import { withSftp, sftpWriteFile } from "./sftp.js";
-import { WEBRTC_PORT } from "./webrtc-protocol.js";
+import { encodeJson, PacketReader, PacketType, WEBRTC_PORT, type StreamerMessage } from "./webrtc-protocol.js";
 import type { MonitorBounds } from "./monitors.js";
+import { createHostPromiseGate } from "./hostGate.js";
+import { readFeatureFlags, streamerFlagArgs, type FeatureFlags } from "./feature-flags.js";
 
 const REMOTE_DIR_NAME = "DarkHelpDesk-WebRTC";
 const REMOTE_DIR_PS = `(Join-Path ([IO.Path]::GetTempPath()) '${REMOTE_DIR_NAME}')`;
@@ -34,6 +36,7 @@ export interface WebrtcSession {
   monitors: MonitorBounds[];
   conn: Client;
   startedAt: string;
+  flags?: FeatureFlags;
 }
 
 interface LiveWebrtcSession extends WebrtcSession {
@@ -73,6 +76,7 @@ export class WebrtcSessionManager {
   private readonly attachTimeoutMs: number;
   private readonly idleTimeoutMs: number;
   private readonly recoveries = new Map<string, Promise<WebrtcSession | undefined>>();
+  private readonly starts = createHostPromiseGate<WebrtcSession>();
   private readonly watchers = new Map<string, { conn: Client; onClose: () => void; onError: (err: Error) => void }>();
 
   constructor(
@@ -90,6 +94,10 @@ export class WebrtcSessionManager {
 
   list(): WebrtcSession[] {
     return [...this.sessions.values()];
+  }
+
+  sessionForHost(hostId: string): WebrtcSession | undefined {
+    return [...this.sessions.values()].find((session) => session.hostId === hostId);
   }
 
   markAttached(id: string): void {
@@ -118,13 +126,59 @@ export class WebrtcSessionManager {
     session.idleTimer.unref?.();
   }
 
-  async start(host: FriendHost, onStage?: WebrtcStageReporter, lowData = false): Promise<WebrtcSession> {
+  async start(host: FriendHost, onStage?: WebrtcStageReporter, lowData = false, flags: FeatureFlags = readFeatureFlags()): Promise<WebrtcSession> {
     onStage?.("tools");
     const tools = await inspectWebrtcTools(this.toolsDir);
     if (!tools.ready || !tools.binary) {
       throw Object.assign(new Error(tools.hint), { status: 409, tools });
     }
-    await this.stopHost(host.id);
+    const existing = [...this.sessions.values()].find((session) => session.hostId === host.id);
+    if (existing) {
+      const stale = await this.runningStreamerMismatch(host, tools.binary);
+      const flagsChanged = streamerFlagArgs(existing.flags ?? readFeatureFlags()) !== streamerFlagArgs(flags);
+      if (stale || flagsChanged) {
+        onStage?.("upload", { label: stale ? "Replacing the running streamer with the Lab binary" : "Restarting the streamer with session flags" });
+        await this.stop(existing.id);
+      } else {
+        onStage?.("viewer", { label: "Reusing the live WebRTC session" });
+        return existing;
+      }
+    }
+    return this.starts.run(host.id, () => this.startOnce(host, tools.binary!, onStage, lowData, flags));
+  }
+
+  async labBinaryHash(): Promise<string | null> {
+    const tools = await inspectWebrtcTools(this.toolsDir);
+    if (!tools.binary) return null;
+    const data = await fs.readFile(tools.binary);
+    return createHash("sha256").update(data).digest("hex");
+  }
+
+  private async runningStreamerMismatch(host: FriendHost, binary: string): Promise<boolean> {
+    try {
+      const resolved = await this.ssh.connect(host);
+      try {
+        const cached = await remoteCacheMatches(resolved.conn, binary);
+        return !cached;
+      } finally {
+        resolved.conn.end();
+      }
+    } catch {
+      return true;
+    }
+  }
+
+  private async startOnce(host: FriendHost, binary: string, onStage?: WebrtcStageReporter, lowData = false, flags: FeatureFlags = readFeatureFlags()): Promise<WebrtcSession> {
+    const existing = [...this.sessions.values()].find((session) => session.hostId === host.id);
+    if (existing) {
+      const stale = await this.runningStreamerMismatch(host, binary);
+      const flagsChanged = streamerFlagArgs(existing.flags ?? readFeatureFlags()) !== streamerFlagArgs(flags);
+      if (!stale && !flagsChanged) {
+        onStage?.("viewer", { label: "Reusing the live WebRTC session" });
+        return existing;
+      }
+      await this.stop(existing.id);
+    }
     onStage?.("connect");
     let lastError: unknown;
     for (let attempt = 1; attempt <= 2; attempt += 1) {
@@ -138,18 +192,18 @@ export class WebrtcSessionManager {
           timeoutMs: SETUP_TIMEOUT_MS,
         });
         onStage?.("upload");
-        const cached = await remoteCacheMatches(resolved.conn, tools.binary);
+        const cached = await remoteCacheMatches(resolved.conn, binary);
         if (cached) {
           onStage?.("upload", { label: "Using cached WebRTC streamer" });
         } else {
           await execCommand(resolved.conn, powershellCommand(webrtcUnlockBinaryScript()), { timeoutMs: SETUP_TIMEOUT_MS });
-          const data = await fs.readFile(tools.binary);
+          const data = await fs.readFile(binary);
           await withSftp(resolved.conn, (sftp) => sftpWriteFile(sftp, `${remoteDir}\\dhd-webrtc.exe`, data));
         }
         onStage?.("service");
         const start = await execCommand(
           resolved.conn,
-          powershellCommand(startWebrtcScript(`${remoteDir}\\dhd-webrtc.exe`, taskName, lowData), {
+          powershellCommand(startWebrtcScript(`${remoteDir}\\dhd-webrtc.exe`, taskName, lowData, streamerFlagArgs(flags)), {
             watchdogMs: powershellWatchdogMs(START_TIMEOUT_MS),
           }),
           { timeoutMs: START_TIMEOUT_MS },
@@ -163,11 +217,12 @@ export class WebrtcSessionManager {
           hostId: host.id,
           host,
           taskName,
-          monitors: await queryRemoteMonitors(resolved.conn, { host, ssh: this.ssh }).catch(() => []),
+          monitors: await queryWebrtcMonitors(resolved.conn, { host, ssh: this.ssh }).catch(() => []),
           conn: resolved.conn,
           startedAt: new Date().toISOString(),
           attached: false,
           viewers: 0,
+          flags,
         };
         this.sessions.set(session.id, session);
         this.watchConnection(session);
@@ -271,7 +326,7 @@ export class WebrtcSessionManager {
 
   async clearCache(host: FriendHost): Promise<void> {
     await this.stopHost(host.id);
-    await this.ssh.withSsh(host, (conn) => execCommand(conn, powershellCommand(webrtcClearCacheScript()), { timeoutMs: CLEANUP_TIMEOUT_MS }));
+    await this.ssh.withSsh(host, (conn) => execCommand(conn, powershellCommand(webrtcClearCacheScript()), { timeoutMs: CLEANUP_TIMEOUT_MS, priority: true }), { priority: true });
   }
 
   private async cleanup(host: FriendHost, conn: Client, taskName: string): Promise<boolean> {
@@ -281,7 +336,7 @@ export class WebrtcSessionManager {
       return true;
     } catch {
       try {
-        await this.ssh.withSsh(host, (fresh) => execCommand(fresh, script, { timeoutMs: CLEANUP_TIMEOUT_MS }));
+        await this.ssh.withSsh(host, (fresh) => execCommand(fresh, script, { timeoutMs: CLEANUP_TIMEOUT_MS, priority: true }), { priority: true });
         return true;
       } catch {
         return false;
@@ -290,11 +345,159 @@ export class WebrtcSessionManager {
   }
 }
 
+function withTimeout<T>(work: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+    work.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
+export async function queryStreamerMonitors(conn: Client, timeoutMs = 4000): Promise<MonitorBounds[]> {
+  const stream = await withTimeout(openLoopbackForward(conn, WEBRTC_PORT), timeoutMs, "Streamer monitor tunnel timed out");
+  try {
+    return await new Promise<MonitorBounds[]>((resolve, reject) => {
+      const reader = new PacketReader();
+      const timer = setTimeout(() => {
+        cleanup();
+        reject(new Error("Streamer monitor query timed out"));
+      }, timeoutMs);
+      const cleanup = () => {
+        clearTimeout(timer);
+        stream.off("data", onData);
+        stream.off("error", onError);
+        stream.off("close", onClose);
+      };
+      const onError = (err: Error) => {
+        cleanup();
+        reject(err);
+      };
+      const onClose = () => {
+        cleanup();
+        reject(new Error("Streamer closed before reporting monitors"));
+      };
+      const onData = (chunk: Buffer) => {
+        try {
+          for (const packet of reader.push(chunk)) {
+            if (packet.kind !== PacketType.json) continue;
+            const msg = JSON.parse(packet.payload.toString("utf8")) as StreamerMessage;
+            if ((msg.type === "ready" || msg.type === "control") && Array.isArray(msg.monitors) && msg.monitors.length > 0) {
+              cleanup();
+              resolve(
+                msg.monitors.map((item, index) => ({
+                  id: item.id || `monitor-${index + 1}`,
+                  name: item.name || `Monitor ${index + 1}`,
+                  x: item.x,
+                  y: item.y,
+                  width: item.width,
+                  height: item.height,
+                  primary: Boolean(item.primary),
+                  adapterVendor: item.adapterVendor,
+                  internal: Boolean(item.internal),
+                })),
+              );
+              return;
+            }
+          }
+        } catch (err) {
+          cleanup();
+          reject(err instanceof Error ? err : new Error(String(err)));
+        }
+      };
+      stream.on("data", onData);
+      stream.on("error", onError);
+      stream.on("close", onClose);
+      stream.write(encodeJson({ type: "control" }));
+    });
+  } finally {
+    stream.close();
+  }
+}
+
+export async function queryStreamerControl(
+  conn: Client,
+  type: "stats" | "processes",
+  timeoutMs = 8000,
+): Promise<Record<string, unknown>> {
+  const stream = await withTimeout(openLoopbackForward(conn, WEBRTC_PORT), timeoutMs, "Streamer control tunnel timed out");
+  try {
+    return await new Promise<Record<string, unknown>>((resolve, reject) => {
+      const reader = new PacketReader();
+      const timer = setTimeout(() => {
+        cleanup();
+        reject(new Error("Streamer control query timed out"));
+      }, timeoutMs);
+      const cleanup = () => {
+        clearTimeout(timer);
+        stream.off("data", onData);
+        stream.off("error", onError);
+        stream.off("close", onClose);
+      };
+      const onError = (err: Error) => {
+        cleanup();
+        reject(err);
+      };
+      const onClose = () => {
+        cleanup();
+        reject(new Error("Streamer closed before reporting stats"));
+      };
+      const onData = (chunk: Buffer) => {
+        try {
+          for (const packet of reader.push(chunk)) {
+            if (packet.kind !== PacketType.json) continue;
+            const msg = JSON.parse(packet.payload.toString("utf8")) as StreamerMessage & { body?: string };
+            if (msg.type === type || msg.type === "stats" || msg.type === "processes") {
+              cleanup();
+              if (msg.body) {
+                resolve(JSON.parse(msg.body) as Record<string, unknown>);
+                return;
+              }
+              resolve(msg as unknown as Record<string, unknown>);
+              return;
+            }
+          }
+        } catch (err) {
+          cleanup();
+          reject(err instanceof Error ? err : new Error(String(err)));
+        }
+      };
+      stream.on("data", onData);
+      stream.on("error", onError);
+      stream.on("close", onClose);
+      stream.write(encodeJson({ type: "control" }));
+      stream.write(encodeJson({ type }));
+    });
+  } finally {
+    stream.close();
+  }
+}
+
+export async function queryWebrtcMonitors(
+  conn: Client,
+  retry?: { host: FriendHost; ssh: SshGateway },
+): Promise<MonitorBounds[]> {
+  try {
+    const reported = await queryStreamerMonitors(conn);
+    if (reported.length > 0) return reported;
+  } catch {
+    // Fall back to the interactive PowerShell query when the streamer is not reporting yet.
+  }
+  return queryRemoteMonitors(conn, retry);
+}
+
 function psQuote(value: string): string {
   return value.replace(/'/g, "''");
 }
 
-export function startWebrtcScript(exe: string, taskName: string, lowData: boolean): string {
+export function startWebrtcScript(exe: string, taskName: string, lowData: boolean, extraArgs = streamerFlagArgs()): string {
   return `
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -306,7 +509,7 @@ try {
 } catch {
   try { netsh.exe advfirewall firewall add rule ("name=" + $rule) dir=in action=block ("program=" + $exe) enable=yes | Out-Null } catch {}
 }
-$args = '--listen 127.0.0.1:${WEBRTC_PORT} --monitor all --fps ${lowData ? 12 : 30}${lowData ? " --low-data" : ""}'
+$args = '--listen 127.0.0.1:${WEBRTC_PORT} --monitor all --fps ${lowData ? 12 : 60}${lowData ? " --low-data" : ""}${extraArgs}'
 $action = New-ScheduledTaskAction -Execute $exe -Argument $args
 $user = $env:USERNAME
 if (-not $user) { $user = 'SYSTEM' }
@@ -339,7 +542,7 @@ Get-ScheduledTask -TaskName '${filter}' -ErrorAction SilentlyContinue | ForEach-
 }
 $others = @(Get-ScheduledTask -TaskName '${TASK_PREFIX}*' -ErrorAction SilentlyContinue | Where-Object { $_.State -eq 'Running' -and $_.TaskName -ne '${filter}' })
 if ($others.Count -eq 0) {
-  Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+  Get-CimInstance -ClassName Win32_Process -OperationTimeoutSec 5 -ErrorAction SilentlyContinue |
     Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($remoteDir, [StringComparison]::OrdinalIgnoreCase) } |
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 }
@@ -358,7 +561,7 @@ Get-ScheduledTask -TaskName '${TASK_PREFIX}*' -ErrorAction SilentlyContinue | Fo
   Stop-ScheduledTask -TaskName $_.TaskName -ErrorAction SilentlyContinue
   Unregister-ScheduledTask -TaskName $_.TaskName -Confirm:$false -ErrorAction SilentlyContinue
 }
-Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+Get-CimInstance -ClassName Win32_Process -OperationTimeoutSec 5 -ErrorAction SilentlyContinue |
   Where-Object {
     ($_.ExecutablePath -and $_.ExecutablePath.StartsWith($remoteDir, [StringComparison]::OrdinalIgnoreCase)) -or
     ($_.Name -and $_.Name.Equals('dhd-webrtc.exe', [StringComparison]::OrdinalIgnoreCase))
@@ -381,7 +584,7 @@ export function webrtcUnlockBinaryScript(): string {
 $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 $exe = Join-Path ${REMOTE_DIR_PS} 'dhd-webrtc.exe'
-Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+Get-CimInstance -ClassName Win32_Process -OperationTimeoutSec 5 -ErrorAction SilentlyContinue |
   Where-Object { $_.ExecutablePath -and $_.ExecutablePath.Equals($exe, [StringComparison]::OrdinalIgnoreCase) } |
   ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 Start-Sleep -Milliseconds 200

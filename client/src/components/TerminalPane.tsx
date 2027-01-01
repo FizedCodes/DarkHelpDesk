@@ -2,7 +2,27 @@ import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
+import {
+  applyProcessSnapshot,
+  completionReplaceSequence,
+  emptyConsoleCompleteState,
+  ghostErase,
+  ghostPaint,
+  handleConsoleKey,
+  visibleGhost,
+  noteRemoteData,
+  type ConsoleCompleteState,
+} from "../consoleComplete";
+import type { ProcessSnapshot } from "../types";
+import {
+  consumeConsoleDrag,
+  createConsoleScrollState,
+  noteConsoleDragSample,
+  shouldSuppressConsoleClick,
+  stepConsoleMomentum,
+} from "../consoleScroll";
 import type { FriendHost, JobRecord } from "../types";
+import { CONSOLE_STAGES, StageLoader } from "./StageLoader";
 import { useSilent } from "./SilentContext";
 
 const SNIPPETS = [
@@ -14,13 +34,35 @@ const SNIPPETS = [
 
 const RUN_ACCEPT = ".bat,.cmd,.ps1,.py,.exe,.msi";
 
-export function TerminalPane({ host, fill = false }: { host: FriendHost; fill?: boolean }) {
+function mountVisible(mount: HTMLElement | null): boolean {
+  if (!mount) return false;
+  if (mount.offsetParent === null && mount.getClientRects().length === 0) return false;
+  return mount.clientWidth > 8 && mount.clientHeight > 8;
+}
+
+export function TerminalPane({
+  host,
+  fill = false,
+  runThisNonce = 0,
+  hideRunThisButton = false,
+}: {
+  host: FriendHost;
+  fill?: boolean;
+  runThisNonce?: number;
+  hideRunThisButton?: boolean;
+}) {
   const { silentMode } = useSilent();
   const mountRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const socketRef = useRef<WebSocket | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const scrollStateRef = useRef(createConsoleScrollState());
+  const momentumRef = useRef<number | null>(null);
+  const suppressClickRef = useRef(false);
+  const completeRef = useRef<ConsoleCompleteState>(emptyConsoleCompleteState());
+  const ghostRef = useRef("");
+  const fetchingProcessesRef = useRef(false);
   const [status, setStatus] = useState("Disconnected");
   const [routeLabel, setRouteLabel] = useState<string | null>(host.status?.activeRouteLabel ?? null);
   const [mirror, setMirror] = useState(false);
@@ -33,6 +75,11 @@ export function TerminalPane({ host, fill = false }: { host: FriendHost; fill?: 
   const [runSilentOverride, setRunSilentOverride] = useState<boolean | null>(null);
   const [runBusy, setRunBusy] = useState(false);
   const [runStatus, setRunStatus] = useState<string | null>(null);
+  const [showJumpBottom, setShowJumpBottom] = useState(false);
+
+  useEffect(() => {
+    if (runThisNonce > 0) setRunOpen(true);
+  }, [runThisNonce]);
 
   const disconnect = () => {
     socketRef.current?.close();
@@ -44,11 +91,24 @@ export function TerminalPane({ host, fill = false }: { host: FriendHost; fill?: 
     setRouteLabel(null);
   };
 
+  const fitTerminal = () => {
+    const mount = mountRef.current;
+    const term = termRef.current;
+    const fit = fitRef.current;
+    if (!mount || !term || !fit || !mountVisible(mount)) return;
+    fit.fit();
+    if (socketRef.current?.readyState === WebSocket.OPEN) {
+      socketRef.current.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
+    }
+  };
+
   const connect = () => {
     disconnect();
     const term = termRef.current;
     if (!term) return;
     term.reset();
+    completeRef.current = emptyConsoleCompleteState(completeRef.current.history);
+    ghostRef.current = "";
     const proto = window.location.protocol === "https:" ? "wss" : "ws";
     const url = `${proto}://${window.location.host}/ws/console?hostId=${encodeURIComponent(host.id)}${mirror ? "&mirror=1" : ""}`;
     const socket = new WebSocket(url);
@@ -59,8 +119,7 @@ export function TerminalPane({ host, fill = false }: { host: FriendHost; fill?: 
     socket.onopen = () => {
       if (socketRef.current !== socket) return;
       setConnected(true);
-      fitRef.current?.fit();
-      socket.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
+      fitTerminal();
     };
     socket.onmessage = (event) => {
       if (socketRef.current !== socket) return;
@@ -73,7 +132,13 @@ export function TerminalPane({ host, fill = false }: { host: FriendHost; fill?: 
         total?: number;
         percent?: number;
       };
-      if (msg.type === "data" && msg.data) term.write(msg.data);
+      if (msg.type === "data" && msg.data) {
+        if (ghostRef.current) term.write(ghostErase(ghostRef.current));
+        term.write(msg.data);
+        completeRef.current = noteRemoteData(completeRef.current, msg.data);
+        ghostRef.current = visibleGhost(completeRef.current);
+        if (ghostRef.current) term.write(ghostPaint(ghostRef.current));
+      }
       if (msg.type === "status" && msg.message) setStatus(msg.message);
       if (msg.type === "route" && msg.label) setRouteLabel(msg.label);
       if (msg.type === "progress" && msg.stage && msg.label) {
@@ -103,30 +168,149 @@ export function TerminalPane({ host, fill = false }: { host: FriendHost; fill?: 
       convertEol: true,
       cursorBlink: true,
       fontFamily: 'Consolas, "Cascadia Mono", monospace',
-      fontSize: 13,
+      fontSize: window.innerWidth < 420 ? 10 : window.innerWidth < 768 ? 11 : 13,
       theme: { background: "#090b0f", foreground: "#d5deea" },
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(mount);
-    fit.fit();
     termRef.current = term;
     fitRef.current = fit;
-    term.onData((data) => {
+    fitTerminal();
+    const paintGhost = () => {
+      const termNow = termRef.current;
+      if (!termNow) return;
+      if (ghostRef.current) termNow.write(ghostErase(ghostRef.current));
+      ghostRef.current = visibleGhost(completeRef.current);
+      if (ghostRef.current) termNow.write(ghostPaint(ghostRef.current));
+    };
+    const sendRaw = (data: string) => {
       if (socketRef.current?.readyState === WebSocket.OPEN) {
         socketRef.current.send(JSON.stringify({ type: "data", data }));
       }
+    };
+    const fetchProcesses = async () => {
+      if (fetchingProcessesRef.current) return;
+      fetchingProcessesRef.current = true;
+      try {
+        const snapshot = await api<ProcessSnapshot>(`/api/hosts/${host.id}/processes`);
+        completeRef.current = applyProcessSnapshot(
+          completeRef.current,
+          (snapshot.processes ?? []).map((row) => ({ pid: row.pid, name: row.name })),
+        );
+      } catch {
+        // Keep typing if the silent tasklist fetch fails.
+      } finally {
+        fetchingProcessesRef.current = false;
+      }
+    };
+    term.onData((data) => {
+      if (ghostRef.current) term.write(ghostErase(ghostRef.current));
+      ghostRef.current = "";
+      const result = handleConsoleKey(completeRef.current, data);
+      completeRef.current = result.state;
+      if (result.needProcesses) {
+        void fetchProcesses().then(() => {
+          const again = handleConsoleKey(completeRef.current, "\t");
+          completeRef.current = again.state;
+          if (again.replaceWith) sendRaw(completionReplaceSequence(again.replaceFrom, again.replaceWith));
+          else if (again.send) sendRaw(again.send);
+          paintGhost();
+        });
+        return;
+      }
+      if (result.replaceWith || result.replaceFrom > 0) {
+        sendRaw(completionReplaceSequence(result.replaceFrom, result.replaceWith));
+      } else if (!result.preventRemote && result.send) {
+        sendRaw(result.send);
+      } else if (result.preventRemote && result.send) {
+        sendRaw(result.send);
+      }
+      paintGhost();
+    });
+    term.onScroll(() => {
+      const buffer = term.buffer.active;
+      setShowJumpBottom(buffer.viewportY < buffer.baseY);
     });
     const observer = new ResizeObserver(() => {
-      fit.fit();
-      if (socketRef.current?.readyState === WebSocket.OPEN) {
-        socketRef.current.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
-      }
+      fitTerminal();
     });
     observer.observe(mount);
+    const onViewport = () => fitTerminal();
+    window.visualViewport?.addEventListener("resize", onViewport);
+    window.visualViewport?.addEventListener("scroll", onViewport);
+    window.addEventListener("orientationchange", onViewport);
+    window.addEventListener("resize", onViewport);
+
+    const stopMomentum = () => {
+      if (momentumRef.current != null) {
+        window.cancelAnimationFrame(momentumRef.current);
+        momentumRef.current = null;
+      }
+    };
+    const runMomentum = (lastAt: number) => {
+      const state = scrollStateRef.current;
+      const now = performance.now();
+      const lines = stepConsoleMomentum(state, Math.max(1, now - lastAt));
+      if (lines !== 0) term.scrollLines(-lines);
+      if (state.velocity !== 0) {
+        momentumRef.current = window.requestAnimationFrame(() => runMomentum(now));
+      } else {
+        momentumRef.current = null;
+      }
+    };
+
+    const onTouchStart = (event: TouchEvent) => {
+      if (event.touches.length !== 1) return;
+      stopMomentum();
+      const touch = event.touches[0]!;
+      scrollStateRef.current = createConsoleScrollState();
+      noteConsoleDragSample(scrollStateRef.current, touch.clientY, performance.now());
+      suppressClickRef.current = false;
+    };
+    const onTouchMove = (event: TouchEvent) => {
+      if (event.touches.length !== 1) return;
+      const touch = event.touches[0]!;
+      const state = scrollStateRef.current;
+      const dy = touch.clientY - state.lastY;
+      if (Math.abs(dy) < 1 && !state.dragged) return;
+      event.preventDefault();
+      const lines = consumeConsoleDrag(state, dy);
+      noteConsoleDragSample(state, touch.clientY, performance.now());
+      if (lines !== 0) term.scrollLines(-lines);
+    };
+    const onTouchEnd = () => {
+      const state = scrollStateRef.current;
+      suppressClickRef.current = shouldSuppressConsoleClick(state);
+      if (state.dragged && Math.abs(state.velocity) > 0.05) {
+        momentumRef.current = window.requestAnimationFrame(() => runMomentum(performance.now()));
+      }
+    };
+    const onClickCapture = (event: MouseEvent) => {
+      if (!suppressClickRef.current) return;
+      event.preventDefault();
+      event.stopPropagation();
+      suppressClickRef.current = false;
+    };
+    mount.addEventListener("touchstart", onTouchStart, { passive: true });
+    mount.addEventListener("touchmove", onTouchMove, { passive: false });
+    mount.addEventListener("touchend", onTouchEnd);
+    mount.addEventListener("touchcancel", onTouchEnd);
+    mount.addEventListener("click", onClickCapture, true);
+
     connect();
     return () => {
       observer.disconnect();
+      window.visualViewport?.removeEventListener("resize", onViewport);
+      window.visualViewport?.removeEventListener("scroll", onViewport);
+      window.removeEventListener("orientationchange", onViewport);
+      window.removeEventListener("resize", onViewport);
+      mount.removeEventListener("touchstart", onTouchStart);
+      mount.removeEventListener("touchmove", onTouchMove);
+      mount.removeEventListener("touchend", onTouchEnd);
+      mount.removeEventListener("touchcancel", onTouchEnd);
+      mount.removeEventListener("click", onClickCapture, true);
+      stopMomentum();
       disconnect();
       term.dispose();
     };
@@ -135,8 +319,8 @@ export function TerminalPane({ host, fill = false }: { host: FriendHost; fill?: 
   }, [host.id]);
 
   return (
-    <div className={`flex flex-col ${fill ? "h-full min-h-0 gap-2" : "h-[calc(100vh-8rem)] gap-3"}`}>
-      <div className="flex flex-wrap items-center gap-2">
+    <div className={`terminal-pane flex flex-col ${fill ? "h-full min-h-0 gap-2" : "h-[calc(100vh-8rem)] gap-3"}`}>
+      <div className="terminal-toolbar flex flex-wrap items-center gap-2">
         <div className="text-sm text-[var(--muted)]">{status}</div>
         {routeLabel ? <span className="badge">via {routeLabel}</span> : null}
         <button className="btn" onClick={connect}>
@@ -145,9 +329,11 @@ export function TerminalPane({ host, fill = false }: { host: FriendHost; fill?: 
         <button className="btn" onClick={disconnect}>
           Disconnect
         </button>
-        <button className="btn" onClick={() => setRunOpen((open) => !open)}>
-          Run This
-        </button>
+        {hideRunThisButton ? null : (
+          <button className="btn" onClick={() => setRunOpen((open) => !open)}>
+            Run This
+          </button>
+        )}
         {runStatus ? <span className="text-xs text-[var(--muted)]">{runStatus}</span> : null}
         <label className={`flex items-center gap-2 text-sm text-[var(--muted)] ${fill ? "" : "ml-auto"}`}>
           <input
@@ -175,7 +361,7 @@ export function TerminalPane({ host, fill = false }: { host: FriendHost; fill?: 
               ref={fileRef}
               type="file"
               accept={RUN_ACCEPT}
-              className="text-xs"
+              className="w-full max-w-full text-xs"
               onChange={(event) => setRunFile(event.target.files?.[0] ?? null)}
             />
             <input
@@ -260,26 +446,14 @@ export function TerminalPane({ host, fill = false }: { host: FriendHost; fill?: 
           </div>
         </div>
       ) : null}
-      {connecting || (progress && progress.percent < 100) ? (
-        <div className="panel p-3">
-          <div className="mb-2 flex items-center justify-between text-sm">
-            <span>
-              Stage {progress?.stage ?? 1}/{progress?.total ?? 4}: {progress?.label ?? "Opening SOCKS5 tunnel"}
-            </span>
-            <span className="text-xs text-[var(--muted)]">{Math.round(progress?.percent ?? 8)}%</span>
-          </div>
-          <div className="ssh-steps mb-2">
-            {["Opening SOCKS5 tunnel", "SSH handshake", "Authenticating", "Shell ready"].map((label, index) => (
-              <div key={label} className={`ssh-step ${(progress?.stage ?? 1) > index + 1 ? "ssh-step-done" : (progress?.stage ?? 1) === index + 1 ? "ssh-step-active" : ""}`}>
-                {index + 1}. {label}
-              </div>
-            ))}
-          </div>
-          <div className="h-2 overflow-hidden rounded bg-[#0f131a]">
-            <div className="h-2 rounded bg-[var(--accent)]" style={{ width: `${Math.max(6, progress?.percent ?? 8)}%` }} />
-          </div>
-        </div>
-      ) : null}
+      <StageLoader
+        active={connecting || Boolean(progress && progress.percent < 100)}
+        stages={CONSOLE_STAGES}
+        stage={progress?.stage ?? 1}
+        total={progress?.total ?? 4}
+        label={progress?.label ?? "Opening SOCKS5 tunnel"}
+        percent={progress?.percent ?? 8}
+      />
       <div className={`terminal-snippets flex gap-2 ${fill ? "overflow-x-auto pb-1" : "flex-wrap"}`}>
         {SNIPPETS.map((snippet) => (
           <button
@@ -292,7 +466,21 @@ export function TerminalPane({ host, fill = false }: { host: FriendHost; fill?: 
           </button>
         ))}
       </div>
-      <div ref={mountRef} className={`panel min-h-0 flex-1 overflow-hidden ${fill ? "min-h-[8rem]" : ""}`} />
+      <div className="terminal-mount-wrap relative min-h-0 flex-1">
+        <div ref={mountRef} className={`panel terminal-mount h-full min-h-0 overflow-hidden ${fill ? "min-h-[8rem]" : ""}`} />
+        {showJumpBottom ? (
+          <button
+            type="button"
+            className="terminal-jump-bottom btn text-xs"
+            onClick={() => {
+              termRef.current?.scrollToBottom();
+              setShowJumpBottom(false);
+            }}
+          >
+            Jump to bottom
+          </button>
+        ) : null}
+      </div>
     </div>
   );
 }

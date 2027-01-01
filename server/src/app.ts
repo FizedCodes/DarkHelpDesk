@@ -9,6 +9,7 @@ import { readRunFileUpload, startRunFile } from "./actions/run-file.js";
 import { AuthService } from "./auth.js";
 import type { IncomingMessage } from "node:http";
 import { DashboardStore } from "./dashboard/store.js";
+import { DEFAULT_MIXER_PREFS, hostViewerPrefsSchema, ViewerPrefsStore, viewerPrefsPathFromDashboard } from "./viewerPrefs.js";
 import { startSilentScan } from "./diagnostics/runner.js";
 import { ProbeService } from "./hosts/probe.js";
 import { HostStore } from "./hosts/store.js";
@@ -34,7 +35,10 @@ import { WebrtcProgressStore } from "./remote/webrtc-progress.js";
 import { fetchZeroTierMembers } from "./zerotier/discover.js";
 import { RemotePathError } from "./remote/winpath.js";
 import { SshGateway } from "./ssh/client.js";
-import type { EnvConfig, SshRouteMode } from "./types.js";
+import type { EnvConfig, FriendHost, SshRouteMode } from "./types.js";
+import { discoverLan, type LanDiscoveryResult } from "./lanDiscovery.js";
+import { noteLanConnection } from "./lanExpiry.js";
+import { registerLanRoutes } from "./lanRoutes.js";
 
 export interface AppContext {
   env: EnvConfig;
@@ -45,11 +49,14 @@ export interface AppContext {
   jobs: JobStore;
   auth: AuthService;
   dashboard: DashboardStore;
+  viewerPrefs: ViewerPrefsStore;
   ssh: SshGateway;
   remote: RemoteServices;
   screenshots: ScreenshotCache;
   deviceCache: Map<string, { at: number; device: DeviceIdentity }>;
   inflight: Map<string, Promise<unknown>>;
+  discoverLan: (hosts: FriendHost[]) => Promise<LanDiscoveryResult>;
+  onboardExec?: (target: { host: string; port: number; username: string }, script: string) => Promise<{ stdout: string }>;
 }
 
 export async function createContext(env: EnvConfig): Promise<AppContext> {
@@ -57,6 +64,8 @@ export async function createContext(env: EnvConfig): Promise<AppContext> {
   await hosts.ensureFile();
   const dashboard = new DashboardStore(env.dashboardPath);
   await dashboard.load();
+  const viewerPrefs = new ViewerPrefsStore(viewerPrefsPathFromDashboard(env.dashboardPath));
+  await viewerPrefs.load();
   const archives = new ArchiveStore(env.logRoot);
   await archives.ensureRoot();
   const liveLog = new LiveLog(env.logRoot);
@@ -65,6 +74,9 @@ export async function createContext(env: EnvConfig): Promise<AppContext> {
   const jobs = new JobStore();
   const auth = new AuthService(env.dashboardPin, env.sessionSecret);
   const ssh = new SshGateway(dashboard, env.probeTimeoutMs);
+  ssh.setOnConnected((host, conn) => {
+    void noteLanConnection(host, conn, hosts);
+  });
   probes.setLiveSshCheck((hostId) => ssh.hasLiveConnection(hostId));
   const screenshots = new ScreenshotCache(env.screenshotCacheDir);
   await screenshots.ensure();
@@ -96,11 +108,13 @@ export async function createContext(env: EnvConfig): Promise<AppContext> {
     jobs,
     auth,
     dashboard,
+    viewerPrefs,
     ssh,
     remote,
     screenshots,
     deviceCache: new Map(),
     inflight: new Map(),
+    discoverLan: (known) => discoverLan(known),
   };
 }
 
@@ -299,10 +313,19 @@ export function createApp(ctx: AppContext): express.Express {
   app.get("/api/zerotier/members", async (_req, res, next) => {
     try {
       const zt = ctx.dashboard.getZeroTier();
+      if (!zt.networkId.trim() || !zt.apiToken.trim()) {
+        res.json({
+          configured: false,
+          members: [],
+          message: "Add your ZeroTier API token and Network ID in Settings to sync members.",
+        });
+        return;
+      }
       const discovery = await fetchZeroTierMembers(zt.networkId, zt.apiToken);
       const hosts = await ctx.hosts.list();
       const known = new Set(hosts.map((host) => host.zerotierIp));
       res.json({
+        configured: true,
         networkId: discovery.networkId,
         members: discovery.members.map((member) => ({
           ...member,
@@ -320,7 +343,10 @@ export function createApp(ctx: AppContext): express.Express {
       res.json({
         hosts: hosts.map((host) => ({
           ...host,
-          status: ctx.probes.getStatus(host.id),
+          status: {
+            ...ctx.probes.getStatus(host.id),
+            leakWarning: ctx.ssh.leakWarning(host.id) ?? null,
+          },
         })),
       });
     } catch (err) {
@@ -600,21 +626,52 @@ export function createApp(ctx: AppContext): express.Express {
     }
   });
 
+  app.get("/api/hosts/:id/viewer-prefs", async (req, res, next) => {
+    try {
+      const host = await requireHost(ctx, String(req.params.id));
+      const prefs = await ctx.viewerPrefs.getHost(host.id);
+      res.json({
+        prefs,
+        defaults: { mixer: DEFAULT_MIXER_PREFS, splitRatio: 0.5, fitMode: "window" },
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.put("/api/hosts/:id/viewer-prefs", async (req, res, next) => {
+    try {
+      const host = await requireHost(ctx, String(req.params.id));
+      const patch = hostViewerPrefsSchema.parse(req.body ?? {});
+      const prefs = await ctx.viewerPrefs.setHost(host.id, patch);
+      res.json({ prefs });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   app.get("/api/hosts/:id/device", async (req, res, next) => {
     try {
       const host = await requireHost(ctx, req.params.id);
       const cached = ctx.deviceCache.get(host.id);
-      if (cached && Date.now() - cached.at < 60_000) {
+      const fresh = req.query.fresh === "1" || req.query.fresh === "true";
+      if (!fresh && cached && Date.now() - cached.at < 60_000) {
+        ctx.probes.noteLockState(host.id, cached.device.locked);
         res.json({ device: cached.device });
         return;
       }
       const device = await coalesce(ctx, `device:${host.id}`, () =>
-        ctx.ssh.withSsh(host, async (conn) => {
-          const output = await execCommand(conn, powershellCommand(DEVICE_QUERY_SCRIPT), { timeoutMs: 20_000 });
-          return parseDeviceOutput(output.stdout);
-        }),
+        ctx.ssh.withSsh(
+          host,
+          async (conn) => {
+            const output = await execCommand(conn, powershellCommand(DEVICE_QUERY_SCRIPT), { timeoutMs: 20_000 });
+            return parseDeviceOutput(output.stdout);
+          },
+          { dedupeKey: "device" },
+        ),
       );
       ctx.deviceCache.set(host.id, { at: Date.now(), device });
+      ctx.probes.noteLockState(host.id, device.locked);
       res.json({ device });
     } catch (err) {
       next(err);
@@ -661,6 +718,7 @@ export function createApp(ctx: AppContext): express.Express {
 
   registerRemoteRoutes(app, ctx, ctx.remote);
   registerProcessRoutes(app, ctx);
+  registerLanRoutes(app, ctx);
 
   app.use("/api/tunnels/:id/proxy", (req, res, next) => {
     void proxyTunnelHttp(ctx.remote.tunnels, String(req.params.id), req, res).catch(next);

@@ -162,7 +162,7 @@ describe("WebRTC viewer handshake", () => {
     expect(viewerConnectTimedOut({ live: true, elapsedMs: VIEWER_TIMEOUT_MS + 5000 })).toBe(false);
 
     const session = await readFile(path.join(root, "client/src/webrtcSession.ts"), "utf8");
-    expect(session).toContain("WebRTC viewer timed out before video started");
+    expect(session).toContain("WebRTC connected but no video frame arrived");
     const bridge = await readFile(path.join(root, "server/src/remote/webrtc-bridge.ts"), "utf8");
     expect(bridge).toContain("dataChannelOpen = false");
     expect(bridge).toContain("bufferedAmount");

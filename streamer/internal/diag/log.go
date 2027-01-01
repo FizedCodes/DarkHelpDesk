@@ -2,6 +2,7 @@ package diag
 
 import (
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -9,14 +10,65 @@ import (
 	"sync"
 )
 
+const maxLogBytes = 10 << 20
+
 var (
 	mu        sync.Mutex
 	file      *os.File
 	crashFile *os.File
+	rotator   *rotatingWriter
 )
 
 func logDir() string {
 	return filepath.Join(os.TempDir(), "DarkHelpDesk-WebRTC")
+}
+
+type rotatingWriter struct {
+	mu   sync.Mutex
+	path string
+	prev string
+	file *os.File
+	size int64
+}
+
+func (w *rotatingWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.file == nil {
+		return 0, io.ErrClosedPipe
+	}
+	if w.size+int64(len(p)) > maxLogBytes {
+		_ = w.rotateLocked()
+	}
+	n, err := w.file.Write(p)
+	w.size += int64(n)
+	return n, err
+}
+
+func (w *rotatingWriter) rotateLocked() error {
+	if w.file != nil {
+		_ = w.file.Close()
+		w.file = nil
+	}
+	rotateLogs(w.path)
+	f, err := os.OpenFile(w.path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		return err
+	}
+	w.file = f
+	w.size = 0
+	return nil
+}
+
+func (w *rotatingWriter) Close() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.file == nil {
+		return nil
+	}
+	err := w.file.Close()
+	w.file = nil
+	return err
 }
 
 // Init rolls the previous streamer log aside and writes diagnostics to the file only.
@@ -26,24 +78,24 @@ func Init() {
 	dir := logDir()
 	_ = os.MkdirAll(dir, 0o755)
 	path := filepath.Join(dir, "dhd-webrtc.log")
-	prev := filepath.Join(dir, "dhd-webrtc.prev.log")
 	if _, err := os.Stat(path); err == nil {
-		_ = os.Remove(prev)
-		if err := os.Rename(path, prev); err != nil {
-			_ = copyFile(path, prev)
-		}
+		rotateLogs(path)
 	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 	if err != nil {
 		return
 	}
 	mu.Lock()
+	if rotator != nil {
+		_ = rotator.Close()
+	}
 	if file != nil {
 		_ = file.Close()
 	}
 	file = f
+	rotator = &rotatingWriter{path: path, file: f}
 	mu.Unlock()
-	log.SetOutput(f)
+	log.SetOutput(rotator)
 	log.SetFlags(log.LstdFlags | log.Lmicroseconds)
 	enableCrashOutput()
 	Printf("log started path=%s", path)
@@ -95,10 +147,11 @@ func Recover(scope string) {
 func Close() {
 	mu.Lock()
 	defer mu.Unlock()
-	if file != nil {
-		_ = file.Close()
-		file = nil
+	if rotator != nil {
+		_ = rotator.Close()
+		rotator = nil
 	}
+	file = nil
 	if crashFile != nil {
 		_ = crashFile.Close()
 		crashFile = nil
@@ -110,7 +163,20 @@ func Path() string {
 }
 
 func PrevPath() string {
-	return filepath.Join(logDir(), "dhd-webrtc.prev.log")
+	return filepath.Join(logDir(), "dhd-webrtc.1.log")
+}
+
+func rotateLogs(path string) {
+	dir := filepath.Dir(path)
+	_ = os.Remove(filepath.Join(dir, "dhd-webrtc.4.log"))
+	for i := 3; i >= 1; i-- {
+		from := filepath.Join(dir, fmt.Sprintf("dhd-webrtc.%d.log", i))
+		to := filepath.Join(dir, fmt.Sprintf("dhd-webrtc.%d.log", i+1))
+		if _, err := os.Stat(from); err == nil {
+			_ = os.Rename(from, to)
+		}
+	}
+	_ = os.Rename(path, filepath.Join(dir, "dhd-webrtc.1.log"))
 }
 
 func CrashPath() string {

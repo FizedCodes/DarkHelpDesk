@@ -1,10 +1,12 @@
 import http from "node:http";
 import net from "node:net";
 import tls from "node:tls";
+import zlib from "node:zlib";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import type { Duplex } from "node:stream";
+import { Duplex } from "node:stream";
+import { promisify } from "node:util";
 import type { ClientChannel } from "ssh2";
-import { openForward } from "../ssh/client.js";
+import { openForward, SshError } from "../ssh/client.js";
 import type { LiveTunnel, TunnelManager } from "./tunnels.js";
 
 const HOP_BY_HOP = new Set([
@@ -60,12 +62,7 @@ export function createTunnelHttpServer(
       return;
     }
     void proxyRootHttp(tunnels, tunnelId, req, res).catch((err: unknown) => {
-      if (!res.headersSent) {
-        res.statusCode = 502;
-        res.end(err instanceof Error ? err.message : "Tunnel proxy failed");
-      } else {
-        res.end();
-      }
+      sendTunnelError(res, err instanceof Error ? err.message : "Tunnel proxy failed");
     });
   });
   server.on("upgrade", (req, socket, head) => {
@@ -105,9 +102,13 @@ export async function proxyRootHttp(
   }
   const targetPath = req.url && req.url.startsWith("/") ? req.url : `/${req.url ?? ""}`;
   const useTls = live.targetPort === 443 || live.targetPort === 8443;
+  const startedAt = Date.now();
   let stream: ClientChannel | undefined;
   let tlsSocket: tls.TLSSocket | undefined;
+  let closed = false;
   const cleanup = () => {
+    if (closed) return;
+    closed = true;
     tlsSocket?.destroy();
     if (stream) {
       if (typeof stream.close === "function") stream.close();
@@ -117,22 +118,60 @@ export async function proxyRootHttp(
   };
 
   try {
-    stream = await openForward(live.conn, live.targetIp, live.targetPort);
+    const openOnce = async () => {
+      const conn = await withTimeout(tunnels.ensureConn(tunnelId), 20_000, "Timed out waiting for the tunnel SSH connection");
+      return withTimeout(openForward(conn, live.targetIp, live.targetPort), 20_000, "Timed out waiting for a tunnel channel");
+    };
+    try {
+      stream = await openOnce();
+    } catch (first) {
+      const message = first instanceof Error ? first.message : String(first);
+      if (!/Not connected|ECONNRESET|connection closed/i.test(message)) throw first;
+      await tunnels.reconnect(tunnelId);
+      stream = await openOnce();
+    }
+    logTunnel(tunnelId, "forward-open", `${live.targetIp}:${live.targetPort} ms=${Date.now() - startedAt}`);
     const socket = useTls ? (tlsSocket = await wrapTls(stream, live.targetIp)) : stream;
+    if (useTls) logTunnel(tunnelId, "tls", `ms=${Date.now() - startedAt}`);
+    // Keep the SSH/TLS write side open until the router response finishes.
+    // Ending the ClientRequest must not send CHANNEL_EOF or TLS close-notify.
+    const held = holdUpstreamOpen(socket);
+    let accepted = true;
+    let answered = false;
 
     await new Promise<void>((resolve, reject) => {
-      const headers = filterRequestHeaders(req.headers, live, mode === "preview");
+      const headers = filterRequestHeaders(req.headers, live, false);
+      if (mode === "preview" && headers["accept-encoding"] == null && headers["Accept-Encoding"] == null) {
+        // GL.iNet and similar routers 302 script requests that omit Accept-Encoding.
+        // HTML is decompressed before rewrite; other responses keep Content-Encoding.
+        headers["accept-encoding"] = "gzip, deflate, br";
+      }
       // Node 22 ignores options.createConnection when agent is false and dials
-      // host:port from this NIC. Pin a one-shot Agent to the SSH forwardOut
-      // socket (already TLS-wrapped for :443/:8443) so HTTP is written there.
+      // host:port from this NIC. Pin a one-shot Agent to the held-open SSH
+      // forward so HTTP is written there without half-closing the channel.
       const agent = new http.Agent({ keepAlive: false });
-      agent.createConnection = () => socket as unknown as net.Socket;
+      agent.createConnection = () => held as unknown as net.Socket;
       let reqTimer: NodeJS.Timeout | undefined;
+      let settled = false;
       const clearReqTimer = () => {
         if (reqTimer) {
           clearTimeout(reqTimer);
           reqTimer = undefined;
         }
+      };
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        clearReqTimer();
+        resolve();
+      };
+      const fail = (err: Error) => {
+        if (settled) return;
+        settled = true;
+        clearReqTimer();
+        logTunnel(tunnelId, "error", `${err.message} ms=${Date.now() - startedAt}`);
+        sendTunnelError(res, err.message);
+        reject(err);
       };
       const upstream = http.request(
         {
@@ -144,61 +183,193 @@ export async function proxyRootHttp(
           agent,
         },
         (upstreamRes) => {
+          answered = true;
           clearReqTimer();
+          const status = upstreamRes.statusCode ?? 502;
+          logTunnel(tunnelId, "first-byte", `status=${status} ms=${Date.now() - startedAt}`);
           const outHeaders = rewriteResponseHeaders(upstreamRes.headers, live, mode);
           const contentType = String(upstreamRes.headers["content-type"] ?? "");
+          const done = () => {
+            logTunnel(tunnelId, "done", `status=${status} ms=${Date.now() - startedAt}`);
+            finish();
+          };
           if (mode === "preview" && /text\/html/i.test(contentType)) {
             const chunks: Buffer[] = [];
             upstreamRes.on("data", (chunk: Buffer) => chunks.push(chunk));
             upstreamRes.on("end", () => {
-              const html = injectBaseHref(rewriteHtmlUrls(Buffer.concat(chunks).toString("utf8"), live.id), live.id);
-              delete outHeaders["content-length"];
-              delete outHeaders["content-encoding"];
-              res.writeHead(upstreamRes.statusCode ?? 502, outHeaders);
-              res.end(html);
-              resolve();
+              void (async () => {
+                try {
+                  const raw = Buffer.concat(chunks);
+                  const decoded = await decodePreviewBody(raw, String(upstreamRes.headers["content-encoding"] ?? ""));
+                  const html = rewritePreviewHtml(decoded.toString("utf8"), live.id);
+                  delete outHeaders["content-encoding"];
+                  delete outHeaders["etag"];
+                  delete outHeaders["Content-Encoding"];
+                  delete outHeaders["ETag"];
+                  outHeaders["content-length"] = Buffer.byteLength(html);
+                  res.writeHead(status, outHeaders);
+                  res.end(html);
+                  done();
+                } catch (err) {
+                  fail(err instanceof Error ? err : new Error(String(err)));
+                }
+              })();
             });
-            upstreamRes.on("error", reject);
+            upstreamRes.on("error", (err) => fail(err));
             return;
           }
-          res.writeHead(upstreamRes.statusCode ?? 502, outHeaders);
+          res.writeHead(status, outHeaders);
           upstreamRes.pipe(res);
-          upstreamRes.on("end", resolve);
-          upstreamRes.on("error", reject);
+          res.on("finish", done);
+          upstreamRes.on("error", (err) => fail(err));
         },
       );
       // ssh2 ClientChannel is a Duplex without socket.setTimeout(). Node's
       // ClientRequest.setTimeout() forwards to that method and crashes preview.
       reqTimer = setTimeout(() => {
-        upstream.destroy(new Error("Upstream tunnel request timed out"));
+        const message = accepted && !answered ? ROUTER_NO_RESPONSE_MESSAGE : "Upstream tunnel request timed out";
+        upstream.destroy(new Error(message));
       }, 30_000);
       reqTimer.unref?.();
-      upstream.on("error", (err) => {
-        clearReqTimer();
-        if (!res.headersSent) {
-          res.statusCode = 502;
-          res.end(err.message);
-        } else {
-          res.end();
-        }
-        reject(err);
-      });
+      upstream.on("error", (err) => fail(err));
       upstream.on("close", () => {
         clearReqTimer();
       });
       const abort = () => {
         if (res.writableEnded) return;
-        clearReqTimer();
         upstream.destroy();
-        resolve();
+        finish();
       };
       req.on("aborted", abort);
       res.on("close", abort);
-      req.pipe(upstream);
+      const method = (req.method ?? "GET").toUpperCase();
+      if (method === "GET" || method === "HEAD") {
+        // Bodyless requests: finish the HTTP message without EOF on the SSH channel.
+        if (typeof req.resume === "function") req.resume();
+        upstream.end();
+      } else {
+        req.pipe(upstream);
+      }
+      upstream.once("finish", () => {
+        logTunnel(tunnelId, "request-sent", `${method} ${targetPath} ms=${Date.now() - startedAt}`);
+      });
     }).catch(() => undefined);
+  } catch (err) {
+    const message = tunnelConnectFailureMessage(err, useTls);
+    logTunnel(tunnelId, "error", `${message} ms=${Date.now() - startedAt}`);
+    sendTunnelError(res, message);
   } finally {
     cleanup();
   }
+}
+
+export const ROUTER_NO_RESPONSE_MESSAGE =
+  "The router accepted the connection but never answered. Its web interface may be hung; restart the router.";
+
+export function tunnelConnectFailureMessage(err: unknown, tlsAttempted: boolean): string {
+  const detail = err instanceof Error ? err.message : String(err || "Tunnel forward failed");
+  if (detail === ROUTER_NO_RESPONSE_MESSAGE) return detail;
+  if (tlsAttempted || /tls|ssl|handshake|certificate/i.test(detail)) {
+    return `TLS connection to the router failed: ${detail}`;
+  }
+  return `Could not connect to the router: ${detail}`;
+}
+
+const gunzip = promisify(zlib.gunzip);
+const inflate = promisify(zlib.inflate);
+const inflateRaw = promisify(zlib.inflateRaw);
+const brotliDecompress = promisify(zlib.brotliDecompress);
+
+export async function decodePreviewBody(body: Buffer, encoding: string): Promise<Buffer> {
+  const enc = encoding.trim().toLowerCase();
+  if (!enc || enc === "identity") return body;
+  if (enc === "gzip" || enc === "x-gzip") return gunzip(body);
+  if (enc === "deflate") {
+    try {
+      return await inflate(body);
+    } catch {
+      return inflateRaw(body);
+    }
+  }
+  if (enc === "br") return brotliDecompress(body);
+  return body;
+}
+
+function withTimeout<T>(work: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new SshError(message)), timeoutMs);
+    work.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
+export function tunnelErrorPage(message: string): string {
+  const safe = message.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  return `<!doctype html><html><head><meta charset="utf-8"><title>Tunnel unavailable</title></head><body style="font-family:sans-serif;background:#111;color:#eee;padding:24px"><h1>Tunnel preview unavailable</h1><p>${safe}</p><p>The router did not return a page through this tunnel. Retry in a moment, or open the tunnel port in a new tab.</p></body></html>`;
+}
+
+function sendTunnelError(res: ServerResponse, message: string): void {
+  if (res.headersSent) {
+    res.end();
+    return;
+  }
+  res.statusCode = 502;
+  res.setHeader("content-type", "text/html; charset=utf-8");
+  res.end(tunnelErrorPage(message));
+}
+
+function logTunnel(tunnelId: string, stage: string, detail: string): void {
+  console.log(`[tunnel] id=${tunnelId} stage=${stage} ${detail}`);
+}
+
+/**
+ * Node's HTTP client ends the socket it was given when a request finishes or
+ * the agent declines keep-alive. On an ssh2 channel that end() sends
+ * CHANNEL_EOF, and on TLS it sends close-notify. Some routers then never
+ * reply. Forward writes, but swallow end() until the proxy closes the channel
+ * after the downstream response.
+ */
+function holdUpstreamOpen(upstream: Duplex): Duplex {
+  const held = new Duplex({
+    read() {},
+    write(chunk, encoding, callback) {
+      upstream.write(chunk, encoding, callback);
+    },
+    final(callback) {
+      callback();
+    },
+    destroy(err, callback) {
+      upstream.destroy(err ?? undefined);
+      callback(err);
+    },
+  });
+  upstream.on("data", (chunk: Buffer) => {
+    held.push(chunk);
+  });
+  upstream.on("end", () => {
+    held.push(null);
+  });
+  upstream.on("error", (err: Error) => {
+    held.destroy(err);
+  });
+  held.on("error", () => undefined);
+  const socketish = held as Duplex & {
+    setKeepAlive?: () => Duplex;
+    setTimeout?: () => Duplex;
+    setNoDelay?: () => Duplex;
+  };
+  socketish.setKeepAlive = () => held;
+  socketish.setTimeout = () => held;
+  socketish.setNoDelay = () => held;
+  return held;
 }
 
 export async function proxyRootUpgrade(
@@ -234,7 +405,8 @@ export async function proxyRootUpgrade(
     tunnels.endForward(tunnelId);
   };
   try {
-    stream = await openForward(live.conn, live.targetIp, live.targetPort);
+    const conn = await tunnels.ensureConn(tunnelId);
+    stream = await openForward(conn, live.targetIp, live.targetPort);
     const useTls = live.targetPort === 443 || live.targetPort === 8443;
     upstream = useTls ? await wrapTls(stream, live.targetIp) : stream;
     const targetPath = req.url && req.url.startsWith("/") ? req.url : `/${req.url ?? ""}`;
@@ -274,7 +446,12 @@ function wrapTls(stream: ClientChannel, targetHost: string): Promise<tls.TLSSock
   });
 }
 
-function filterRequestHeaders(
+export function tunnelHostHeader(targetIp: string, targetPort: number): string {
+  if (targetPort === 80 || targetPort === 443) return targetIp;
+  return `${targetIp}:${targetPort}`;
+}
+
+export function filterRequestHeaders(
   headers: IncomingMessage["headers"],
   live: LiveTunnel,
   dropEncoding = false,
@@ -285,10 +462,29 @@ function filterRequestHeaders(
     const lower = key.toLowerCase();
     if (HOP_BY_HOP.has(lower)) continue;
     if (dropEncoding && lower === "accept-encoding") continue;
+    // Preview keeps Accept-Encoding. Callers pass dropEncoding false so JS/CSS
+    // responses can stay compressed and routers that require the header still answer.
+    if (lower === "authorization") continue;
+    if (lower === "cookie") {
+      const kept = stripDashboardCookies(Array.isArray(value) ? value.join("; ") : String(value));
+      if (kept) out[key] = kept;
+      continue;
+    }
     out[key] = value;
   }
-  out.host = `${live.targetIp}:${live.targetPort}`;
+  out.host = tunnelHostHeader(live.targetIp, live.targetPort);
   return out;
+}
+
+function stripDashboardCookies(cookieHeader: string): string {
+  return cookieHeader
+    .split(";")
+    .map((part) => part.trim())
+    .filter((part) => {
+      const name = part.split("=")[0]?.trim().toLowerCase();
+      return Boolean(name) && name !== "dhd_session";
+    })
+    .join("; ");
 }
 
 function rewriteResponseHeaders(
@@ -410,10 +606,37 @@ export function injectBaseHref(html: string, tunnelId: string): string {
 
 export function rewriteHtmlUrls(html: string, tunnelId: string): string {
   const prefix = previewPrefix(tunnelId);
-  return html.replace(/\b(href|src|action)\s*=\s*(["'])(\/(?!\/)[^"']*)/gi, (_match, attr: string, quote: string, path: string) => {
-    if (path === prefix || path.startsWith(`${prefix}/`)) return `${attr}=${quote}${path}`;
-    return `${attr}=${quote}${prefix}${path}`;
+  const prefixed = (path: string) => {
+    if (path === prefix || path.startsWith(`${prefix}/`)) return path;
+    return `${prefix}${path}`;
+  };
+  let out = html.replace(/\b(href|src|action)\s*=\s*(["'])(\/(?!\/)[^"']*)/gi, (_match, attr: string, quote: string, path: string) => {
+    return `${attr}=${quote}${prefixed(path)}`;
   });
+  out = out.replace(/url\(\s*(["']?)(\/(?!\/)[^"')]+)\1\s*\)/gi, (_match, quote: string, path: string) => {
+    return `url(${quote}${prefixed(path)}${quote})`;
+  });
+  out = out.replace(
+    /(<meta\b[^>]*http-equiv\s*=\s*["']?refresh["']?[^>]*content\s*=\s*["'][^"']*url=)(\/(?!\/)[^"']*)/gi,
+    (_match, start: string, path: string) => `${start}${prefixed(path)}`,
+  );
+  out = out.replace(
+    /\b(location(?:\.href)?|location\.(?:assign|replace)|fetch)\s*(\(|=)\s*(["'])(\/(?!\/)[^"']*)\3/gi,
+    (_match, target: string, sep: string, quote: string, path: string) => `${target}${sep}${quote}${prefixed(path)}${quote}`,
+  );
+  return out;
+}
+
+export function rewritePreviewHtml(html: string, tunnelId: string): string {
+  return injectPreviewShim(injectBaseHref(rewriteHtmlUrls(html, tunnelId), tunnelId), tunnelId);
+}
+
+export function injectPreviewShim(html: string, tunnelId: string): string {
+  const prefix = previewPrefix(tunnelId);
+  const shim = `<script data-dhd-preview-shim>(function(){var p=${JSON.stringify(prefix)};function fix(u){try{if(typeof u!=="string")return u;if(u.startsWith(p+"/")||u===p)return u;if(u.startsWith("/")&&!u.startsWith("//"))return p+u;var x=new URL(u,location.href);if(x.origin===location.origin&&x.pathname.indexOf(p)!==0)return p+(x.pathname||"/")+x.search+x.hash;}catch(e){}return u;}var f=window.fetch;if(f)window.fetch=function(i,n){if(typeof i==="string")i=fix(i);else if(i&&typeof i.url==="string")i=new Request(fix(i.url),i);return f.call(this,i,n);};var o=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){arguments[1]=fix(String(u));return o.apply(this,arguments);};var a=Location.prototype.assign,r=Location.prototype.replace;Location.prototype.assign=function(u){return a.call(this,fix(String(u)));};Location.prototype.replace=function(u){return r.call(this,fix(String(u)));};})();</script>`;
+  if (html.includes("data-dhd-preview-shim")) return html;
+  if (/<head[^>]*>/i.test(html)) return html.replace(/<head[^>]*>/i, (open) => `${open}${shim}`);
+  return `${shim}${html}`;
 }
 
 export async function proxyTunnelHttp(

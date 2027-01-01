@@ -1,3 +1,13 @@
+import {
+  desktopAudioState,
+  ensureIosPlaybackElement,
+  playHtmlAudioSync,
+  releaseIosPlaybackElement,
+  shouldUseHtmlAudioPlayback,
+} from "./desktopAudio";
+import { type JitterCounters } from "./audioJitter";
+import { featureFlags } from "./featureFlags";
+
 export interface PcmPacket {
   sampleRate: number;
   channels: number;
@@ -181,7 +191,8 @@ export function schedulePlayTime(options: {
   return options.nextPlayTime;
 }
 
-export const STALL_TIMEOUT_MS = 2800;
+export const STALL_TIMEOUT_MS = 6000;
+export const DECODE_STALL_TIMEOUT_MS = 10_000;
 
 export function streamStalled(options: { now: number; lastBeat: number; timeoutMs?: number }): boolean {
   if (options.lastBeat <= 0) return false;
@@ -190,7 +201,7 @@ export function streamStalled(options: { now: number; lastBeat: number; timeoutM
 
 export function videoStalled(options: { now: number; lastVideo: number; timeoutMs?: number }): boolean {
   if (options.lastVideo <= 0) return false;
-  return options.now - options.lastVideo >= (options.timeoutMs ?? STALL_TIMEOUT_MS);
+  return options.now - options.lastVideo >= (options.timeoutMs ?? DECODE_STALL_TIMEOUT_MS);
 }
 
 export const ICE_GRACE_MS = 2750;
@@ -215,6 +226,84 @@ export function masterGain(volume: number, muted: boolean): number {
 export interface PcmPlayer {
   play: (packet: PcmPacket) => void;
   close: () => void;
+  flush?: () => void;
+  lastStart?: () => number;
+}
+
+export type DesktopAudioPlayerMode = "Buffer" | "Worklet";
+
+export interface DesktopAudioDiagnostics {
+  packetsPerSec: number;
+  peakLevel: number;
+  contextState: string;
+  playerMode: DesktopAudioPlayerMode;
+}
+
+const audioPacketTimes: number[] = [];
+let audioPeakLevel = 0;
+let audioPlayerMode: DesktopAudioPlayerMode = "Buffer";
+let audioContextState = "missing";
+
+export function shouldPreferBufferAudioPlayer(
+  userAgent = typeof navigator === "undefined" ? "" : navigator.userAgent,
+  maxTouchPoints = typeof navigator === "undefined" ? 0 : navigator.maxTouchPoints,
+  platform = typeof navigator === "undefined" ? "" : navigator.platform,
+): boolean {
+  const ua = userAgent || "";
+  const touchPoints = Number.isFinite(maxTouchPoints) ? maxTouchPoints : 0;
+  const iPhoneOrIPad = /iPhone|iPad|iPod/i.test(ua);
+  const iPadOsDesktopUa = (/Macintosh/i.test(ua) || /MacIntel/i.test(platform || "")) && touchPoints > 1;
+  const webkitSafari = /Safari/i.test(ua) && !/Chrome|Chromium|CriOS|FxiOS|EdgiOS|OPiOS|Android/i.test(ua);
+  return iPhoneOrIPad || iPadOsDesktopUa || webkitSafari;
+}
+
+export function clientLocalGain(localMuted: boolean): number {
+  return localMuted ? 0 : 1;
+}
+
+export function pcmPeakPercent(packet: PcmPacket): number {
+  let peak = 0;
+  for (let i = 0; i < packet.samples.length; i += 1) {
+    const value = Math.abs(packet.samples[i] ?? 0);
+    if (value > peak) peak = value;
+  }
+  return Math.max(0, Math.min(100, Math.round((peak / 32768) * 100)));
+}
+
+export function noteDesktopAudioPacket(packet: PcmPacket, now = Date.now()): void {
+  audioPacketTimes.push(now);
+  while (audioPacketTimes.length > 0 && now - (audioPacketTimes[0] ?? now) > 1000) audioPacketTimes.shift();
+  audioPeakLevel = pcmPeakPercent(packet);
+}
+
+export function setDesktopAudioPlayerMode(mode: DesktopAudioPlayerMode): void {
+  audioPlayerMode = mode;
+}
+
+export function setDesktopAudioContextState(state: string): void {
+  audioContextState = state || "missing";
+}
+
+export function resetDesktopAudioDiagnostics(): void {
+  audioPacketTimes.length = 0;
+  audioPeakLevel = 0;
+  audioPlayerMode = "Buffer";
+  audioContextState = "missing";
+}
+
+export function readDesktopAudioDiagnostics(now = Date.now()): DesktopAudioDiagnostics {
+  while (audioPacketTimes.length > 0 && now - (audioPacketTimes[0] ?? now) > 1000) audioPacketTimes.shift();
+  return {
+    packetsPerSec: audioPacketTimes.length,
+    peakLevel: audioPacketTimes.length === 0 ? 0 : audioPeakLevel,
+    contextState: desktopAudioState() === "missing" ? audioContextState : desktopAudioState(),
+    playerMode: audioPlayerMode,
+  };
+}
+
+export function formatDesktopAudioDiagnostics(stats: DesktopAudioDiagnostics = readDesktopAudioDiagnostics()): string {
+  if (stats.packetsPerSec <= 0) return "No audio packets from host";
+  return `Audio: ${stats.contextState} · ${stats.playerMode} · ${stats.packetsPerSec} pkt/s · Peak ${stats.peakLevel}%`;
 }
 
 const PCM_WORKLET_NAME = "dhd-pcm-ring";
@@ -276,6 +365,12 @@ export class PcmRingQueue {
     }
   }
 
+  flush(): void {
+    this.queue = [];
+    this.offset = 0;
+    this.queuedSamples = 0;
+  }
+
   pullFrame(): boolean {
     while (this.queue.length && this.offset >= (this.queue[0]?.length ?? 0)) {
       this.queue.shift();
@@ -307,6 +402,15 @@ class DhdPcmRingProcessor extends AudioWorkletProcessor {
     this.maxSamples = Math.max(this.targetSamples + 2, Math.round(sampleRate * 0.3) * 2);
     this.port.onmessage = (event) => {
       if (!event.data) return;
+      if (event.data.flush) {
+        this.queue = [];
+        this.offset = 0;
+        this.queuedSamples = 0;
+        this.primed = false;
+        this.holdL = 0;
+        this.holdR = 0;
+        return;
+      }
       const chunk = event.data;
       this.queue.push(chunk);
       this.queuedSamples += chunk.length;
@@ -376,6 +480,216 @@ class DhdPcmRingProcessor extends AudioWorkletProcessor {
 }
 registerProcessor("${PCM_WORKLET_NAME}", DhdPcmRingProcessor);
 `;
+
+export const PCM_WORKLET_JITTER_SOURCE = `
+const DHD_XFADE_FRAMES = 240;
+const DHD_STALL_MS = 1000;
+const DHD_RESYNC_MIN_MS = 10000;
+const DHD_ARRIVAL_MS = 200;
+const DHD_TRIM_CEILING_MS = 150;
+class DhdPcmJitterProcessor extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.queue = [];
+    this.queuedSamples = 0;
+    this.primed = false;
+    this.holdL = 0;
+    this.holdR = 0;
+    this.outL = 0;
+    this.outR = 0;
+    this.targetMs = 100;
+    this.jitterMs = 0;
+    this.lastArrival = 0;
+    this.underruns = 0;
+    this.concealedGaps = 0;
+    this.concealMs = 0;
+    this.resyncs = 0;
+    this.trims = 0;
+    this.playedSamples = 0;
+    this.lastPlayed = 0;
+    this.stallSince = 0;
+    this.lastResyncAt = -Infinity;
+    this.xfadeLeft = 0;
+    this.xfadeL = 0;
+    this.xfadeR = 0;
+    this.rttMs = 0;
+    this.reportAt = 0;
+    this.maxSamples = Math.round(sampleRate * 0.3) * 2;
+    this.port.onmessage = (event) => {
+      if (!event.data) return;
+      if (event.data.flush) {
+        this.clearQueue();
+        return;
+      }
+      if (typeof event.data.rttMs === "number") {
+        this.rttMs = event.data.rttMs;
+        return;
+      }
+      const chunk = event.data;
+      const now = currentTime * 1000;
+      if (this.lastArrival > 0) {
+        const delta = Math.max(0, now - this.lastArrival);
+        this.jitterMs = this.jitterMs * 0.8 + Math.abs(delta - 20) * 0.2;
+        const rtt = this.rttMs || 0;
+        const stressed = this.jitterMs > 18 || rtt > 150;
+        const next = stressed ? Math.max(80, Math.min(300, 80 + this.jitterMs + Math.min(140, rtt / 3))) : Math.max(40, Math.min(80, 40 + this.jitterMs));
+        this.targetMs = this.targetMs * 0.85 + next * 0.15;
+      }
+      this.lastArrival = now;
+      this.queue.push(chunk);
+      this.queuedSamples += chunk.length;
+      if (this.queuedSamples > this.maxSamples) {
+        const goal = Math.round(sampleRate * Math.min(this.targetMs, DHD_TRIM_CEILING_MS) / 1000) * 2;
+        this.trimHead(this.queuedSamples - goal);
+      }
+    };
+  }
+  trimHead(excess) {
+    let remaining = Math.max(0, Math.floor(excess / 2) * 2);
+    if (remaining === 0) return;
+    while (remaining > 0 && this.queue.length) {
+      const head = this.queue[0];
+      if (head.length <= remaining) {
+        remaining -= head.length;
+        this.queuedSamples -= head.length;
+        this.queue.shift();
+      } else {
+        this.queue[0] = head.subarray(remaining);
+        this.queuedSamples -= remaining;
+        remaining = 0;
+      }
+    }
+    if (this.queuedSamples < 0) this.queuedSamples = 0;
+    this.trims += 1;
+    this.xfadeLeft = DHD_XFADE_FRAMES;
+    this.xfadeL = this.holdL;
+    this.xfadeR = this.holdR;
+  }
+  clearQueue() {
+    this.queue = [];
+    this.queuedSamples = 0;
+    this.primed = false;
+    this.holdL = 0;
+    this.holdR = 0;
+    this.outL = 0;
+    this.outR = 0;
+    this.concealMs = 0;
+    this.stallSince = 0;
+    this.xfadeLeft = 0;
+  }
+  fillMs() {
+    return (this.queuedSamples / 2 / sampleRate) * 1000;
+  }
+  pull() {
+    while (this.queue.length && this.queue[0].length < 2) this.queue.shift();
+    const frame = this.queue[0];
+    if (!frame) {
+      if (this.concealMs === 0) this.underruns += 1;
+      this.concealedGaps += 1;
+      this.concealMs += 1000 / sampleRate;
+      if (this.concealMs >= 60) {
+        this.holdL = 0;
+        this.holdR = 0;
+      } else {
+        this.holdL *= 0.82;
+        this.holdR *= 0.82;
+      }
+      this.outL = this.holdL;
+      this.outR = this.holdR;
+      return;
+    }
+    this.concealMs = 0;
+    this.playedSamples += 2;
+    this.holdL = frame[0] || 0;
+    this.holdR = frame[1] || this.holdL;
+    const rest = frame.subarray(2);
+    if (rest.length === 0) this.queue.shift();
+    else this.queue[0] = rest;
+    this.queuedSamples -= 2;
+    if (this.queuedSamples < 0) this.queuedSamples = 0;
+    let l = this.holdL;
+    let r = this.holdR;
+    if (this.xfadeLeft > 0) {
+      const w = this.xfadeLeft / DHD_XFADE_FRAMES;
+      l = l * (1 - w) + this.xfadeL * w;
+      r = r * (1 - w) + this.xfadeR * w;
+      this.xfadeLeft -= 1;
+    }
+    this.outL = l;
+    this.outR = r;
+  }
+  process(_inputs, outputs) {
+    const output = outputs[0];
+    if (!output || !output[0]) return true;
+    const left = output[0];
+    const right = output[1] || output[0];
+    if (!this.primed) {
+      if (this.fillMs() < this.targetMs) {
+        for (let i = 0; i < left.length; i += 1) {
+          left[i] = 0;
+          right[i] = 0;
+        }
+        return true;
+      }
+      this.primed = true;
+    }
+    for (let i = 0; i < left.length; i += 1) {
+      this.pull();
+      left[i] = this.outL;
+      right[i] = this.outR;
+    }
+    const now = currentTime * 1000;
+    if (this.playedSamples === this.lastPlayed) {
+      if (!this.stallSince) this.stallSince = now;
+    } else {
+      this.stallSince = 0;
+      this.lastPlayed = this.playedSamples;
+    }
+    const arriving = this.lastArrival > 0 && now - this.lastArrival < DHD_ARRIVAL_MS;
+    const stalled = arriving && ((this.stallSince && now - this.stallSince > DHD_STALL_MS) || this.concealMs > DHD_STALL_MS);
+    if (stalled && now - this.lastResyncAt >= DHD_RESYNC_MIN_MS) {
+      this.lastResyncAt = now;
+      this.clearQueue();
+      this.resyncs += 1;
+      this.port.postMessage({ resync: true, underruns: this.underruns, concealedGaps: this.concealedGaps, bufferDepthMs: 0, resyncs: this.resyncs, concealmentMs: 0 });
+    }
+    this.reportAt += left.length;
+    if (this.reportAt >= sampleRate / 4) {
+      this.reportAt = 0;
+      this.port.postMessage({
+        underruns: this.underruns,
+        concealedGaps: this.concealedGaps,
+        bufferDepthMs: this.fillMs(),
+        resyncs: this.resyncs,
+        concealmentMs: this.concealMs,
+      });
+    }
+    return true;
+  }
+}
+registerProcessor("dhd-pcm-jitter", DhdPcmJitterProcessor);
+`;
+
+let viewerAudioCounters: JitterCounters = { underruns: 0, concealedGaps: 0, bufferDepthMs: 0 };
+let viewerAudioRttMs = 0;
+let viewerAudioPort: MessagePort | null = null;
+
+export function noteViewerAudioRtt(rttMs: number): void {
+  viewerAudioRttMs = Math.max(0, rttMs);
+  try {
+    viewerAudioPort?.postMessage({ rttMs: viewerAudioRttMs });
+  } catch {
+    // The worklet may already be closed.
+  }
+}
+
+export function readViewerAudioCounters(): JitterCounters {
+  return { ...viewerAudioCounters };
+}
+
+export function resetViewerAudioCounters(): void {
+  viewerAudioCounters = { underruns: 0, concealedGaps: 0, bufferDepthMs: 0 };
+}
 
 export function pcmPacketToStereoFloat(packet: PcmPacket): Float32Array {
   const channels = packet.channels === 1 ? 1 : 2;
@@ -457,10 +771,13 @@ export function resamplePcmPacket(packet: PcmPacket, outputRate: number, state?:
   return resampleStereoToRate(pcmPacketToStereoFloat(packet), packet.sampleRate, outputRate, state ?? createPcmResamplerState());
 }
 
-export function createBufferSourcePlayer(ctx: AudioContext, destination: AudioNode): PcmPlayer {
+export function createBufferSourcePlayer(ctx: AudioContext, destination: AudioNode, alignTo?: () => number): PcmPlayer {
   let nextPlayTime = 0;
+  let scheduledStart = 0;
   const sources = new Set<AudioBufferSourceNode>();
+  const jitterOn = featureFlags().audioJitter;
   return {
+    lastStart: () => scheduledStart,
     play: (packet) => {
       const framesCount = packet.samples.length / packet.channels;
       if (framesCount <= 0) return;
@@ -470,6 +787,14 @@ export function createBufferSourcePlayer(ctx: AudioContext, destination: AudioNo
         for (let i = 0; i < framesCount; i += 1) {
           channelData[i] = (packet.samples[i * packet.channels + channelIndex] ?? 0) / 32768;
         }
+        if (jitterOn && nextPlayTime > 0 && nextPlayTime < ctx.currentTime) {
+          viewerAudioCounters.underruns += 1;
+          viewerAudioCounters.concealedGaps += 1;
+          const fade = Math.min(framesCount, Math.round(packet.sampleRate * 0.008));
+          for (let i = 0; i < fade; i += 1) {
+            channelData[i] = (channelData[i] ?? 0) * (i / Math.max(1, fade));
+          }
+        }
         buffer.copyToChannel(channelData, channelIndex);
       }
       const src = ctx.createBufferSource();
@@ -477,9 +802,40 @@ export function createBufferSourcePlayer(ctx: AudioContext, destination: AudioNo
       src.connect(destination);
       sources.add(src);
       src.onended = () => sources.delete(src);
-      nextPlayTime = schedulePlayTime({ currentTime: ctx.currentTime, nextPlayTime });
+      const aligned = alignTo?.() ?? 0;
+      if (aligned > ctx.currentTime) {
+        nextPlayTime = aligned;
+      } else {
+        nextPlayTime = schedulePlayTime({
+          currentTime: ctx.currentTime,
+          nextPlayTime,
+          startLead: jitterOn ? 0.12 : 0.08,
+          jitterHold: jitterOn ? 0.12 : 0.08,
+        });
+      }
+      scheduledStart = nextPlayTime;
       src.start(nextPlayTime);
       nextPlayTime = advancePlayTime(nextPlayTime, buffer.duration);
+      if (jitterOn) {
+        viewerAudioCounters.bufferDepthMs = Math.max(0, (nextPlayTime - ctx.currentTime) * 1000);
+      }
+    },
+    flush: () => {
+      for (const src of sources) {
+        try {
+          src.stop();
+        } catch {
+          // already stopped
+        }
+        try {
+          src.disconnect();
+        } catch {
+          // ignore
+        }
+      }
+      sources.clear();
+      nextPlayTime = 0;
+      viewerAudioCounters.bufferDepthMs = 0;
     },
     close: () => {
       for (const src of sources) {
@@ -503,20 +859,39 @@ export async function createWorkletPlayer(ctx: AudioContext, destination: AudioN
   if (!ctx.audioWorklet || typeof AudioWorkletNode === "undefined") {
     throw new Error("AudioWorklet unavailable");
   }
-  const blob = new Blob([PCM_WORKLET_SOURCE], { type: "application/javascript" });
+  const jitterOn = featureFlags().audioJitter;
+  const blob = new Blob([jitterOn ? PCM_WORKLET_JITTER_SOURCE : PCM_WORKLET_SOURCE], { type: "application/javascript" });
   const url = URL.createObjectURL(blob);
   try {
     await ctx.audioWorklet.addModule(url);
   } finally {
     URL.revokeObjectURL(url);
   }
-  const node = new AudioWorkletNode(ctx, PCM_WORKLET_NAME, { outputChannelCount: [2] });
-  node.connect(destination);
+  const node = new AudioWorkletNode(ctx, jitterOn ? "dhd-pcm-jitter" : PCM_WORKLET_NAME, { outputChannelCount: [2] });
+  viewerAudioPort = node.port;
   const resampler = createPcmResamplerState();
+  node.port.onmessage = (event) => {
+    const data = event.data as JitterCounters | null;
+    if (data && typeof data.underruns === "number") viewerAudioCounters = data;
+    if (data && (data as { resync?: boolean }).resync) {
+      resampler.pending = new Float32Array(0);
+      resampler.phase = 0;
+      try { console.info("audio resync"); } catch { /* ignore */ }
+    }
+  };
+  node.connect(destination);
+  if (viewerAudioRttMs > 0) noteViewerAudioRtt(viewerAudioRttMs);
   return {
     play: (packet) => {
       const resampled = resamplePcmPacket(packet, ctx.sampleRate, resampler);
       if (resampled.length > 0) node.port.postMessage(resampled);
+    },
+    flush: () => {
+      try {
+        node.port.postMessage({ flush: true });
+      } catch {
+        // ignore
+      }
     },
     close: () => {
       try {
@@ -533,10 +908,140 @@ export async function createWorkletPlayer(ctx: AudioContext, destination: AudioN
   };
 }
 
-export async function createDesktopAudioPlayer(ctx: AudioContext, destination: AudioNode): Promise<PcmPlayer> {
+export interface HtmlAudioRoute {
+  destination: AudioNode;
+  usedHtmlAudio: boolean;
+  mediaDest: MediaStreamAudioDestinationNode | null;
+  audioEl: HTMLAudioElement | null;
+  fallbackToDestination: () => void;
+  cleanup: () => void;
+}
+
+export function canCreateMediaStreamDestination(ctx: AudioContext | null | undefined): boolean {
+  return Boolean(ctx && typeof ctx.createMediaStreamDestination === "function");
+}
+
+export function connectGainThroughHtmlAudio(options: {
+  ctx: AudioContext;
+  gain: GainNode;
+  audioEl?: HTMLAudioElement | null;
+  preferHtmlAudio?: boolean;
+}): HtmlAudioRoute {
+  const preferHtml = options.preferHtmlAudio ?? shouldUseHtmlAudioPlayback();
+  const fallback = () => {
+    try {
+      options.gain.disconnect();
+    } catch {
+      // ignore
+    }
+    try {
+      options.gain.connect(options.ctx.destination);
+    } catch {
+      // ignore
+    }
+  };
+
+  if (!preferHtml || !canCreateMediaStreamDestination(options.ctx)) {
+    options.gain.connect(options.ctx.destination);
+    return {
+      destination: options.ctx.destination,
+      usedHtmlAudio: false,
+      mediaDest: null,
+      audioEl: null,
+      fallbackToDestination: fallback,
+      cleanup: () => undefined,
+    };
+  }
+
+  let mediaDest: MediaStreamAudioDestinationNode | null = null;
   try {
-    return await createWorkletPlayer(ctx, destination);
+    mediaDest = options.ctx.createMediaStreamDestination();
   } catch {
+    mediaDest = null;
+  }
+  const audioEl = options.audioEl ?? ensureIosPlaybackElement();
+  if (!mediaDest || !audioEl) {
+    options.gain.connect(options.ctx.destination);
+    return {
+      destination: options.ctx.destination,
+      usedHtmlAudio: false,
+      mediaDest: null,
+      audioEl: null,
+      fallbackToDestination: fallback,
+      cleanup: () => undefined,
+    };
+  }
+
+  options.gain.connect(mediaDest);
+  try {
+    audioEl.srcObject = mediaDest.stream;
+  } catch {
+    fallback();
+    return {
+      destination: options.ctx.destination,
+      usedHtmlAudio: false,
+      mediaDest: null,
+      audioEl,
+      fallbackToDestination: fallback,
+      cleanup: () => undefined,
+    };
+  }
+
+  const playResult = playHtmlAudioSync(audioEl);
+  if (playResult && typeof playResult.catch === "function") {
+    void playResult.catch(() => {
+      fallback();
+    });
+  }
+
+  return {
+    destination: mediaDest,
+    usedHtmlAudio: true,
+    mediaDest,
+    audioEl,
+    fallbackToDestination: fallback,
+    cleanup: () => {
+      try {
+        options.gain.disconnect();
+      } catch {
+        // ignore
+      }
+      try {
+        mediaDest?.disconnect();
+      } catch {
+        // ignore
+      }
+      try {
+        audioEl.pause();
+      } catch {
+        // ignore
+      }
+      try {
+        audioEl.srcObject = null;
+      } catch {
+        // ignore
+      }
+      try {
+        audioEl.remove();
+      } catch {
+        // ignore
+      }
+      releaseIosPlaybackElement();
+    },
+  };
+}
+
+export async function createDesktopAudioPlayer(ctx: AudioContext, destination: AudioNode): Promise<PcmPlayer> {
+  if (shouldPreferBufferAudioPlayer()) {
+    setDesktopAudioPlayerMode("Buffer");
+    return createBufferSourcePlayer(ctx, destination);
+  }
+  try {
+    const player = await createWorkletPlayer(ctx, destination);
+    setDesktopAudioPlayerMode("Worklet");
+    return player;
+  } catch {
+    setDesktopAudioPlayerMode("Buffer");
     return createBufferSourcePlayer(ctx, destination);
   }
 }

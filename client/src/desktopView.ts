@@ -20,6 +20,10 @@ export function clampSplitRatio(ratio: number): number {
   return Math.min(SPLIT_MAX, Math.max(SPLIT_MIN, ratio));
 }
 
+export function swapSplitRatio(ratio: number): number {
+  return clampSplitRatio(1 - clampSplitRatio(ratio));
+}
+
 export function resetZoomPan(): ZoomPanState {
   return { zoom: ZOOM_MIN, panX: 0, panY: 0 };
 }

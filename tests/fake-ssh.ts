@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 import { Writable } from "node:stream";
 import type { Client } from "ssh2";
-import { decodePowerShellStdin, POWERSHELL_STDIN_LOADER } from "../server/src/ssh/client.js";
+import { decodeRemotePowerShell } from "../server/src/ssh/client.js";
 
 export type FakeResult = { stdout?: string; stderr?: string; code?: number } | Error | "hang";
 
@@ -9,6 +9,7 @@ export interface FakeConn extends EventEmitter {
   scripts: string[];
   /** Raw `exec` command lines, as sshd would hand them to `cmd.exe /c`. */
   commands: string[];
+  files: Map<string, string>;
   ended: boolean;
   exec: (command: string, cb: (err: Error | undefined, stream?: unknown) => void) => void;
   sftp: (cb: (err: Error | undefined, sftp?: unknown) => void) => void;
@@ -17,10 +18,12 @@ export interface FakeConn extends EventEmitter {
 }
 
 export function decodeScript(command: string, stdin = ""): string {
-  const match = command.match(/-EncodedCommand (\S+)/);
-  if (!match) return command;
-  const decoded = Buffer.from(match[1], "base64").toString("utf16le");
-  return decoded === POWERSHELL_STDIN_LOADER ? decodePowerShellStdin(stdin) : decoded;
+  return decodeRemotePowerShell(command, stdin);
+}
+
+function fileFromCommand(command: string): string | undefined {
+  const match = command.match(/-File\s+"?([^"]+\.ps1)"?/i);
+  return match?.[1];
 }
 
 /** Minimal ssh2 Client double: records decoded PowerShell and answers via `handler`. */
@@ -28,6 +31,7 @@ export function createFakeConn(handler: (script: string) => FakeResult = () => (
   const conn = new EventEmitter() as FakeConn;
   conn.scripts = [];
   conn.commands = [];
+  conn.files = new Map();
   conn.ended = false;
   const open = new Set<EventEmitter>();
   conn.exec = (command, cb) => {
@@ -42,7 +46,6 @@ export function createFakeConn(handler: (script: string) => FakeResult = () => (
         stdin += chunk.toString();
         return true;
       },
-      // Like PowerShell reading `[Console]::In.ReadToEnd()`, nothing runs until stdin hits EOF.
       end: (chunk?: string | Buffer) => {
         if (eof) return;
         eof = true;
@@ -58,9 +61,17 @@ export function createFakeConn(handler: (script: string) => FakeResult = () => (
     });
     const run = () => {
       if (!open.has(stream)) return;
-      const script = decodeScript(command, stdin);
+      const filePath = fileFromCommand(command);
+      const uploaded = filePath ? [...conn.files.entries()].find(([key]) => filePath.endsWith(key) || key.endsWith(filePath) || key === filePath)?.[1] : undefined;
+      const script = uploaded ?? decodeScript(command, stdin);
       conn.scripts.push(script);
-      const result = handler(script);
+      let result = handler(script);
+      if (result !== "hang" && !(result instanceof Error) && /Write-Output \$env:TEMP/.test(script)) {
+        const stdout = result.stdout ?? "";
+        if (!/^[A-Za-z]:\\/.test(stdout.trim())) {
+          result = { ...result, stdout: "C:\\Users\\alex\\AppData\\Local\\Temp\r\n" };
+        }
+      }
       if (result === "hang") return;
       if (result instanceof Error) {
         open.delete(stream);
@@ -85,12 +96,24 @@ export function createFakeConn(handler: (script: string) => FakeResult = () => (
       return;
     }
     cb(undefined, {
-      createWriteStream: () =>
-        new Writable({
-          write(_chunk, _enc, done) {
+      mkdir: (_path: string, done: (err?: Error | null) => void) => done(null),
+      unlink: (remotePath: string, done: (err?: Error | null) => void) => {
+        conn.files.delete(remotePath);
+        done(null);
+      },
+      createWriteStream: (remotePath: string) => {
+        const chunks: Buffer[] = [];
+        return new Writable({
+          write(chunk, _enc, done) {
+            chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
             done();
           },
-        }),
+          final(done) {
+            conn.files.set(remotePath, Buffer.concat(chunks).toString("utf8"));
+            done();
+          },
+        });
+      },
       on: () => undefined,
       end: () => undefined,
     });

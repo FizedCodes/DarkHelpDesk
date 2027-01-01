@@ -2,6 +2,7 @@ export type SshRouteId = "grokbot" | "lab";
 export type SshRouteMode = "auto" | SshRouteId;
 export type HostRouteOverride = "inherit" | SshRouteMode;
 export type RelayModePref = "on" | "off";
+export type ConnectionMode = "zerotier" | "lan" | "tailscale";
 
 export interface RouteEndpoint {
   host: string;
@@ -18,6 +19,9 @@ export interface HostStatus {
   activeRoute: SshRouteId | null;
   activeRouteLabel: string | null;
   routeMode: SshRouteMode;
+  locked?: boolean | null;
+  lockStateChangedAt?: string;
+  leakWarning?: { owned: number; old: number; at: string } | null;
 }
 
 export interface FriendHost {
@@ -29,6 +33,9 @@ export interface FriendHost {
   sshPort: number;
   sshKeyPath: string;
   notes: string;
+  connectionMode?: ConnectionMode;
+  lanExpiryDays?: number;
+  lastConnectedAt?: string;
   routes: {
     lab: RouteEndpoint;
     grokbot: RouteEndpoint | null;
@@ -48,6 +55,9 @@ export interface HostInput {
   sshPort: number;
   sshKeyPath: string;
   notes: string;
+  connectionMode?: ConnectionMode;
+  lanExpiryDays?: number;
+  lastConnectedAt?: string;
   routes: {
     lab: RouteEndpoint;
     grokbot: RouteEndpoint | null;
@@ -183,6 +193,9 @@ export function hostToInput(host: FriendHost): HostInput {
     sshPort: host.sshPort,
     sshKeyPath: host.sshKeyPath,
     notes: host.notes,
+    connectionMode: host.connectionMode,
+    lanExpiryDays: host.lanExpiryDays,
+    lastConnectedAt: host.lastConnectedAt,
     routes: host.routes ?? {
       lab: { host: host.zerotierIp, port: host.sshPort },
       grokbot: null,

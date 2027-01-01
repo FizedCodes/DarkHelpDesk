@@ -2,14 +2,21 @@ package mixer
 
 import "testing"
 
-func TestMicStartsOff(t *testing.T) {
+func TestMicStartsOn(t *testing.T) {
 	state := New()
 	snap := state.Snapshot()
-	if snap.CaptureMic {
-		t.Fatal("Capture Mic must default OFF")
+	if !snap.CaptureMic {
+		t.Fatal("Capture Mic must default ON")
 	}
-	if snap.Master != 100 {
+	if snap.Master != 60 {
 		t.Fatalf("master=%d", snap.Master)
+	}
+	if snap.IsolationMode != "light" {
+		t.Fatalf("isolation mode=%s", snap.IsolationMode)
+	}
+	state.SetVoiceIsolationMode("strong")
+	if state.Snapshot().IsolationMode != "strong" {
+		t.Fatal("saved strong isolation must stay strong")
 	}
 }
 

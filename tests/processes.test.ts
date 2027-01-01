@@ -116,7 +116,8 @@ describe("process snapshot parser", () => {
     expect(PROCESS_QUERY_SCRIPT).not.toContain("Get-Counter");
     expect(PROCESS_QUERY_SCRIPT).toContain("Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine");
     expect(PROCESS_QUERY_SCRIPT).toContain("-OperationTimeoutSec 3");
-    expect(PROCESS_QUERY_SCRIPT).toContain("[Environment]::Exit(124)");
+    expect(PROCESS_QUERY_SCRIPT).not.toContain("System.Threading.Timer");
+    expect(PROCESS_QUERY_SCRIPT).not.toContain("[Environment]::Exit(124)");
     expect(PROCESS_QUERY_SCRIPT).not.toMatch(/ScheduledTask|Start-Process|Stop-Process/);
   });
 });

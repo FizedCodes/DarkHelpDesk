@@ -19,12 +19,12 @@ const PNG = Buffer.from(
 );
 
 describe("process GPU queries, orphan watchdog, and screenshot cache serving", () => {
-  it("drops Get-Counter, times out CIM, and self-exits before Lab's SSH timeout", () => {
+  it("drops Get-Counter, times out CIM, and relies on the Node-side SSH timeout", () => {
     for (const script of [LOAD_QUERY_SCRIPT, PROCESS_QUERY_SCRIPT]) {
       expect(script).not.toContain("Get-Counter");
       expect(script).toContain("-OperationTimeoutSec");
-      expect(script).toContain("System.Threading.Timer");
-      expect(script).toContain("[Environment]::Exit(124)");
+      expect(script).not.toContain("System.Threading.Timer");
+      expect(script).not.toContain("Register-ObjectEvent");
     }
     expect(LOAD_QUERY_SCRIPT).toContain("nvidia-smi");
     expect(LOAD_QUERY_SCRIPT).toContain("utilization.gpu");
@@ -35,10 +35,8 @@ describe("process GPU queries, orphan watchdog, and screenshot cache serving", (
     expect(LOAD_QUERY_SCRIPT).toContain("Win32_SystemEnclosure -OperationTimeoutSec 5");
     expect(LOAD_QUERY_SCRIPT).toContain("Win32_Battery -OperationTimeoutSec 5");
     expect(LOAD_QUERY_SCRIPT).toContain("$gpu = $null");
-    expect(LOAD_QUERY_SCRIPT).toContain("New-Object System.Threading.Timer($dhdWatchdogCallback, $null, 18000, -1)");
     expect(PROCESS_QUERY_SCRIPT).toContain("Win32_Process -Property $props -OperationTimeoutSec 5");
     expect(PROCESS_QUERY_SCRIPT).toContain("Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -OperationTimeoutSec 3");
-    expect(PROCESS_QUERY_SCRIPT).toContain("New-Object System.Threading.Timer($dhdWatchdogCallback, $null, 40000, -1)");
   });
 
   it("coalesces concurrent /processes requests for the same host", async () => {

@@ -5,6 +5,7 @@ import { ArchiveStore } from "../logs/archive.js";
 import { formatBanner, formatLiveLine } from "../logs/format.js";
 import { LiveLog } from "../logs/live.js";
 import {
+  cleanClixml,
   execCommand,
   openSftp,
   powershellCommand,
@@ -14,7 +15,14 @@ import {
 } from "../ssh/client.js";
 import type { FriendHost, JobRecord } from "../types.js";
 import { ScreenshotCache } from "./cache.js";
-import { decorateMonitorLayouts, inferMetadataFromFiles, parseCaptureMetadata, type CaptureMetadata } from "./layout.js";
+import {
+  applyPngDimensions,
+  decorateMonitorLayouts,
+  inferMetadataFromFiles,
+  parseCaptureMetadata,
+  readPngDimensions,
+  type CaptureMetadata,
+} from "./layout.js";
 import { CAPTURE_DIR, captureCleanupScript, captureOrchestratorScript, screenshotNamePattern, type CaptureOptions } from "./script.js";
 
 export function startScreenshotCapture(
@@ -63,7 +71,7 @@ async function runScreenshotCapture(
       try {
         const start = await execCommand(conn, powershellCommand(captureOrchestratorScript(taskName, options)), { timeoutMs: 60_000 });
         if (start.code && start.code !== 0) {
-          throw new Error(start.stderr.trim() || start.stdout.trim() || "Screenshot orchestrator failed");
+          throw new Error(cleanClixml(start.stderr).trim() || start.stdout.trim() || "Screenshot orchestrator failed");
         }
         const listed = start.stdout
           .split(/\r?\n/)
@@ -97,6 +105,16 @@ async function runScreenshotCapture(
           metadata = inferMetadataFromFiles(imageNames);
         }
         if (!metadata) metadata = inferMetadataFromFiles(imageNames);
+        const sizes: Record<string, { width: number; height: number } | null> = {};
+        for (const name of imageNames) {
+          if (!/\.png$/i.test(name)) continue;
+          try {
+            sizes[name] = readPngDimensions(await fs.readFile(path.join(session.abs, name)));
+          } catch {
+            sizes[name] = null;
+          }
+        }
+        metadata = applyPngDimensions(metadata, sizes);
         metadata = {
           capturedAt: new Date().toISOString(),
           monitors: decorateMonitorLayouts(metadata.monitors),
@@ -117,7 +135,7 @@ async function runScreenshotCapture(
           .then(() => true)
           .catch(() => false);
       }
-    });
+    }, { priority: true });
 
     jobs.patch(job.id, { screenshots: captured.saved, result: { monitors: captured.metadata.monitors } });
     if (cache) {
@@ -132,14 +150,24 @@ async function runScreenshotCapture(
     await liveLog.append(formatBanner("END", "SCREENSHOT", host));
     return jobs.finish(job.id, "succeeded")!;
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
+    const message = cleanClixml(err instanceof Error ? err.message : String(err)) || "Screenshot failed";
     if (!remoteCleaned) {
       await ssh
-        .withSsh(host, (conn) => execCommand(conn, powershellCommand(captureCleanupScript(taskName)), { timeoutMs: 30_000 }))
+        .withSsh(host, (conn) => execCommand(conn, powershellCommand(captureCleanupScript(taskName)), { timeoutMs: 30_000, priority: true }), { priority: true })
         .catch(() => undefined);
     }
+    await discardEmptySession(session.abs);
     await emit(`Screenshot failed: ${message}`);
     await liveLog.append(formatBanner("END", "SCREENSHOT", host));
     return jobs.finish(job.id, "failed", message)!;
+  }
+}
+
+async function discardEmptySession(abs: string): Promise<void> {
+  try {
+    const names = await fs.readdir(abs);
+    if (names.length === 0) await fs.rm(abs, { recursive: true, force: true });
+  } catch {
+    // A missing or unreadable session folder is already gone.
   }
 }

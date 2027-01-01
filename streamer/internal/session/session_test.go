@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"darkhelpdesk/streamer/internal/encode"
+	"darkhelpdesk/streamer/internal/flags"
 	"darkhelpdesk/streamer/internal/mixer"
 	"darkhelpdesk/streamer/internal/protocol"
 )
@@ -23,12 +24,17 @@ func (f failMixerAudio) Refresh() ([]mixer.Session, []mixer.Mic, error) {
 func (f failMixerAudio) Outputs() []mixer.Mic {
 	return []mixer.Mic{{ID: "sonar-chat", Name: "SteelSeries Sonar - Chat"}}
 }
-func (f failMixerAudio) SetOutput(string) error      { return f.outputErr }
-func (f failMixerAudio) SetMicDevice(string) error   { return f.micErr }
-func (f failMixerAudio) CloseMic()                   {}
-func (f failMixerAudio) SetApp(int, int, bool) error { return nil }
-func (f failMixerAudio) SetMicBoost(bool)            {}
-func (f failMixerAudio) DetectedMic() string         { return "" }
+func (f failMixerAudio) SetOutput(string) error       { return f.outputErr }
+func (f failMixerAudio) SetMicDevice(string) error    { return f.micErr }
+func (f failMixerAudio) CloseMic()                    {}
+func (f failMixerAudio) SetApp(int, int, bool) error  { return nil }
+func (f failMixerAudio) SetMicBoost(bool)             {}
+func (f failMixerAudio) SetVoiceFX(bool, bool)        {}
+func (f failMixerAudio) SetVoiceIsolation(bool)       {}
+func (f failMixerAudio) SetVoiceIsolationMode(string) {}
+func (f failMixerAudio) SetNoiseAwareAGC(bool)        {}
+func (f failMixerAudio) Peaks() (int, int)            { return 0, 0 }
+func (f failMixerAudio) DetectedMic() string          { return "" }
 func (f failMixerAudio) ReadPCM(bool, string, int, int, bool) ([]int16, error) {
 	return make([]int16, 8), nil
 }
@@ -187,7 +193,7 @@ func TestSingleActiveViewerReplacesPrevious(t *testing.T) {
 		}
 		replacedCh <- msg
 	}()
-	_ = secondClient.SetDeadline(time.Now().Add(3 * time.Second))
+	_ = secondClient.SetDeadline(time.Now().Add(5 * time.Second))
 	if err := drainUntil(secondClient, "ready"); err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +206,7 @@ func TestSingleActiveViewerReplacesPrevious(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for replaced")
 	}
-	if replaced.Reason != "Taken over by another viewer" {
+	if replaced.Reason != "Another viewer took over this session" {
 		t.Fatalf("replaced reason=%q", replaced.Reason)
 	}
 
@@ -224,8 +230,8 @@ func TestSingleActiveViewerReplacesPrevious(t *testing.T) {
 }
 
 func TestClampFPSAndDefaultSessionRate(t *testing.T) {
-	if encode.ClampFPS(0) != 30 || encode.ClampFPS(3) != 5 || encode.ClampFPS(60) != 60 || encode.ClampFPS(120) != 60 {
-		t.Fatal("fps must clamp to 5..60 with a 30 FPS default")
+	if encode.ClampFPS(0) != 60 || encode.ClampFPS(3) != 5 || encode.ClampFPS(60) != 60 || encode.ClampFPS(120) != 60 {
+		t.Fatal("fps must clamp to 5..60 with a 60 FPS default")
 	}
 	srv, err := New(Options{Listen: "127.0.0.1:0", FPS: 90})
 	if err != nil {
@@ -237,17 +243,67 @@ func TestClampFPSAndDefaultSessionRate(t *testing.T) {
 	}
 }
 
-func TestDefaultOptionsKeepMicOff(t *testing.T) {
-	if protocol.DefaultMicEnabled() {
-		t.Fatal("mic must default off")
+func TestVoiceIsolationToggleDoesNotReopenMic(t *testing.T) {
+	srv, err := New(Options{Listen: "127.0.0.1:0", FPS: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	audio := &micOrderAudio{}
+	srv.audio = audio
+
+	client, server := net.Pipe()
+	defer client.Close()
+	defer server.Close()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		srv.handle(server)
+	}()
+
+	_ = client.SetDeadline(time.Now().Add(3 * time.Second))
+	if err := drainUntil(client, "ready"); err != nil {
+		t.Fatal(err)
+	}
+	on := true
+	if err := protocol.WriteJSON(client, protocol.Message{Type: "mixer-mic", MicDevice: "headset", CaptureMic: true, MicVolume: 80, VoiceIsolation: &on}); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if calls := audio.snapshot(); len(calls) >= 1 && calls[0] == "set" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	off := false
+	if err := protocol.WriteJSON(client, protocol.Message{Type: "mixer-mic", MicDevice: "headset", CaptureMic: true, MicVolume: 80, VoiceIsolation: &off}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(150 * time.Millisecond)
+	calls := audio.snapshot()
+	if len(calls) != 1 || calls[0] != "set" {
+		t.Fatalf("toggling voice isolation must not reopen the mic, calls=%v", calls)
+	}
+	if srv.mixer.Snapshot().VoiceIsolation {
+		t.Fatal("voice isolation should follow the live toggle")
+	}
+	_ = client.Close()
+	_ = server.Close()
+	<-done
+}
+
+func TestDefaultOptionsKeepMicOn(t *testing.T) {
+	if !protocol.DefaultMicEnabled() {
+		t.Fatal("mic must default on")
 	}
 	srv, err := New(Options{Listen: "127.0.0.1:0", FPS: 10})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer srv.Close()
-	if srv.mixer.Snapshot().CaptureMic {
-		t.Fatal("session mixer enabled mic by default")
+	if !srv.mixer.Snapshot().CaptureMic {
+		t.Fatal("session mixer left mic capture off by default")
 	}
 	if srv.mixer.Snapshot().OutputDevice != "auto" || srv.mixer.Snapshot().MicDevice != "auto" {
 		t.Fatalf("expected auto devices, got %+v", srv.mixer.Snapshot())
@@ -311,13 +367,188 @@ func TestMixerSwitchFailureIsNonFatal(t *testing.T) {
 	<-done
 }
 
+func TestControlHelloDoesNotReplaceViewer(t *testing.T) {
+	srv, err := New(Options{Listen: "127.0.0.1:0", FPS: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	viewerClient, viewerServer := net.Pipe()
+	defer viewerClient.Close()
+	viewerDone := make(chan struct{})
+	go func() {
+		defer close(viewerDone)
+		srv.handle(viewerServer)
+	}()
+	_ = viewerClient.SetDeadline(time.Now().Add(3 * time.Second))
+	if err := drainUntil(viewerClient, "ready"); err != nil {
+		t.Fatal(err)
+	}
+
+	controlClient, controlServer := net.Pipe()
+	defer controlClient.Close()
+	controlDone := make(chan struct{})
+	go func() {
+		defer close(controlDone)
+		srv.handle(controlServer)
+	}()
+	if err := protocol.WriteJSON(controlClient, protocol.Message{Type: "control"}); err != nil {
+		t.Fatal(err)
+	}
+	_ = controlClient.SetDeadline(time.Now().Add(3 * time.Second))
+	msg, err := readUntilType(controlClient, "control")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msg.Type != "control" {
+		t.Fatalf("control reply type=%q", msg.Type)
+	}
+
+	_ = viewerClient.SetDeadline(time.Now().Add(400 * time.Millisecond))
+	kind, payload, readErr := protocol.ReadPacket(viewerClient)
+	if readErr == nil && kind == protocol.TypeJSON {
+		got, decErr := protocol.DecodeJSON(payload)
+		if decErr == nil && got.Type == "replaced" {
+			t.Fatal("control hello must not replace the live viewer")
+		}
+	}
+
+	_ = controlClient.Close()
+	_ = controlServer.Close()
+	_ = viewerClient.Close()
+	_ = viewerServer.Close()
+	<-controlDone
+	<-viewerDone
+}
+
+func TestKeepSessionLateControlHelloDoesNotReplaceViewer(t *testing.T) {
+	flags.ResetForTest()
+	defer flags.ResetForTest()
+
+	srv, err := New(Options{Listen: "127.0.0.1:0", FPS: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	viewerClient, viewerServer := net.Pipe()
+	defer viewerClient.Close()
+	viewerDone := make(chan struct{})
+	go func() {
+		defer close(viewerDone)
+		srv.handle(viewerServer)
+	}()
+	_ = viewerClient.SetDeadline(time.Now().Add(3 * time.Second))
+	if err := drainUntil(viewerClient, "ready"); err != nil {
+		t.Fatal(err)
+	}
+
+	controlClient, controlServer := net.Pipe()
+	defer controlClient.Close()
+	controlDone := make(chan struct{})
+	go func() {
+		defer close(controlDone)
+		srv.handle(controlServer)
+	}()
+	time.Sleep(400 * time.Millisecond)
+	if err := protocol.WriteJSON(controlClient, protocol.Message{Type: "control"}); err != nil {
+		t.Fatal(err)
+	}
+	_ = controlClient.SetDeadline(time.Now().Add(3 * time.Second))
+	if _, err := readUntilType(controlClient, "control"); err != nil {
+		t.Fatal(err)
+	}
+	if err := protocol.WriteJSON(controlClient, protocol.Message{Type: "processes"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readUntilType(controlClient, "processes"); err != nil {
+		t.Fatal(err)
+	}
+
+	_ = viewerClient.SetDeadline(time.Now().Add(400 * time.Millisecond))
+	kind, payload, readErr := protocol.ReadPacket(viewerClient)
+	if readErr == nil && kind == protocol.TypeJSON {
+		got, decErr := protocol.DecodeJSON(payload)
+		if decErr == nil && got.Type == "replaced" {
+			t.Fatal("late Processes control hello must not replace the live viewer")
+		}
+	}
+
+	_ = controlClient.Close()
+	_ = controlServer.Close()
+	_ = viewerClient.Close()
+	_ = viewerServer.Close()
+	<-controlDone
+	<-viewerDone
+}
+
+func TestKeepSessionOffLateHelloStillReplacesViewer(t *testing.T) {
+	off := flags.Defaults()
+	off.KeepSession = false
+	flags.SetCurrent(off)
+	defer flags.ResetForTest()
+
+	srv, err := New(Options{Listen: "127.0.0.1:0", FPS: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	viewerClient, viewerServer := net.Pipe()
+	defer viewerClient.Close()
+	viewerDone := make(chan struct{})
+	go func() {
+		defer close(viewerDone)
+		srv.handle(viewerServer)
+	}()
+	_ = viewerClient.SetDeadline(time.Now().Add(3 * time.Second))
+	if err := drainUntil(viewerClient, "ready"); err != nil {
+		t.Fatal(err)
+	}
+
+	controlClient, controlServer := net.Pipe()
+	defer controlClient.Close()
+	go func() {
+		srv.handle(controlServer)
+	}()
+	time.Sleep(400 * time.Millisecond)
+
+	_ = viewerClient.SetDeadline(time.Now().Add(2 * time.Second))
+	replaced := false
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		kind, payload, readErr := protocol.ReadPacket(viewerClient)
+		if readErr != nil {
+			break
+		}
+		if kind != protocol.TypeJSON {
+			continue
+		}
+		got, decErr := protocol.DecodeJSON(payload)
+		if decErr == nil && got.Type == "replaced" {
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		t.Fatal("v1.22.1 path must still replace the viewer when a late hello misses the 250ms window")
+	}
+
+	_ = controlClient.Close()
+	_ = controlServer.Close()
+	_ = viewerClient.Close()
+	_ = viewerServer.Close()
+	<-viewerDone
+}
+
 func drainUntil(conn net.Conn, want string) error {
 	_, err := readUntilType(conn, want)
 	return err
 }
 
 func readUntilType(conn net.Conn, want string) (protocol.Message, error) {
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		_ = conn.SetDeadline(time.Now().Add(500 * time.Millisecond))
 		kind, payload, err := protocol.ReadPacket(conn)

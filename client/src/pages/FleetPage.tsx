@@ -8,18 +8,21 @@ import { useHosts } from "../components/HostContext";
 import { Lightbox } from "../components/Lightbox";
 import { LogView } from "../components/LogView";
 import { ProgressBanner } from "../components/ProgressBanner";
+import { FIXES_STAGES, LAN_SCAN_STAGES, SCREENSHOT_STAGES, StageLoader } from "../components/StageLoader";
+import { HeadlessOnboardModal } from "../components/HeadlessOnboardModal";
+import { LanDiscoveryPanel } from "../components/LanDiscoveryPanel";
+import { LanExpiryBadge } from "../components/LanExpiryBadge";
+import { RevokeSupportModal } from "../components/RevokeSupportModal";
+import { SetupScriptModal } from "../components/SetupScriptModal";
+import { useLanFleet } from "../components/useLanFleet";
 import { useRelay } from "../components/RelayContext";
 import { useSilent } from "../components/SilentContext";
 import { useToolsDock } from "../components/ToolsDockContext";
 import { withHostParam } from "../hostQuery";
 import { screenshotCacheUrl } from "../monitorLayout";
 import { clearRemoteVncCache, clearRemoteWebrtcCache } from "../remoteCache";
+import { formatLastCheck, formatLastSeen, formatLockPill } from "../fleetFormat";
 import { hostToInput, type CachedCapture, type DeviceIdentity, type FriendHost, type HostInput, type JobRecord, type MonitorLayout, type ZeroTierMember } from "../types";
-
-function formatSeen(value: string | null | undefined): string {
-  if (!value) return "Never";
-  return new Date(value).toLocaleString();
-}
 
 export function FleetPage() {
   const { hosts, visibleHosts, selected, setHost, reloadHosts } = useHosts();
@@ -32,28 +35,34 @@ export function FleetPage() {
   const [actionHost, setActionHost] = useState<FriendHost | null>(null);
   const [scanHost, setScanHost] = useState<FriendHost | null>(null);
   const [scanLines, setScanLines] = useState<string[]>([]);
-  const [scanStarted, setScanStarted] = useState<string | null>(null);
   const [scanRunning, setScanRunning] = useState(false);
   const [shotHost, setShotHost] = useState<FriendHost | null>(null);
   const [shots, setShots] = useState<string[]>([]);
   const [shotStatus, setShotStatus] = useState("");
-  const [shotStarted, setShotStarted] = useState<string | null>(null);
   const [shotRunning, setShotRunning] = useState(false);
   const [lightbox, setLightbox] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [discovering, setDiscovering] = useState(false);
   const [members, setMembers] = useState<ZeroTierMember[] | null>(null);
+  const [membersMessage, setMembersMessage] = useState<string | null>(null);
+  const [now, setNow] = useState(() => Date.now());
   const [compareHost, setCompareHost] = useState<FriendHost | null>(null);
   const [compareCache, setCompareCache] = useState<{ latest: CachedCapture | null; previous: CachedCapture | null } | null>(null);
   const [shotMeta, setShotMeta] = useState<MonitorLayout[]>([]);
   const [naOpen, setNaOpen] = useState(false);
   const [devices, setDevices] = useState<Record<string, DeviceIdentity>>({});
   const scanSource = useRef<EventSource | null>(null);
+  const lan = useLanFleet(hosts, reloadHosts);
 
   useEffect(() => {
     return () => {
       scanSource.current?.close();
     };
+  }, []);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 15_000);
+    return () => window.clearInterval(timer);
   }, []);
 
   const hiddenHosts = useMemo(() => hosts.filter((host) => host.hidden), [hosts]);
@@ -124,7 +133,6 @@ export function FleetPage() {
     setScanHost(host);
     setScanLines([]);
     setScanRunning(true);
-    setScanStarted(new Date().toISOString());
     const data = await api<{ job: JobRecord }>(`/api/hosts/${host.id}/scan`, { method: "POST" });
     scanSource.current?.close();
     const source = openEventSource(
@@ -148,7 +156,6 @@ export function FleetPage() {
     setShots([]);
     setShotMeta([]);
     setShotRunning(true);
-    setShotStarted(new Date().toISOString());
     setShotStatus("Capturing displays...");
     try {
       const data = await api<{ job: JobRecord }>(`/api/hosts/${host.id}/screenshot`, {
@@ -183,9 +190,13 @@ export function FleetPage() {
   const discover = async () => {
     setDiscovering(true);
     setError(null);
+    setMembersMessage(null);
     try {
-      const data = await api<{ members: ZeroTierMember[] }>("/api/zerotier/members");
+      const data = await api<{ configured?: boolean; members: ZeroTierMember[]; message?: string }>("/api/zerotier/members");
       setMembers(data.members);
+      if (data.configured === false) {
+        setMembersMessage(data.message || "Add your ZeroTier API token and Network ID in Settings to sync members.");
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -221,9 +232,18 @@ export function FleetPage() {
             {onlineCount}/{visibleHosts.length} online
           </p>
         </div>
-        <div className="flex flex-wrap gap-2">
+        <div className="flex min-w-0 max-w-full flex-wrap justify-end gap-2">
           <button className="btn" onClick={() => void refresh()} disabled={refreshing}>
             {refreshing ? "Refreshing..." : "Refresh Status"}
+          </button>
+          <button className="btn" onClick={() => void lan.scanLan()} disabled={lan.scanning}>
+            {lan.scanning ? "Scanning..." : "Scan LAN"}
+          </button>
+          <button className="btn" onClick={() => lan.setSetupOpen(true)}>
+            Setup Script (.bat)
+          </button>
+          <button className="btn" onClick={() => lan.openOnboard()}>
+            Headless Onboard
           </button>
           <button className="btn" onClick={() => void discover()} disabled={discovering}>
             {discovering ? "Discovering..." : "Sync / Discover from ZeroTier"}
@@ -235,7 +255,9 @@ export function FleetPage() {
       </div>
       <ProgressBanner active={refreshing} label="Probing SSH reachability for every PC" />
       <ProgressBanner active={discovering} label="Fetching authorized ZeroTier members" />
+      <StageLoader active={lan.scanning} stages={LAN_SCAN_STAGES} detail="Scanning the local subnet" />
       {error ? <p className="mb-3 text-sm text-[var(--danger)]">{error}</p> : null}
+      {lan.error ? <p className="mb-3 text-sm text-[var(--danger)]">{lan.error}</p> : null}
 
       {active ? (
         <div className="panel mb-4 p-4">
@@ -352,16 +374,29 @@ export function FleetPage() {
                       {host.status?.online ? `Online${host.status.latencyMs != null ? ` · ${Math.round(host.status.latencyMs)} ms` : ""}` : "Offline"}
                     </span>
                     {host.status?.activeRouteLabel ? <span className="badge">via {host.status.activeRouteLabel}</span> : null}
-                    {devices[host.id]?.locked === true ? <span className="badge">Locked</span> : null}
-                    {devices[host.id]?.locked === false ? <span className="badge">Unlocked</span> : null}
+                    {host.status?.leakWarning ? (
+                      <span className="badge" title={`DarkHelpDesk still owns ${host.status.leakWarning.owned} Session-0 process(es)`}>
+                        Process leak
+                      </span>
+                    ) : null}
+                    <LanExpiryBadge host={host} />
+                    {(() => {
+                      const locked = host.status?.locked ?? devices[host.id]?.locked;
+                      const pill = formatLockPill(locked, host.status?.lockStateChangedAt, now);
+                      return pill ? (
+                        <span className="badge" title={pill.title}>
+                          {pill.label}
+                        </span>
+                      ) : null;
+                    })()}
                     {devices[host.id]?.lidClosed === true ? <span className="badge">Lid Closed</span> : null}
                     {devices[host.id]?.displayOff === true && devices[host.id]?.lidClosed !== true ? <span className="badge">Display Off</span> : null}
                   </div>
                 </div>
                 <div className="mt-3 grid gap-1 text-sm text-[var(--muted)]">
                   <div>SSH user: {host.sshUsername}</div>
-                  <div>Last seen: {formatSeen(host.status?.lastSeen)}</div>
-                  <div>Last check: {formatSeen(host.status?.lastChecked)}</div>
+                  <div title={formatLastSeen(host, host.status, now).title}>Last seen: {formatLastSeen(host, host.status, now).text}</div>
+                  <div title={formatLastCheck(host.status?.lastChecked, now).title}>Last check: {formatLastCheck(host.status?.lastChecked, now).text}</div>
                   {host.notes ? <div>Notes: {host.notes}</div> : null}
                 </div>
                 <div className="mt-4 flex flex-wrap gap-2" onClick={(e) => e.stopPropagation()}>
@@ -373,6 +408,9 @@ export function FleetPage() {
                   </button>
                   <button className="btn btn-danger" onClick={() => void removeHost(host)}>
                     Remove
+                  </button>
+                  <button className="btn btn-danger" onClick={() => lan.setRevokeHost(host)}>
+                    Revoke / Uninstall
                   </button>
                 </div>
               </article>
@@ -413,12 +451,19 @@ export function FleetPage() {
         <div className="panel mt-4 p-4">
           <div className="mb-3 flex items-center justify-between">
             <h2 className="font-semibold">ZeroTier members</h2>
-            <button className="btn" onClick={() => setMembers(null)}>
+            <button
+              className="btn"
+              onClick={() => {
+                setMembers(null);
+                setMembersMessage(null);
+              }}
+            >
               Close
             </button>
           </div>
           <div className="space-y-2">
-            {members.filter((member) => member.zerotierIp).length === 0 ? (
+            {membersMessage ? <div className="text-sm text-[var(--muted)]">{membersMessage}</div> : null}
+            {!membersMessage && members.filter((member) => member.zerotierIp).length === 0 ? (
               <div className="text-sm text-[var(--muted)]">No authorized 10.241.x.x members were returned.</div>
             ) : null}
             {members
@@ -444,6 +489,18 @@ export function FleetPage() {
         </div>
       ) : null}
 
+      {lan.devices ? (
+        <LanDiscoveryPanel
+          devices={lan.devices}
+          timedOut={lan.timedOut}
+          sshUser={lan.sshUser}
+          onSshUser={lan.setSshUser}
+          onAdd={(device) => void lan.addLanHost(device)}
+          onHeadless={(device) => lan.openOnboard(`${device.ip}:22`, lan.sshUser)}
+          onClose={lan.closeDevices}
+        />
+      ) : null}
+
       {editing ? (
         <HostForm
           initial={editing === "new" || !editing.id ? (editing === "new" ? undefined : editing) : editing}
@@ -464,7 +521,7 @@ export function FleetPage() {
                 Close
               </button>
             </div>
-            <ProgressBanner active={scanRunning} label="Silent Scan running" startedAt={scanStarted} detail={scanLines.at(-1) ?? "Connecting over SSH"} />
+            <StageLoader active={scanRunning} stages={FIXES_STAGES} detail={scanLines.at(-1) ?? "Connecting over SSH"} />
             <LogView lines={scanLines} className="min-h-0 flex-1" />
           </div>
         </div>
@@ -484,7 +541,7 @@ export function FleetPage() {
                 Close
               </button>
             </div>
-            <ProgressBanner active={shotRunning} label="Grabbing silent multi-monitor screenshots" startedAt={shotStarted} detail={shotStatus} />
+            <StageLoader active={shotRunning} stages={SCREENSHOT_STAGES} detail={shotStatus} />
             <div className="mb-3">
               <button
                 className="btn"
@@ -562,6 +619,24 @@ export function FleetPage() {
       ) : null}
 
       {lightbox ? <Lightbox src={lightbox} onClose={() => setLightbox(null)} /> : null}
+      {lan.setupOpen ? <SetupScriptModal onClose={() => lan.setSetupOpen(false)} /> : null}
+      {lan.onboardOpen ? (
+        <HeadlessOnboardModal
+          initialTarget={lan.onboardTarget}
+          initialUsername={lan.onboardUsername}
+          sshKeyPath={lan.sshKeyPath}
+          onClose={lan.closeOnboard}
+          onLinked={reloadHosts}
+          onOpenConsole={(host) => {
+            setHost(host.id);
+            openDock("console");
+            lan.closeOnboard();
+          }}
+        />
+      ) : null}
+      {lan.revokeHost ? (
+        <RevokeSupportModal host={lan.revokeHost} onClose={() => lan.setRevokeHost(null)} onDone={reloadHosts} />
+      ) : null}
     </div>
   );
 }

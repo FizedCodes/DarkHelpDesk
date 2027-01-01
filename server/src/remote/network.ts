@@ -1,6 +1,6 @@
 import net from "node:net";
 import type { Client } from "ssh2";
-import { execCommand, powershellCommand } from "../ssh/client.js";
+import { cleanClixml, execCommand, powershellCommand } from "../ssh/client.js";
 import { readLabZeroTierPathRaw } from "../zerotier/lab-peers.js";
 import { withSftp, sftpWriteFile, sftpReadFile, sftpDelete } from "./sftp.js";
 import { buildNetworkVerdict, parseLinkSpeedMbps, parseWifiSignal, type RemoteDesktopReady } from "./verdict.js";
@@ -50,8 +50,6 @@ export const DEFAULT_SSH_PORT = 22;
 export const INSPECT_SCRIPT = `
 $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
-$watchdog = [System.Threading.Timer]::new({ [Environment]::Exit(124) }, $null, 25000, [System.Threading.Timeout]::Infinite)
-try {
 function Convert-LinkMbps([string]$Text) {
   if (-not $Text) { return '' }
   if ($Text -match '([0-9]+(?:\\.[0-9]+)?)\\s*Gbps') { return [string]([math]::Round([double]$matches[1] * 1000, 2)) }
@@ -175,9 +173,6 @@ if ($curlBytes -gt 0) {
     Write-Output 'INET_MBPS=fail'
   }
 }
-} finally {
-  if ($watchdog) { $watchdog.Dispose() }
-}
 `.trim();
 
 export function parseAdapterType(raw: string): "Wi-Fi" | "Ethernet" | "Unknown" {
@@ -278,7 +273,7 @@ export async function runNetworkCheck(
   const { latencyMs, jitterMs } = summarizeLatencySamples(samples);
   const sshMbps = await measureSftpThroughput(conn, options.lowData === true);
   const inspect = await execCommand(conn, powershellCommand(INSPECT_SCRIPT), { timeoutMs: 30_000 });
-  const raw = `${inspect.stdout}\n${inspect.stderr}`.trim();
+  const raw = cleanClixml(`${inspect.stdout}\n${inspect.stderr}`).trim();
   const adapterType = parseAdapterType(raw);
   const wifi = adapterType === "Wi-Fi" ? parseWifiSignal(raw) : { ssid: null, signalPercent: null, band: null, radio: null };
   const link = parseLinkSpeedMbps(raw);

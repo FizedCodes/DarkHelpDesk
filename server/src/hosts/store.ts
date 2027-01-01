@@ -54,6 +54,15 @@ export class HostStore {
     });
   }
 
+  async touchLastConnected(id: string, iso: string): Promise<FriendHost | undefined> {
+    return this.mutate((hosts) => {
+      const host = hosts.find((item) => item.id === id);
+      if (!host) return undefined;
+      host.lastConnectedAt = iso;
+      return host;
+    });
+  }
+
   async remove(id: string): Promise<void> {
     await this.mutate((hosts) => {
       const index = hosts.findIndex((host) => host.id === id);

@@ -7,6 +7,59 @@ import { sshBannerProbe } from "../hosts/probe.js";
 import { pathLabel, planRoutes, type RouteAttempt } from "./routes.js";
 import { sshKexAlgorithms } from "./kex.js";
 import { socks5Connect } from "./socks.js";
+import {
+  bindSshConnection,
+  HostChannelPool,
+  nextSshConnKey,
+  sshChannelContext,
+  sshConnectionBinding,
+  unbindSshConnection,
+  withChannelSlot,
+  type SshLane,
+} from "./channel-pool.js";
+import {
+  killRemoteRunScript,
+  leakWarningNeeded,
+  ORPHAN_REAPER_INTERVAL_MS,
+  ORPHAN_REAPER_RATE_LIMIT_MS,
+  ORPHAN_REAPER_SCRIPT,
+  ORPHAN_REAPER_TIMEOUT_MS,
+  parseOldCount,
+  parseOwnedCount,
+  parseReapedCount,
+  shouldTriggerOrphanReaper,
+} from "./reaper.js";
+import {
+  cachedRemoteTemp,
+  newPowerShellRunId,
+  openSftpRaw,
+  powershellFileCommand,
+  rememberRemoteTemp,
+  remoteScriptPath,
+  sftpMkdirIgnoreExists,
+  sftpUnlinkIgnore,
+  sftpWriteUtf8,
+} from "./ps-file.js";
+
+export {
+  HostChannelPool,
+  SSH_LONG_SLOTS,
+  SSH_LONG_WAIT_MS,
+  SSH_MAX_CONN_CHANNELS,
+  SSH_MAX_HOST_CHANNELS,
+  SSH_NORMAL_SLOTS,
+  SSH_PRIORITY_SLOTS,
+  SSH_QUICK_SLOTS,
+  SSH_QUICK_WAIT_MS,
+  SSH_RECOVERY_SLOTS,
+} from "./channel-pool.js";
+export {
+  ORPHAN_REAPER_INTERVAL_MS,
+  ORPHAN_REAPER_MIN_AGE_MS,
+  ORPHAN_REAPER_RATE_LIMIT_MS,
+  ORPHAN_REAPER_SCRIPT,
+  parseReapedCount,
+} from "./reaper.js";
 
 export type SshConnectStageId = "socks" | "handshake" | "auth" | "shell";
 
@@ -56,17 +109,51 @@ export interface ConnectOptions {
 const sshErrorLogAt = new Map<string, number>();
 const SSH_ERROR_LOG_GAP_MS = 5000;
 
-function logSessionError(target: SshTarget, err: Error): void {
+export interface SshConnLogState {
+  id: string;
+  closingIntentionally: boolean;
+}
+
+const sshConnLogState = new WeakMap<Client, SshConnLogState>();
+
+export function registerSshConnLog(conn: Client, id: string): SshConnLogState {
+  const state = { id, closingIntentionally: false };
+  sshConnLogState.set(conn, state);
+  return state;
+}
+
+export function markSshClosingIntentionally(conn: Client): void {
+  const state = sshConnLogState.get(conn);
+  if (state) state.closingIntentionally = true;
+}
+
+export function sshSessionErrorLogLevel(conn: Client | undefined, err: Error): "debug" | "warn" {
+  const state = conn ? sshConnLogState.get(conn) : undefined;
+  if (state?.closingIntentionally && /ECONNRESET|EPIPE|connection closed|socket hang up/i.test(err.message)) {
+    return "debug";
+  }
+  return "warn";
+}
+
+function logSessionError(target: SshTarget, err: Error, conn?: Client): void {
+  const state = conn ? sshConnLogState.get(conn) : undefined;
+  const connId = state?.id ?? "none";
+  if (sshSessionErrorLogLevel(conn, err) === "debug") {
+    console.debug(
+      `[${new Date().toISOString()}] [ssh] conn=${connId} ${target.username}@${target.host}:${target.port} idle close: ${err.message}`,
+    );
+    return;
+  }
   const key = `${target.username}@${target.host}:${target.port}:${err.message}`;
   const now = Date.now();
   if (now - (sshErrorLogAt.get(key) ?? 0) < SSH_ERROR_LOG_GAP_MS) return;
   sshErrorLogAt.set(key, now);
-  console.warn(`[${new Date().toISOString()}] [ssh] ${target.username}@${target.host}:${target.port} session error: ${err.message}`);
+  console.warn(`[${new Date().toISOString()}] [ssh] conn=${connId} ${target.username}@${target.host}:${target.port} session error: ${err.message}`);
 }
 
 /**
  * The client keeps a permanent 'error' listener for its whole life. ssh2 can
- * emit 'error' long after 'ready' (keepalive timeout when a friend PC drops,
+ * emit 'error' long after 'ready' (keepalive timeout when a remote PC drops,
  * ECONNRESET, a dead reverse tunnel), and an EventEmitter 'error' with no
  * listener crashes the whole Node process. After 'ready' the error ends just
  * this connection; ssh2 then emits 'close', which callers use for cleanup.
@@ -96,7 +183,7 @@ export function connectSsh(target: SshTarget, privateKey: Buffer, timeoutMs = 15
         reject(new SshError(err.message));
         return;
       }
-      (options.onSessionError ?? ((e: Error) => logSessionError(target, e)))(err);
+      (options.onSessionError ?? ((e: Error) => logSessionError(target, e, conn)))(err);
       conn.end();
     });
     conn.once("handshake", () => {
@@ -115,13 +202,21 @@ export function connectSsh(target: SshTarget, privateKey: Buffer, timeoutMs = 15
   });
 }
 
+export interface WithSshOptions {
+  /** High-priority lane: WebRTC, Console, user actions, orphan reaping. */
+  priority?: boolean;
+  /** Coalesce identical in-flight polls for the same host. */
+  dedupeKey?: string;
+}
+
 export async function withSsh<T>(
   host: FriendHost,
   fn: (conn: Client, route: SshRouteId) => Promise<T>,
   gateway?: SshGateway,
+  options?: WithSshOptions,
 ): Promise<T> {
   if (gateway) {
-    return gateway.withSsh(host, fn);
+    return gateway.withSsh(host, fn, options);
   }
   const key = await loadPrivateKey(host.sshKeyPath);
   const conn = await connectSsh(
@@ -138,10 +233,18 @@ export async function withSsh<T>(
 interface PooledSsh {
   hostId: string;
   conn: Client;
+  connKey: string;
   route: SshRouteId;
   refs: number;
   closed: boolean;
   idleTimer?: NodeJS.Timeout;
+}
+
+export interface HostLeakWarning {
+  hostId: string;
+  owned: number;
+  old: number;
+  at: string;
 }
 
 export const SSH_POOL_IDLE_MS = 30_000;
@@ -149,8 +252,37 @@ export const SSH_KEEPALIVE_INTERVAL_MS = 10_000;
 export const SSH_KEEPALIVE_COUNT_MAX = 6;
 
 export class SshGateway {
-  private readonly pool = new Map<string, PooledSsh>();
+  private readonly pool = new Map<string, PooledSsh[]>();
   private readonly pending = new Map<string, Promise<PooledSsh>>();
+  private readonly lanSeenAt = new Map<string, number>();
+  private readonly inflightPolls = new Map<string, Promise<unknown>>();
+  private readonly reapAt = new Map<string, number>();
+  private readonly reapInflight = new Map<string, Promise<void>>();
+  private readonly reapTimers = new Map<string, NodeJS.Timeout>();
+  private readonly leakWarnings = new Map<string, HostLeakWarning>();
+  private readonly liveConns = new Map<string, Set<Client>>();
+  readonly channels = new HostChannelPool();
+  private onConnected?: (host: FriendHost, conn: Client) => void;
+
+  leakWarning(hostId: string): HostLeakWarning | undefined {
+    return this.leakWarnings.get(hostId);
+  }
+
+  setOnConnected(hook: ((host: FriendHost, conn: Client) => void) | undefined): void {
+    this.onConnected = hook;
+  }
+
+  private noteLanSession(host: FriendHost, conn: Client): void {
+    if (host.connectionMode !== "lan" || !this.onConnected) return;
+    const now = Date.now();
+    if (now - (this.lanSeenAt.get(host.id) ?? 0) < 60_000) return;
+    this.lanSeenAt.set(host.id, now);
+    try {
+      this.onConnected(host, conn);
+    } catch {
+      // Sliding expiry must not fail the SSH session that triggered it.
+    }
+  }
 
   constructor(
     private readonly dashboard: DashboardStore,
@@ -168,8 +300,8 @@ export class SshGateway {
   }
 
   hasLiveConnection(hostId: string): boolean {
-    const pooled = this.pool.get(hostId);
-    return Boolean(pooled && !pooled.closed);
+    if ((this.pool.get(hostId) ?? []).some((pooled) => !pooled.closed)) return true;
+    return (this.liveConns.get(hostId)?.size ?? 0) > 0;
   }
 
   async resolveReachable(host: FriendHost): Promise<RouteAttempt> {
@@ -195,6 +327,10 @@ export class SshGateway {
       }
       try {
         const conn = await connectAttempt(attempt, host.sshUsername, key, this.connectTimeoutMs, onProgress);
+        this.bindConnection(host, conn, "long");
+        this.noteLanSession(host, conn);
+        this.scheduleReap(host);
+        this.armPeriodicReap(host);
         return {
           conn,
           route: attempt.id,
@@ -209,33 +345,184 @@ export class SshGateway {
     throw new SshError(`Unable to open SSH session to ${host.name}: ${errors.join("; ")}`);
   }
 
-  async withSsh<T>(host: FriendHost, fn: (conn: Client, route: SshRouteId) => Promise<T>): Promise<T> {
-    const pooled = await this.acquire(host);
+  async withSsh<T>(host: FriendHost, fn: (conn: Client, route: SshRouteId) => Promise<T>, options: WithSshOptions = {}): Promise<T> {
+    if (options.dedupeKey) {
+      const key = `${host.id}:${options.dedupeKey}`;
+      const existing = this.inflightPolls.get(key);
+      if (existing) return existing as Promise<T>;
+      const pending = this.runWithSsh(host, fn, options).finally(() => {
+        if (this.inflightPolls.get(key) === pending) this.inflightPolls.delete(key);
+      });
+      this.inflightPolls.set(key, pending);
+      return pending;
+    }
+    return this.runWithSsh(host, fn, options);
+  }
+
+  closePool(): void {
+    for (const list of this.pool.values()) {
+      for (const pooled of list) {
+        if (pooled.idleTimer) clearTimeout(pooled.idleTimer);
+        pooled.closed = true;
+        unbindSshConnection(pooled.conn);
+        pooled.conn.end();
+      }
+    }
+    this.pool.clear();
+    this.pending.clear();
+    this.inflightPolls.clear();
+    for (const timer of this.reapTimers.values()) clearInterval(timer);
+    this.reapTimers.clear();
+    this.channels.close();
+  }
+
+  scheduleReap(host: FriendHost): void {
+    void this.reapOrphans(host);
+  }
+
+  async reapOrphans(host: FriendHost): Promise<number> {
+    const inflight = this.reapInflight.get(host.id);
+    if (inflight) {
+      await inflight;
+      return 0;
+    }
+    const last = this.reapAt.get(host.id) ?? 0;
+    if (Date.now() - last < ORPHAN_REAPER_RATE_LIMIT_MS) return 0;
+    this.reapAt.set(host.id, Date.now());
+    const run = this.runReap(host);
+    this.reapInflight.set(host.id, run.then(() => undefined, () => undefined));
     try {
-      return await fn(pooled.conn, pooled.route);
+      return await run;
+    } finally {
+      this.reapInflight.delete(host.id);
+    }
+  }
+
+  private async runWithSsh<T>(
+    host: FriendHost,
+    fn: (conn: Client, route: SshRouteId) => Promise<T>,
+    options: WithSshOptions,
+  ): Promise<T> {
+    const lane: SshLane = options.priority ? "long" : "quick";
+    let pooled = await this.acquire(host, lane);
+    try {
+      return await sshChannelContext.run({ hostId: host.id, connKey: pooled.connKey, lane, pool: this.channels }, () =>
+        fn(pooled.conn, pooled.route),
+      );
+    } catch (err) {
+      if (shouldTriggerOrphanReaper(err)) this.scheduleReap(host);
+      if (!isChannelOpenFailure(err)) throw err;
+      this.dropPooled(pooled);
+      this.release(pooled);
+      pooled = await this.acquire(host, lane);
+      try {
+        return await sshChannelContext.run({ hostId: host.id, connKey: pooled.connKey, lane, pool: this.channels }, () =>
+          fn(pooled.conn, pooled.route),
+        );
+      } catch (retryErr) {
+        if (shouldTriggerOrphanReaper(retryErr)) this.scheduleReap(host);
+        if (isChannelOpenFailure(retryErr)) {
+          throw new SshError(`SSH channel open failed for ${host.name}; retry the action`);
+        }
+        throw retryErr;
+      }
     } finally {
       this.release(pooled);
     }
   }
 
-  closePool(): void {
-    for (const pooled of this.pool.values()) {
-      if (pooled.idleTimer) clearTimeout(pooled.idleTimer);
-      pooled.closed = true;
-      pooled.conn.end();
+  private async runReap(host: FriendHost): Promise<number> {
+    try {
+      const result = await this.withSsh(
+        host,
+        (conn) =>
+          execCommand(conn, powershellCommand(ORPHAN_REAPER_SCRIPT), {
+            timeoutMs: ORPHAN_REAPER_TIMEOUT_MS,
+            lane: "recovery",
+            reap: true,
+          }),
+        { priority: true },
+      );
+      const text = `${result.stdout}\n${result.stderr}`;
+      const reaped = parseReapedCount(text);
+      const owned = parseOwnedCount(text);
+      const old = parseOldCount(text);
+      if (reaped > 0) {
+        console.warn(
+          `[${new Date().toISOString()}] [ssh] reaped ${reaped} orphaned Session-0 PowerShell process(es) on ${host.name}`,
+        );
+      }
+      if (leakWarningNeeded(owned, old)) {
+        this.leakWarnings.set(host.id, { hostId: host.id, owned, old, at: new Date().toISOString() });
+        console.warn(
+          `[${new Date().toISOString()}] [ssh] leak guard: ${owned} DHD-owned process(es) on ${host.name} (${old} older than 3 min)`,
+        );
+      } else {
+        this.leakWarnings.delete(host.id);
+      }
+      return reaped;
+    } catch {
+      return 0;
     }
-    this.pool.clear();
-    this.pending.clear();
   }
 
-  private async acquire(host: FriendHost): Promise<PooledSsh> {
-    const existing = this.pool.get(host.id);
-    if (existing && !existing.closed) {
+  private bindConnection(host: FriendHost, conn: Client, lane: SshLane): string {
+    const connKey = nextSshConnKey();
+    bindSshConnection(conn, { hostId: host.id, connKey, lane, pool: this.channels });
+    const set = this.liveConns.get(host.id) ?? new Set<Client>();
+    set.add(conn);
+    this.liveConns.set(host.id, set);
+    conn.on("close", () => {
+      unbindSshConnection(conn);
+      const live = this.liveConns.get(host.id);
+      live?.delete(conn);
+      if (live && live.size === 0) this.liveConns.delete(host.id);
+    });
+    return connKey;
+  }
+
+  private armPeriodicReap(host: FriendHost): void {
+    if (this.reapTimers.has(host.id)) return;
+    const timer = setInterval(() => {
+      if (!this.hasLiveConnection(host.id)) {
+        clearInterval(timer);
+        this.reapTimers.delete(host.id);
+        return;
+      }
+      void this.reapOrphans(host);
+    }, ORPHAN_REAPER_INTERVAL_MS);
+    timer.unref?.();
+    this.reapTimers.set(host.id, timer);
+  }
+
+  private dropPooled(pooled: PooledSsh): void {
+    pooled.closed = true;
+    markSshClosingIntentionally(pooled.conn);
+    if (pooled.idleTimer) clearTimeout(pooled.idleTimer);
+    const list = (this.pool.get(pooled.hostId) ?? []).filter((item) => item !== pooled);
+    if (list.length > 0) this.pool.set(pooled.hostId, list);
+    else this.pool.delete(pooled.hostId);
+    unbindSshConnection(pooled.conn);
+    try {
+      pooled.conn.end();
+    } catch {
+      // The replacement connection is opened by the retry path.
+    }
+  }
+
+  private livePooled(hostId: string): PooledSsh[] {
+    return (this.pool.get(hostId) ?? []).filter((pooled) => !pooled.closed);
+  }
+
+  private async acquire(host: FriendHost, lane: SshLane = "quick"): Promise<PooledSsh> {
+    const existing = this.livePooled(host.id).find((pooled) => this.channels.hasCapacity(pooled.connKey, lane));
+    if (existing) {
       this.hold(existing);
+      this.noteLanSession(host, existing.conn);
       return existing;
     }
     const inflight = this.pending.get(host.id);
-    if (inflight) {
+    if (inflight && this.livePooled(host.id).length === 0) {
       const pooled = await inflight;
       if (!pooled.closed) {
         this.hold(pooled);
@@ -253,19 +540,27 @@ export class SshGateway {
 
   private async openPooled(host: FriendHost): Promise<PooledSsh> {
     const resolved = await this.connect(host);
+    const binding = sshConnectionBinding(resolved.conn);
     const pooled: PooledSsh = {
       hostId: host.id,
       conn: resolved.conn,
+      connKey: binding?.connKey ?? nextSshConnKey(),
       route: resolved.route,
       refs: 1,
       closed: false,
     };
+    registerSshConnLog(pooled.conn, pooled.connKey);
     resolved.conn.on("close", () => {
       pooled.closed = true;
       if (pooled.idleTimer) clearTimeout(pooled.idleTimer);
-      if (this.pool.get(host.id) === pooled) this.pool.delete(host.id);
+      const list = (this.pool.get(host.id) ?? []).filter((item) => item !== pooled);
+      if (list.length > 0) this.pool.set(host.id, list);
+      else this.pool.delete(host.id);
+      unbindSshConnection(resolved.conn);
     });
-    this.pool.set(host.id, pooled);
+    this.pool.set(host.id, [...this.livePooled(host.id), pooled]);
+    this.scheduleReap(host);
+    this.armPeriodicReap(host);
     return pooled;
   }
 
@@ -284,7 +579,11 @@ export class SshGateway {
     pooled.idleTimer = setTimeout(() => {
       if (pooled.refs > 0 || pooled.closed) return;
       pooled.closed = true;
-      if (this.pool.get(pooled.hostId) === pooled) this.pool.delete(pooled.hostId);
+      markSshClosingIntentionally(pooled.conn);
+      const list = (this.pool.get(pooled.hostId) ?? []).filter((item) => item !== pooled);
+      if (list.length > 0) this.pool.set(pooled.hostId, list);
+      else this.pool.delete(pooled.hostId);
+      console.debug(`[${new Date().toISOString()}] [ssh] conn=${pooled.connKey} idle pool close`);
       pooled.conn.end();
     }, this.poolIdleMs);
     pooled.idleTimer.unref?.();
@@ -295,11 +594,14 @@ export class SshGateway {
  * A command to run over `exec`, with an optional payload written to its stdin
  * and then EOF. Windows OpenSSH runs `exec` commands through `cmd.exe /c`,
  * which rejects command lines over 8,191 characters ("The command line is too
- * long."), so large payloads must travel over stdin, never the command line.
+ * long."), so large scripts are uploaded over SFTP and launched with -File.
  */
 export interface RemoteCommand {
   command: string;
   stdin?: string;
+  scriptBody?: string;
+  runId?: string;
+  remoteFile?: boolean;
 }
 
 export const CMD_EXE_MAX_COMMAND_LINE = 8191;
@@ -310,6 +612,19 @@ export interface ExecOptions {
   timeoutMs?: number;
   /** Receives the live channel, e.g. so a caller can cancel it. */
   onChannel?: (stream: ClientChannel) => void;
+  /** Use a reserved priority slot instead of a normal poll slot. */
+  priority?: boolean;
+  /** Explicit channel lane. Recovery is reserved for reaper/kill. */
+  lane?: SshLane;
+  /** Internal: orphan reaper must not trigger another reap. */
+  reap?: boolean;
+  /** Internal: skip remote tree-kill (used by the kill command itself). */
+  skipKill?: boolean;
+}
+
+export function isChannelOpenFailure(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : String(err);
+  return /Channel open failure/i.test(message);
 }
 
 /** Default cap for remote commands that do not set their own timeout. */
@@ -336,7 +651,7 @@ function runExec(
     if (cmd.command.length > MAX_REMOTE_COMMAND_LENGTH) {
       reject(
         new SshError(
-          `Remote command line is ${cmd.command.length} characters; Windows cmd.exe allows ${CMD_EXE_MAX_COMMAND_LINE}. Send large scripts over stdin.`,
+          `Remote command line is ${cmd.command.length} characters; Windows cmd.exe allows ${CMD_EXE_MAX_COMMAND_LINE}. Upload large scripts over SFTP.`,
         ),
       );
       return;
@@ -351,7 +666,29 @@ function runExec(
       conn.removeListener("close", onConnClose);
       fn();
     };
-    const onConnClose = () => finish(() => reject(new SshError("SSH connection closed before the remote command finished")));
+    const destroyChannel = () => {
+      if (!channel) return;
+      try {
+        channel.end();
+      } catch {
+        // Channel may already be gone after a drop.
+      }
+      try {
+        channel.close();
+      } catch {
+        // Channel may already be gone after a drop.
+      }
+      try {
+        (channel as ClientChannel & { destroy?: () => void }).destroy?.();
+      } catch {
+        // ssh2 Channel.destroy is optional.
+      }
+    };
+    const onConnClose = () =>
+      finish(() => {
+        destroyChannel();
+        reject(new SshError("SSH connection closed before the remote command finished"));
+      });
     conn.once("close", onConnClose);
     try {
       conn.exec(cmd.command, (err, stream) => {
@@ -360,13 +697,18 @@ function runExec(
           return;
         }
         channel = stream;
-        stream.on("error", (streamErr: Error) => finish(() => reject(new SshError(streamErr.message))));
+        stream.on("error", (streamErr: Error) =>
+          finish(() => {
+            destroyChannel();
+            reject(new SshError(streamErr.message));
+          }),
+        );
         stream.stderr.on("error", () => undefined);
         const timeoutMs = options.timeoutMs ?? DEFAULT_EXEC_TIMEOUT_MS;
         if (timeoutMs > 0) {
           timer = setTimeout(() => {
             finish(() => reject(new SshError(`Remote command timed out after ${timeoutMs} ms`)));
-            channel?.close();
+            destroyChannel();
           }, timeoutMs);
           timer.unref?.();
         }
@@ -382,22 +724,82 @@ function runExec(
   });
 }
 
+const inflightExec = new Map<string, Promise<{ stdout: string; stderr: string; code: number | null }>>();
+
 export async function execCommand(
   conn: Client,
   command: string | RemoteCommand,
   options: ExecOptions = {},
 ): Promise<{ stdout: string; stderr: string; code: number | null }> {
-  let stdout = "";
-  let stderr = "";
-  const { code } = await runExec(conn, command, options, (stream) => {
-    stream.on("data", (chunk: Buffer) => {
-      stdout += chunk.toString("utf8");
-    });
-    stream.stderr.on("data", (chunk: Buffer) => {
-      stderr += chunk.toString("utf8");
-    });
+  const ctx = sshChannelContext.getStore();
+  const dedupeKey =
+    ctx && !options.reap
+      ? `${ctx.hostId}:${typeof command === "string" ? command : `${command.command}\n${command.stdin ?? ""}`}`
+      : undefined;
+  if (dedupeKey) {
+    const existing = inflightExec.get(dedupeKey);
+    if (existing) return existing;
+  }
+  const lane: SshLane | undefined = options.lane ?? (options.priority ? "long" : undefined);
+  const pending = withChannelSlot(conn, lane, async () => {
+    const prepared = await prepareRemoteCommand(conn, command);
+    try {
+      let stdout = "";
+      let stderr = "";
+      const { code } = await runExec(conn, prepared.command, options, (stream) => {
+        stream.on("data", (chunk: Buffer) => {
+          stdout += chunk.toString("utf8");
+        });
+        stream.stderr.on("data", (chunk: Buffer) => {
+          stderr += chunk.toString("utf8");
+        });
+      });
+      return { stdout, stderr: cleanClixml(stderr), code };
+    } catch (err) {
+      if (!options.skipKill && prepared.runId && isTimeoutOrChannelError(err)) {
+        await killRemoteRun(conn, prepared.runId).catch(() => undefined);
+      }
+      throw err;
+    } finally {
+      if (prepared.remotePath) await deleteRemoteScript(conn, prepared.remotePath).catch(() => undefined);
+    }
   });
-  return { stdout, stderr, code };
+  if (!dedupeKey) return pending;
+  inflightExec.set(dedupeKey, pending);
+  try {
+    return await pending;
+  } finally {
+    if (inflightExec.get(dedupeKey) === pending) inflightExec.delete(dedupeKey);
+  }
+}
+
+const CLIXML_HEX = /_x([0-9A-Fa-f]{4})_/g;
+
+function decodeXmlEntities(text: string): string {
+  return text
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, "&");
+}
+
+/** Strip PowerShell CLIXML progress/error wrappers so `#< CLIXML` never reaches the UI. */
+export function cleanClixml(text: string): string {
+  if (!text) return "";
+  let value = text.replace(CLIXML_HEX, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
+  const errors: string[] = [];
+  const errorRe = /<S\s+S="Error">([\s\S]*?)<\/S>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = errorRe.exec(value))) {
+    errors.push(decodeXmlEntities(match[1] ?? ""));
+  }
+  if (errors.length > 0) {
+    return errors.join("").replace(/\r\n/g, "\n").trim();
+  }
+  value = value.replace(/#<\s*CLIXML\s*/gi, "");
+  value = value.replace(/<Objs\b[\s\S]*?<\/Objs>/gi, "");
+  return decodeXmlEntities(value).replace(/\r\n/g, "\n").trim();
 }
 
 export function execStream(
@@ -406,10 +808,28 @@ export function execStream(
   onLine: (line: string, stream: "stdout" | "stderr") => void,
   options: ExecOptions = {},
 ): Promise<{ code: number | null }> {
-  return runExec(conn, command, options, (stream) => {
-    attachLineReader(stream, "stdout", onLine);
-    attachLineReader(stream.stderr, "stderr", onLine);
+  const lane: SshLane | undefined = options.lane ?? (options.priority ? "long" : undefined);
+  return withChannelSlot(conn, lane, async () => {
+    const prepared = await prepareRemoteCommand(conn, command);
+    try {
+      return await runExec(conn, prepared.command, options, (stream) => {
+        attachLineReader(stream, "stdout", onLine);
+        attachLineReader(stream.stderr, "stderr", onLine);
+      });
+    } catch (err) {
+      if (!options.skipKill && prepared.runId && isTimeoutOrChannelError(err)) {
+        await killRemoteRun(conn, prepared.runId).catch(() => undefined);
+      }
+      throw err;
+    } finally {
+      if (prepared.remotePath) await deleteRemoteScript(conn, prepared.remotePath).catch(() => undefined);
+    }
   });
+}
+
+function isTimeoutOrChannelError(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : String(err);
+  return /timed out|connection closed|Channel open|Not connected|ECONNRESET/i.test(message);
 }
 
 function attachLineReader(
@@ -430,22 +850,53 @@ function attachLineReader(
   });
 }
 
+async function holdChannelSlot(conn: Client, lane: SshLane | undefined): Promise<() => void> {
+  const ctx = sshChannelContext.getStore();
+  const binding = sshConnectionBinding(conn);
+  const pool = ctx?.pool ?? binding?.pool;
+  const connKey = ctx?.connKey ?? binding?.connKey;
+  if (!pool || !connKey) return () => undefined;
+  const chosen = lane ?? ctx?.lane ?? binding?.lane ?? "quick";
+  return pool.acquire(connKey, chosen);
+}
+
+function releaseOnClose(stream: { on: (event: string, listener: () => void) => void }, release: () => void): void {
+  let released = false;
+  const done = () => {
+    if (released) return;
+    released = true;
+    release();
+  };
+  stream.on("close", done);
+  stream.on("end", done);
+}
+
 export function openShell(
   conn: Client,
   cols: number,
   rows: number,
 ): Promise<ClientChannel> {
-  return new Promise((resolve, reject) => {
-    conn.shell({ term: "xterm-256color", cols, rows }, (err, stream) => {
-      if (err) {
-        reject(new SshError(err.message));
-        return;
-      }
-      stream.on("error", () => undefined);
-      stream.stderr.on("error", () => undefined);
-      resolve(stream);
-    });
-  });
+  return (async () => {
+    const release = await holdChannelSlot(conn, "long");
+    try {
+      const stream = await new Promise<ClientChannel>((resolve, reject) => {
+        conn.shell({ term: "xterm-256color", cols, rows }, (err, channel) => {
+          if (err) {
+            reject(new SshError(err.message));
+            return;
+          }
+          channel.on("error", () => undefined);
+          channel.stderr.on("error", () => undefined);
+          resolve(channel);
+        });
+      });
+      releaseOnClose(stream, release);
+      return stream;
+    } catch (err) {
+      release();
+      throw err;
+    }
+  })();
 }
 
 /**
@@ -454,20 +905,30 @@ export function openShell(
  * host"); both become a rejected promise for this one tunnel only.
  */
 export function openForward(conn: Client, dstHost: string, dstPort: number, srcHost = "127.0.0.1"): Promise<ClientChannel> {
-  return new Promise((resolve, reject) => {
+  return (async () => {
+    const release = await holdChannelSlot(conn, "long");
     try {
-      conn.forwardOut(srcHost, 0, dstHost, dstPort, (err, stream) => {
-        if (err || !stream) {
-          reject(new SshError(err?.message ?? `Unable to open tunnel to ${dstHost}:${dstPort}`));
-          return;
+      const stream = await new Promise<ClientChannel>((resolve, reject) => {
+        try {
+          conn.forwardOut(srcHost, 0, dstHost, dstPort, (err, channel) => {
+            if (err || !channel) {
+              reject(new SshError(err?.message ?? `Unable to open tunnel to ${dstHost}:${dstPort}`));
+              return;
+            }
+            channel.on("error", () => undefined);
+            resolve(channel);
+          });
+        } catch (err) {
+          reject(new SshError(err instanceof Error ? err.message : String(err)));
         }
-        stream.on("error", () => undefined);
-        resolve(stream);
       });
+      releaseOnClose(stream, release);
+      return stream;
     } catch (err) {
-      reject(new SshError(err instanceof Error ? err.message : String(err)));
+      release();
+      throw err;
     }
-  });
+  })();
 }
 
 /**
@@ -495,16 +956,31 @@ export function isTransientSshError(err: unknown): boolean {
 }
 
 export function openSftp(conn: Client): Promise<SFTPWrapper> {
-  return new Promise((resolve, reject) => {
-    conn.sftp((err, sftp) => {
-      if (err) {
-        reject(new SshError(err.message));
-        return;
-      }
-      sftp.on("error", () => undefined);
-      resolve(sftp);
-    });
-  });
+  return (async () => {
+    const release = await holdChannelSlot(conn, "long");
+    try {
+      const sftp = await new Promise<SFTPWrapper>((resolve, reject) => {
+        conn.sftp((err, wrapper) => {
+          if (err) {
+            reject(new SshError(err.message));
+            return;
+          }
+          wrapper.on("error", () => undefined);
+          resolve(wrapper);
+        });
+      });
+      const originalEnd = sftp.end.bind(sftp);
+      sftp.end = (() => {
+        release();
+        return originalEnd();
+      }) as typeof sftp.end;
+      sftp.on("close", release);
+      return sftp;
+    } catch (err) {
+      release();
+      throw err;
+    }
+  })();
 }
 
 export function sftpReaddir(sftp: SFTPWrapper, remotePath: string): Promise<string[]> {
@@ -535,45 +1011,24 @@ export function encodePowerShell(script: string): string {
   return Buffer.from(script, "utf16le").toString("base64");
 }
 
-/**
- * Fixed stdin loader: reads the whole of stdin (base64 UTF-16LE, so it is
- * immune to the console code page and CRLF translation), then runs it as one
- * script block. Running it as a block (rather than `-Command -`, which feeds
- * stdin line by line like an interactive prompt) keeps multi-line statements,
- * `else` on its own line, here-strings, `throw` (exit 1) and `exit N` intact.
- */
-/** Kill Session 0 powershell.exe if stdin never reaches EOF after a dropped SSH call. */
-export const POWERSHELL_STDIN_WATCHDOG_MS = 20_000;
+/** UTF-16LE base64 payloads at or under this size go on the command line. */
+export const POWERSHELL_DIRECT_B64_LIMIT = 6000;
 
-export const POWERSHELL_STDIN_LOADER =
-  `$dhdStdinWatchdog = New-Object System.Threading.Timer([System.Threading.TimerCallback]{ [Environment]::Exit(124) }, $null, ${POWERSHELL_STDIN_WATCHDOG_MS}, -1)
-try {
-  $d=[Console]::In.ReadToEnd() -replace '\\s',''
-} finally {
-  if ($dhdStdinWatchdog) { $dhdStdinWatchdog.Dispose() }
-}
-& ([ScriptBlock]::Create([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($d))))`;
-
-const POWERSHELL_LOADER_COMMAND = `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -OutputFormat Text -EncodedCommand ${encodePowerShell(POWERSHELL_STDIN_LOADER)}`;
+const POWERSHELL_DIRECT_PREFIX =
+  "powershell.exe -InputFormat None -NoProfile -NonInteractive -ExecutionPolicy Bypass -OutputFormat Text -EncodedCommand ";
 
 /**
- * Runs a PowerShell script of any size over `exec` without a temp file: the
- * command line is the short, constant loader (also safe when the remote
- * default shell is PowerShell, since it contains no quotes or `$` to expand)
- * and the script itself is streamed over stdin. Runs in the SSH session, so it
- * never creates a window on the friend's desktop.
+ * Runs a PowerShell script over `exec`. Short scripts go straight on
+ * `-EncodedCommand` with stdin closed immediately. Larger scripts are uploaded
+ * over SFTP to `%TEMP%\dhd\DHD-<id>.ps1` and launched with `-File`.
  */
 export const DEFAULT_POWERSHELL_WATCHDOG_MS = 65_000;
 
-export function wrapPowerShellWatchdog(script: string, watchdogMs = DEFAULT_POWERSHELL_WATCHDOG_MS): string {
-  const ms = Number.isFinite(watchdogMs) && watchdogMs > 0 ? Math.round(watchdogMs) : DEFAULT_POWERSHELL_WATCHDOG_MS;
-  const { paramBlock, body } = splitPowerShellParamBlock(script);
-  return `${paramBlock}$dhdUniversalWatchdog = New-Object System.Threading.Timer([System.Threading.TimerCallback]{ [Environment]::Exit(124) }, $null, ${ms}, -1)
-try {
-${body}
-} finally {
-  if ($dhdUniversalWatchdog) { $dhdUniversalWatchdog.Dispose() }
-}`;
+export function wrapPowerShellWatchdog(script: string, _watchdogMs = DEFAULT_POWERSHELL_WATCHDOG_MS): string {
+  // Node-side execCommand timeout kills the SSH child. Never register a
+  // PowerShell ScriptBlock on a .NET timer thread (Windows PowerShell 5.1
+  // throws PSInvalidOperation in ScriptBlock.GetContextFromTLS).
+  return script;
 }
 
 export function powershellWatchdogMs(timeoutMs: number): number {
@@ -581,34 +1036,91 @@ export function powershellWatchdogMs(timeoutMs: number): number {
 }
 
 export function powershellCommand(script: string, options: { watchdogMs?: number } = {}): RemoteCommand {
-  return { command: POWERSHELL_LOADER_COMMAND, stdin: `${encodePowerShell(wrapPowerShellWatchdog(script, options.watchdogMs))}\n` };
-}
-
-function splitPowerShellParamBlock(script: string): { paramBlock: string; body: string } {
-  const match = script.match(/^\s*param\s*\(/i);
-  if (!match || match.index === undefined) return { paramBlock: "", body: script };
-  const start = match.index + match[0].length - 1;
-  let depth = 0;
-  for (let i = start; i < script.length; i += 1) {
-    const ch = script[i];
-    if (ch === "(") depth += 1;
-    else if (ch === ")") {
-      depth -= 1;
-      if (depth === 0) {
-        const end = i + 1;
-        const newline = script[end] === "\r" && script[end + 1] === "\n" ? 2 : script[end] === "\n" ? 1 : 0;
-        return {
-          paramBlock: `${script.slice(0, end + newline).replace(/^\s*/, "")}\n`,
-          body: script.slice(end + newline),
-        };
-      }
-    }
+  const runId = newPowerShellRunId();
+  const body = wrapPowerShellWatchdog(script, options.watchdogMs);
+  const encoded = encodePowerShell(body);
+  const direct = `${POWERSHELL_DIRECT_PREFIX}${encoded}`;
+  if (encoded.length <= POWERSHELL_DIRECT_B64_LIMIT && direct.length <= MAX_REMOTE_COMMAND_LENGTH) {
+    return { command: `cmd.exe /c "title ${runId}&& ${direct}"`, runId };
   }
-  return { paramBlock: "", body: script };
+  const fileName = `${runId}.ps1`;
+  return {
+    command: powershellFileCommand(`%TEMP%\\dhd\\${fileName}`),
+    scriptBody: body,
+    runId,
+    remoteFile: true,
+  };
 }
 
 export function decodePowerShellStdin(stdin: string): string {
   return Buffer.from(stdin.replace(/\s/g, ""), "base64").toString("utf16le");
+}
+
+export function decodeRemotePowerShell(command: string | RemoteCommand, stdin = ""): string {
+  const remote = typeof command === "string" ? { command, stdin } : command;
+  if (remote.scriptBody) return remote.scriptBody;
+  const match = remote.command.match(/-EncodedCommand ([A-Za-z0-9+/=]+)/);
+  if (!match) return remote.command;
+  return Buffer.from(match[1], "base64").toString("utf16le");
+}
+
+async function resolveRemoteTemp(conn: Client): Promise<string> {
+  const cached = cachedRemoteTemp(conn);
+  if (cached) return cached;
+  let stdout = "";
+  await runExec(conn, powershellCommand("Write-Output $env:TEMP"), { timeoutMs: 15_000, skipKill: true }, (stream) => {
+    stream.on("data", (chunk: Buffer) => {
+      stdout += chunk.toString("utf8");
+    });
+  });
+  const temp = stdout
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => /^[A-Za-z]:\\/.test(line));
+  if (!temp) throw new SshError("Unable to resolve remote %TEMP% for script upload");
+  rememberRemoteTemp(conn, temp);
+  return temp;
+}
+
+async function prepareRemoteCommand(
+  conn: Client,
+  input: string | RemoteCommand,
+): Promise<{ command: string | RemoteCommand; runId?: string; remotePath?: string }> {
+  const remote = toRemoteCommand(input);
+  if (!remote.remoteFile || !remote.scriptBody || !remote.runId) {
+    return { command: remote, runId: remote.runId };
+  }
+  const temp = await resolveRemoteTemp(conn);
+  const dir = `${temp.replace(/[\\/]+$/, "")}\\dhd`;
+  const remotePath = remoteScriptPath(temp, `${remote.runId}.ps1`);
+  const sftp = await openSftpRaw(conn);
+  try {
+    await sftpMkdirIgnoreExists(sftp, dir);
+    await sftpWriteUtf8(sftp, remotePath, remote.scriptBody);
+  } finally {
+    sftp.end();
+  }
+  return { command: { command: powershellFileCommand(remotePath) }, runId: remote.runId, remotePath };
+}
+
+async function deleteRemoteScript(conn: Client, remotePath: string): Promise<void> {
+  const sftp = await openSftpRaw(conn);
+  try {
+    await sftpUnlinkIgnore(sftp, remotePath);
+  } finally {
+    sftp.end();
+  }
+}
+
+async function killRemoteRun(conn: Client, runId: string): Promise<void> {
+  await withChannelSlot(conn, "recovery", async () => {
+    await runExec(
+      conn,
+      powershellCommand(killRemoteRunScript(runId)),
+      { timeoutMs: 15_000, skipKill: true, reap: true, lane: "recovery" },
+      () => undefined,
+    );
+  });
 }
 
 export function describeAttempt(attempt: RouteAttempt): string {

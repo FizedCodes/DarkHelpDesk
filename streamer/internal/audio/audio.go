@@ -10,9 +10,45 @@ type Capturer interface {
 	CloseMic()
 	SetApp(pid int, volume int, muted bool) error
 	SetMicBoost(boost bool)
+	SetVoiceFX(agc bool, duck bool)
+	SetVoiceIsolation(enabled bool)
+	SetVoiceIsolationMode(mode string)
+	SetNoiseAwareAGC(enabled bool)
+	Peaks() (desktop int, mic int)
 	DetectedMic() string
 	ReadPCM(captureMic bool, micDevice string, micVolume int, master int, muted bool) ([]int16, error)
 	Close()
+}
+
+// AudioCounter is optional capture-side jitter accounting.
+type AudioCounter interface {
+	AudioCounters() (underruns int, concealed int, bufferMs int)
+}
+
+// ChunkReader emits every complete 20 ms chunk accumulated since the last tick.
+type ChunkReader interface {
+	ReadPCMChunks(captureMic bool, micDevice string, micVolume int, master int, muted bool) ([][]int16, error)
+}
+
+// SplitChunk is one 20 ms desktop chunk and the matching processed mic chunk.
+type SplitChunk struct {
+	Desktop []int16
+	Mic     []int16
+}
+
+// SplitChunkReader emits desktop and mic separately so the viewer can process the mic alone.
+type SplitChunkReader interface {
+	ReadSplitChunks(captureMic bool, micDevice string, micVolume int, master int, muted bool) ([]SplitChunk, error)
+}
+
+// CaptureStatsReporter exposes the 10 s mic/desktop health counters.
+type CaptureStatsReporter interface {
+	CaptureStats() *CaptureStats
+}
+
+// MicController applies capture on/off without waiting for the next mixer snapshot.
+type MicController interface {
+	SetCaptureMic(on bool)
 }
 
 func Open() (Capturer, error) { return openPlatform() }

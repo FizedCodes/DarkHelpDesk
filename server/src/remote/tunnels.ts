@@ -28,8 +28,11 @@ export const MAX_TUNNEL_FORWARDS = 8;
 export interface LiveTunnel extends TunnelRecord {
   server: net.Server;
   conn: Client;
+  host: FriendHost;
   idleTimer: NodeJS.Timeout;
   activeForwards: number;
+  reconnecting?: Promise<Client>;
+  replacing?: boolean;
 }
 
 export function isPrivateOrLocalIp(ip: string): boolean {
@@ -121,7 +124,7 @@ export class TunnelManager {
             released = true;
             this.endForward(id);
           };
-          openForward(resolved.conn, target.targetIp, target.targetPort).then(
+          this.ensureConn(id).then((conn) => openForward(conn, target.targetIp, target.targetPort)).then(
             (stream) => {
               if (socket.destroyed) {
                 stream.close();
@@ -163,10 +166,20 @@ export class TunnelManager {
     }
     server.on("error", (err) => console.warn(`[tunnel] listener error: ${err.message}`));
     let connClosed = false;
-    resolved.conn.on("close", () => {
-      connClosed = true;
-      void this.close(id);
-    });
+    const watchClose = (conn: Client) => {
+      conn.on("close", () => {
+        const live = this.tunnels.get(id);
+        if (!live || live.conn !== conn) {
+          if (!this.tunnels.has(id)) connClosed = true;
+          return;
+        }
+        if (live.replacing) return;
+        void this.reconnect(id).catch((err: unknown) => {
+          console.warn(`[tunnel] reconnect failed ${id}: ${err instanceof Error ? err.message : String(err)}`);
+        });
+      });
+    };
+    watchClose(resolved.conn);
 
     const now = new Date().toISOString();
     const displayHost = httpPreview ? "0.0.0.0" : this.bindHost === "0.0.0.0" ? "127.0.0.1" : this.bindHost;
@@ -188,6 +201,7 @@ export class TunnelManager {
       status: "active",
       server,
       conn: resolved.conn,
+      host,
       idleTimer: setTimeout(() => void this.close(id), this.idleMs),
       activeForwards: 0,
     };
@@ -204,6 +218,51 @@ export class TunnelManager {
     }
     this.tunnels.set(id, live);
     return publicTunnel(live);
+  }
+
+  async ensureConn(id: string): Promise<Client> {
+    const tunnel = this.tunnels.get(id);
+    if (!tunnel) throw new SshError("Tunnel not found");
+    if (tunnel.conn) return tunnel.conn;
+    return this.reconnect(id);
+  }
+
+  async reconnect(id: string): Promise<Client> {
+    const tunnel = this.tunnels.get(id);
+    if (!tunnel) throw new SshError("Tunnel not found");
+    if (tunnel.reconnecting) return tunnel.reconnecting;
+    const work = (async () => {
+      tunnel.replacing = true;
+      try {
+        tunnel.conn.end();
+      } catch {
+        // Previous connection is already gone.
+      }
+      const resolved = await this.ssh.connect(tunnel.host);
+      if (!this.tunnels.has(id)) {
+        resolved.conn.end();
+        throw new SshError("Tunnel closed during reconnect");
+      }
+      tunnel.conn = resolved.conn;
+      tunnel.replacing = false;
+      resolved.conn.on("close", () => {
+        const live = this.tunnels.get(id);
+        if (!live || live.conn !== resolved.conn) return;
+        if (live.replacing) return;
+        void this.reconnect(id).catch((err: unknown) => {
+          console.warn(`[tunnel] reconnect failed ${id}: ${err instanceof Error ? err.message : String(err)}`);
+        });
+      });
+      return resolved.conn;
+    })().finally(() => {
+      const live = this.tunnels.get(id);
+      if (live) {
+        live.reconnecting = undefined;
+        live.replacing = false;
+      }
+    });
+    tunnel.reconnecting = work;
+    return work;
   }
 
   async close(id: string): Promise<void> {

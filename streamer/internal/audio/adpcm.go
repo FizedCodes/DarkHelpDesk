@@ -107,9 +107,39 @@ func readState(payload []byte, offset int) (adpcmState, bool) {
 	return adpcmState{pred: pred, index: clampIndex(int(payload[offset+2]))}, true
 }
 
+// ADPCMEncoder carries IMA step index across packets so packet starts stay continuous.
+// Each packet still stores the predictor and step index, so a dropped packet does not
+// break the next one.
+type ADPCMEncoder struct {
+	index []int
+}
+
+func NewADPCMEncoder() *ADPCMEncoder {
+	return &ADPCMEncoder{}
+}
+
+func (e *ADPCMEncoder) Reset() {
+	if e == nil {
+		return
+	}
+	e.index = nil
+}
+
 // FrameADPCM encodes one self-contained IMA ADPCM packet.
 // Layout: [sampleRate:4][channels:1][leftState:3][rightState:3 if stereo][nibbles...]
 func FrameADPCM(sampleRate, channels int, samples []int16) []byte {
+	return frameADPCM(sampleRate, channels, samples, nil)
+}
+
+// Encode frames one packet and keeps the ending step index for the next packet.
+func (e *ADPCMEncoder) Encode(sampleRate, channels int, samples []int16) []byte {
+	if e == nil {
+		return FrameADPCM(sampleRate, channels, samples)
+	}
+	return frameADPCM(sampleRate, channels, samples, e)
+}
+
+func frameADPCM(sampleRate, channels int, samples []int16, carry *ADPCMEncoder) []byte {
 	if channels != 1 && channels != 2 {
 		channels = 2
 	}
@@ -132,7 +162,11 @@ func FrameADPCM(sampleRate, channels int, samples []int16) []byte {
 
 	states := make([]adpcmState, channels)
 	for ch := 0; ch < channels; ch++ {
-		states[ch] = adpcmState{pred: int(samples[ch]), index: 0}
+		index := 0
+		if carry != nil && ch < len(carry.index) {
+			index = clampIndex(carry.index[ch])
+		}
+		states[ch] = adpcmState{pred: int(samples[ch]), index: index}
 		copy(out[5+ch*3:], appendState(nil, states[ch]))
 	}
 
@@ -147,6 +181,12 @@ func FrameADPCM(sampleRate, channels int, samples []int16) []byte {
 				packed[nibbleAt/2] |= nibble << 4
 			}
 			nibbleAt++
+		}
+	}
+	if carry != nil {
+		carry.index = make([]int, channels)
+		for ch := 0; ch < channels; ch++ {
+			carry.index[ch] = states[ch].index
 		}
 	}
 	return out

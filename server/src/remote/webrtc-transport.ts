@@ -2,7 +2,8 @@ export const CHUNK_MAGIC = "DHC1";
 export const CHUNK_THRESHOLD = 64 * 1024;
 export const CHUNK_PAYLOAD = 60 * 1024;
 export const WS_FALLBACK_MS = 4500;
-export const VIEWER_TIMEOUT_MS = 18000;
+export const VIEWER_TIMEOUT_MS = 12000;
+export const FIRST_FRAME_KEYFRAME_MS = 4000;
 
 export const MediaKind = {
   json: 1,
@@ -11,6 +12,10 @@ export const MediaKind = {
   video: 4,
   videoH264: 5,
   audioADPCM: 6,
+  videoH264Monitor: 7,
+  jpegMonitor: 8,
+  micAudio: 9,
+  micADPCM: 10,
 } as const;
 
 export interface MediaFrame {
@@ -53,6 +58,8 @@ export class ChunkAssembler {
     if (!isChunkPacket(data)) {
       if (data[0] === MediaKind.audio) return { kind: MediaKind.audio, payload: data.subarray(1) };
       if (data[0] === MediaKind.audioADPCM) return { kind: MediaKind.audioADPCM, payload: data.subarray(1) };
+      if (data[0] === MediaKind.micAudio) return { kind: MediaKind.micAudio, payload: data.subarray(1) };
+      if (data[0] === MediaKind.micADPCM) return { kind: MediaKind.micADPCM, payload: data.subarray(1) };
       return { kind: MediaKind.jpeg, payload: data };
     }
     const kind = data[4] ?? MediaKind.jpeg;

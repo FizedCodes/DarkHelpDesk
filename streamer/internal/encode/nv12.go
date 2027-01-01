@@ -225,6 +225,48 @@ func AnnexBHasIDRWithParameterSets(data []byte) bool {
 
 func annexBStartCode() []byte { return []byte{0, 0, 0, 1} }
 
+// SequenceHeaderParameterSets reads SPS/PPS from MF_MT_MPEG_SEQUENCE_HEADER.
+// NVENC and some other MFTs publish parameter sets there, or as an AVC
+// decoder configuration record, instead of repeating them in every IDR sample.
+func SequenceHeaderParameterSets(header []byte) (sps, pps []byte) {
+	if len(header) == 0 {
+		return nil, nil
+	}
+	if sps, pps = AnnexBParameterSets(header); len(sps) > 0 && len(pps) > 0 {
+		return sps, pps
+	}
+	if len(header) < 7 || header[0] != 1 {
+		return nil, nil
+	}
+	i := 5
+	nSPS := int(header[i] & 0x1f)
+	i++
+	for n := 0; n < nSPS && i+2 <= len(header); n++ {
+		size := int(header[i])<<8 | int(header[i+1])
+		i += 2
+		if size <= 0 || i+size > len(header) {
+			return nil, nil
+		}
+		sps = append([]byte(nil), header[i:i+size]...)
+		i += size
+	}
+	if i >= len(header) {
+		return sps, nil
+	}
+	nPPS := int(header[i])
+	i++
+	for n := 0; n < nPPS && i+2 <= len(header); n++ {
+		size := int(header[i])<<8 | int(header[i+1])
+		i += 2
+		if size <= 0 || i+size > len(header) {
+			return sps, nil
+		}
+		pps = append([]byte(nil), header[i:i+size]...)
+		i += size
+	}
+	return sps, pps
+}
+
 func PrependAnnexBParameterSets(annex, sps, pps []byte) []byte {
 	if AnnexBHasIDRWithParameterSets(annex) || len(sps) == 0 || len(pps) == 0 {
 		return annex
@@ -250,8 +292,13 @@ func clampSlider(slider int) int {
 
 // BitrateForQuality maps the Remote Desktop 1-9 slider onto an H.264 target bitrate.
 // width is the encoded frame width after viewport scaling; composites wider than
-// 1920px get 1.5x headroom for dual-monitor motion.
+// 1920px get modest dual-monitor headroom without WAN-choking peaks.
 func BitrateForQuality(slider int, lowData bool, width int) int {
+	return BitrateForQualityScaled(slider, lowData, width, 1)
+}
+
+// BitrateForQualityScaled applies congestion backpressure on top of the quality slider.
+func BitrateForQualityScaled(slider int, lowData bool, width int, scale float64) int {
 	slider = clampSlider(slider)
 	bitrate := 4_500_000
 	switch slider {
@@ -275,9 +322,12 @@ func BitrateForQuality(slider int, lowData bool, width int) int {
 		bitrate = 16_000_000
 	}
 	if width > 1920 {
-		bitrate = bitrate * 3 / 2
+		bitrate = bitrate * 5 / 4
 	}
-	cap := 24_000_000
+	cap := 16_000_000
+	if width > 1920 && cap > 12_000_000 {
+		cap = 12_000_000
+	}
 	if lowData {
 		cap = 1_800_000
 		if width > 1920 {
@@ -287,7 +337,69 @@ func BitrateForQuality(slider int, lowData bool, width int) int {
 	if bitrate > cap {
 		bitrate = cap
 	}
+	if scale <= 0 {
+		scale = 1
+	}
+	if scale < 1 {
+		bitrate = int(float64(bitrate) * scale)
+	}
+	floor := QualityBitrateFloor(slider, lowData)
+	if bitrate < floor {
+		bitrate = floor
+	}
+	if bitrate > cap {
+		bitrate = cap
+	}
 	return bitrate
+}
+
+// QualityBitrateFloor is the lowest encoder target for the quality slider.
+// Quality 6 keeps about 3 Mbps so 1080p text stays readable after ABR or a tile share.
+func QualityBitrateFloor(slider int, lowData bool) int {
+	slider = clampSlider(slider)
+	floors := [...]int{0, 800_000, 1_200_000, 1_600_000, 2_000_000, 2_500_000, 3_000_000, 4_000_000, 5_000_000, 6_000_000}
+	floor := floors[slider]
+	if lowData {
+		cap := 1_800_000
+		if floor > cap {
+			floor = cap
+		}
+		low := 400_000 + slider*80_000
+		if low < floor {
+			floor = low
+		}
+	}
+	return floor
+}
+
+// BackgroundBitrateFloor is the lowest target for a non-priority tile.
+func BackgroundBitrateFloor(slider int, lowData bool) int {
+	floor := QualityBitrateFloor(slider, lowData) * 2 / 5
+	if lowData {
+		if floor < 300_000 {
+			return 300_000
+		}
+		return floor
+	}
+	if floor < 1_200_000 {
+		return 1_200_000
+	}
+	return floor
+}
+
+// MaxQPForQuality caps H.264 QP so static text stays sharp. Lower is sharper.
+func MaxQPForQuality(slider int) int {
+	slider = clampSlider(slider)
+	switch {
+	case slider >= 8:
+		return 24
+	case slider >= 6:
+		return 28
+	case slider >= 4:
+		return 32
+	default:
+		return 36
+	}
 }
 
 // QualityVsSpeed maps the 1-9 slider onto AVEncCommonQualityVsSpeed.
@@ -306,10 +418,10 @@ func QualityVsSpeed(slider int) int {
 }
 
 // ClampFPS keeps the Remote Desktop capture/encode rate inside 5..60.
-// A missing or zero value defaults to 30 FPS.
+// A missing or zero value defaults to 60 FPS.
 func ClampFPS(fps int) int {
 	if fps <= 0 {
-		return 30
+		return 60
 	}
 	if fps < 5 {
 		return 5
@@ -328,9 +440,9 @@ func FrameDurationHNS(fps int) int64 {
 
 // MaxBitRateForTarget returns the PeakConstrainedVBR peak bitrate.
 func MaxBitRateForTarget(bitrate int) int {
-	peak := bitrate * 2
-	if peak > 32_000_000 {
-		return 32_000_000
+	peak := bitrate * 3 / 2
+	if peak > 16_000_000 {
+		return 16_000_000
 	}
 	if peak < 1 {
 		return 1
@@ -338,20 +450,51 @@ func MaxBitRateForTarget(bitrate int) int {
 	return peak
 }
 
-// ViewportMaxWidth keeps low-quality All views near 1920px and lets high quality
+// ViewportMaxWidth keeps low-quality All views readable and lets higher quality
 // keep more of a dual-monitor composite, still even and within H.264 limits.
 func ViewportMaxWidth(quality int, lowData bool) int {
+	return ViewportMaxWidthSharp(quality, lowData, false)
+}
+
+// ViewportMaxWidthSharp raises the All-displays cap when Sharp Text is enabled.
+func ViewportMaxWidthSharp(quality int, lowData bool, sharp bool) int {
 	if lowData {
 		return 1920
 	}
 	quality = clampSlider(quality)
+	width := 3840
 	switch {
-	case quality <= 3:
-		return 1920
+	case quality <= 2:
+		width = 1920
+	case quality <= 4:
+		width = 2560
 	case quality <= 6:
+		width = 3072
+	}
+	if sharp {
+		switch {
+		case width < 2560:
+			width = 2560
+		case width < 3072:
+			width = 3072
+		default:
+			width = 3840
+		}
+	}
+	return width
+}
+
+// NextH264MaxWidth steps a failed dual-monitor encode down before JPEG fallback.
+func NextH264MaxWidth(width int) int {
+	switch {
+	case width > 3072:
+		return 3072
+	case width > 2560:
 		return 2560
+	case width > 1920:
+		return 1920
 	default:
-		return 3840
+		return width
 	}
 }
 

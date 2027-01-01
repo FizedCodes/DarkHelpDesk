@@ -24,6 +24,17 @@ type encodeCall struct {
 	bgra                   []byte
 	keyframe               bool
 	close                  bool
+	setFPS                 bool
+	fps                    int
+	setScale               bool
+	scale                  float64
+	bind                   bool
+	luid                   uint64
+	vendor                 uint32
+	captured               bool
+	texture                uintptr
+	device                 uintptr
+	needScale              bool
 	reply                  chan encodeResult
 }
 
@@ -71,6 +82,30 @@ func (e *threadEncoder) loop(open func() (Encoder, error), ready chan error) {
 			call.reply <- encodeResult{}
 			continue
 		}
+		if call.setFPS {
+			setEncoderFPS(inner, call.fps)
+			call.reply <- encodeResult{}
+			continue
+		}
+		if call.setScale {
+			SetBitrateScale(inner, call.scale)
+			call.reply <- encodeResult{}
+			continue
+		}
+		if call.bind {
+			BindAdapter(inner, call.luid, call.vendor)
+			call.reply <- encodeResult{}
+			continue
+		}
+		if call.captured {
+			if captured, ok := inner.(interface {
+				EncodeCaptured(int, int, []byte, uintptr, uintptr, int, bool) (Encoded, error)
+			}); ok {
+				out, err := captured.EncodeCaptured(call.width, call.height, call.bgra, call.texture, call.device, call.quality, call.needScale)
+				call.reply <- encodeResult{out: out, err: err}
+				continue
+			}
+		}
 		out, err := inner.Encode(call.width, call.height, call.bgra, call.quality)
 		call.reply <- encodeResult{out: out, err: err}
 	}
@@ -101,8 +136,109 @@ func (e *threadEncoder) SetLowData(lowData bool) {
 	setEncoderLowData(e.inner, lowData)
 }
 
+func (e *threadEncoder) submit(call encodeCall) encodeResult {
+	reply := make(chan encodeResult, 1)
+	call.reply = reply
+	select {
+	case <-e.closed:
+		return encodeResult{err: fmt.Errorf("encoder closed")}
+	case e.reqs <- call:
+	}
+	return <-reply
+}
+
 func (e *threadEncoder) SetFPS(fps int) {
-	setEncoderFPS(e.inner, fps)
+	_ = e.submit(encodeCall{setFPS: true, fps: fps})
+}
+
+func (e *threadEncoder) SetBitrateScale(scale float64) {
+	_ = e.submit(encodeCall{setScale: true, scale: scale})
+}
+
+func (e *threadEncoder) BindAdapter(luid uint64, vendor uint32) {
+	_ = e.submit(encodeCall{bind: true, luid: luid, vendor: vendor})
+}
+
+func (e *threadEncoder) SetGPUConvert(enabled bool) {
+	if setter, ok := e.inner.(interface{ SetGPUConvert(bool) }); ok {
+		setter.SetGPUConvert(enabled)
+	}
+}
+
+func (e *threadEncoder) SetCrossAdapterShare(enabled bool) {
+	SetCrossAdapterShare(e.inner, enabled)
+}
+
+func (e *threadEncoder) LastShareNs() int64 {
+	return EncoderShareNs(e.inner)
+}
+
+func (e *threadEncoder) SetZeroCopy(enabled bool) {
+	if setter, ok := e.inner.(interface{ SetZeroCopy(bool) }); ok {
+		setter.SetZeroCopy(enabled)
+	}
+}
+
+func (e *threadEncoder) ResetEncoder() {
+	if resetter, ok := e.inner.(interface{ ResetEncoder() }); ok {
+		resetter.ResetEncoder()
+	}
+}
+
+func (e *threadEncoder) ParameterSets() ([]byte, []byte) {
+	if reporter, ok := e.inner.(interface{ ParameterSets() ([]byte, []byte) }); ok {
+		return reporter.ParameterSets()
+	}
+	return nil, nil
+}
+
+func (e *threadEncoder) Identity() EncoderIdentity {
+	if reporter, ok := e.inner.(interface{ Identity() EncoderIdentity }); ok {
+		return reporter.Identity()
+	}
+	return EncoderIdentity{}
+}
+
+func (e *threadEncoder) PrepareSoftware() {
+	if prep, ok := e.inner.(interface{ PrepareSoftware() }); ok {
+		prep.PrepareSoftware()
+	}
+}
+
+func (e *threadEncoder) EncodeCaptured(width, height int, bgra []byte, texture, device uintptr, quality int, needScale bool) (Encoded, error) {
+	reply := make(chan encodeResult, 1)
+	select {
+	case <-e.closed:
+		return Encoded{}, fmt.Errorf("encoder closed")
+	case e.reqs <- encodeCall{width: width, height: height, bgra: bgra, quality: quality, captured: true, texture: texture, device: device, needScale: needScale, reply: reply}:
+	}
+	res := <-reply
+	return res.out, res.err
+}
+
+func (e *threadEncoder) ConvertPath() string {
+	if reporter, ok := e.inner.(interface{ ConvertPath() string }); ok {
+		return reporter.ConvertPath()
+	}
+	return "CPU"
+}
+
+func (e *threadEncoder) LastConvertNs() int64 {
+	return EncoderConvertNs(e.inner)
+}
+
+func (e *threadEncoder) Path() string {
+	if e.inner == nil {
+		return PendingPath
+	}
+	return EncoderPath(e.inner)
+}
+
+func (e *threadEncoder) TargetBitrate() int {
+	if reporter, ok := e.inner.(interface{ TargetBitrate() int }); ok {
+		return reporter.TargetBitrate()
+	}
+	return 0
 }
 
 func (e *threadEncoder) Codec() string {

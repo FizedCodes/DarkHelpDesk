@@ -4,10 +4,10 @@ export const AUDIO_WS_DROP_BYTES = 32 * 1024;
 export const VIDEO_DELTA_DROP_BYTES = 256 * 1024;
 export const VIDEO_KEYFRAME_RESUME_BYTES = 128 * 1024;
 export const VIDEO_KEYFRAME_DROP_BYTES = 1024 * 1024;
-export const KEYFRAME_REQUEST_THROTTLE_MS = 500;
+export const KEYFRAME_REQUEST_THROTTLE_MS = 750;
 export const VIEWER_REPLACED_CODE = 4009;
 export const VIEWER_REPLACED_REASON = "replaced by another viewer";
-export const VIEWER_REPLACED_MESSAGE = "Taken over by another viewer";
+export const VIEWER_REPLACED_MESSAGE = "Another viewer took over this session";
 
 export interface ViewerSocketLike {
   OPEN?: number;
@@ -27,24 +27,63 @@ export interface VideoBackpressureState {
 }
 
 export function isAudioMediaKind(kind: number): boolean {
-  return kind === MediaKind.audio || kind === MediaKind.audioADPCM;
+  return kind === MediaKind.audio || kind === MediaKind.audioADPCM || kind === MediaKind.micAudio || kind === MediaKind.micADPCM;
 }
 
 export function isVideoMediaKind(kind: number): boolean {
-  return kind === MediaKind.jpeg || kind === MediaKind.video || kind === MediaKind.videoH264;
+  return (
+    kind === MediaKind.jpeg ||
+    kind === MediaKind.video ||
+    kind === MediaKind.videoH264 ||
+    kind === MediaKind.jpegMonitor ||
+    kind === MediaKind.videoH264Monitor
+  );
+}
+
+export function monitorPacketIndex(kind: number, payload: Uint8Array): number {
+  if (kind === MediaKind.videoH264Monitor || kind === MediaKind.jpegMonitor) {
+    return payload[0] ?? 0;
+  }
+  return 0;
+}
+
+export function unwrapMonitorPayload(kind: number, payload: Uint8Array): Uint8Array {
+  if (kind === MediaKind.videoH264Monitor || kind === MediaKind.jpegMonitor) {
+    return payload.subarray(1);
+  }
+  return payload;
 }
 
 export function isH264Keyframe(kind: number, payload: Uint8Array): boolean {
-  return kind === MediaKind.videoH264 && (payload[0] ?? 0) === 1;
+  if (kind === MediaKind.videoH264) return (payload[0] ?? 0) === 1;
+  if (kind === MediaKind.videoH264Monitor) return (payload[1] ?? 0) === 1;
+  return false;
+}
+
+export function isJpegMediaKind(kind: number): boolean {
+  return kind === MediaKind.jpeg || kind === MediaKind.jpegMonitor || kind === MediaKind.video;
 }
 
 export function decideAudioRoute(options: {
   audioWsOpen: boolean;
   audioBufferedAmount: number;
+  viewerHidden?: boolean;
+  hiddenTab?: boolean;
 }): { target: "audio" | "video"; drop: boolean } {
+  if (options.hiddenTab && options.viewerHidden) {
+    return { target: options.audioWsOpen ? "audio" : "video", drop: false };
+  }
   if (!options.audioWsOpen) return { target: "video", drop: false };
   if (options.audioBufferedAmount > AUDIO_WS_DROP_BYTES) return { target: "audio", drop: true };
   return { target: "audio", drop: false };
+}
+
+export function decideHiddenVideoDrop(options: {
+  hiddenTab: boolean;
+  viewerHidden: boolean;
+  kindIsVideo: boolean;
+}): boolean {
+  return options.hiddenTab && options.viewerHidden && options.kindIsVideo;
 }
 
 export function decideVideoSend(options: {

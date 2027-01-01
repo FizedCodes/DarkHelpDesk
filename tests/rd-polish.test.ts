@@ -43,8 +43,9 @@ describe("Remote Desktop polish helpers", () => {
     expect(mapViewerKeyEvent({ key: "v", metaKey: true, ctrlKey: false }, false).remapMetaToCtrl).toBe(false);
   });
 
-  it("shows Click to unmute only while AudioContext is suspended", () => {
+  it("shows Click to unmute while AudioContext is suspended or interrupted", () => {
     expect(shouldShowUnmutePrompt("suspended")).toBe(true);
+    expect(shouldShowUnmutePrompt("interrupted")).toBe(true);
     expect(shouldShowUnmutePrompt("running")).toBe(false);
     expect(shouldShowUnmutePrompt("missing")).toBe(false);
     expect(primaryMonitorId([{ id: "monitor-2" }, { id: "monitor-1", primary: true }])).toBe("monitor-1");
@@ -82,6 +83,15 @@ describe("Remote Desktop polish helpers", () => {
     expect(page).toContain("if (!persist) void disconnect()");
     expect(page).toContain("Click to unmute audio");
     expect(page).toContain("shouldShowUnmutePrompt");
+    expect(page).toContain("preserveAudio");
+    expect(page).toContain("disconnect({ preserveAudio: true })");
+    expect(page).toContain("mobile-audio-pill");
+    const audio = await readFile(path.join(root, "client/src/desktopAudio.ts"), "utf8");
+    expect(audio).toContain("audioSession");
+    expect(audio).toContain('session.type = "playback"');
+    expect(audio).toContain("createBuffer(1, 1, 22050)");
+    expect(audio).toContain("interrupted");
+    expect(session).toContain("audioContextNeedsResume");
     expect(page).toContain('type: "clipboard"');
     expect(page).not.toContain("Clear WebRTC Cache");
     expect(page).not.toContain("Clear VNC Cache");
@@ -94,9 +104,10 @@ describe("Remote Desktop polish helpers", () => {
     expect(page).toContain("30 FPS");
     expect(page).toContain("60 FPS");
     expect(page).toContain("quality, fps, lowData: relayEnabled");
+    expect(page).not.toContain("sharpText");
     expect(page).not.toContain("setMonitor(item.id);\n                    setLayout(\"native\")");
-    expect(page).toContain('className="relative min-w-0 flex-1 overflow-hidden rounded border border-[#2f5a28] bg-black"');
-    expect(session).toContain("fps: options.fps === 60 ? 60 : 30");
+    expect(page).toContain("desktop-sideby-side-tile");
+    expect(session).toContain("fps: options.fps === 30 ? 30 : 60");
     expect(mini).not.toContain("friend PC");
     expect(fleet).toContain("Clear WebRTC Cache");
     expect(fleet).toContain("Clear VNC Cache");

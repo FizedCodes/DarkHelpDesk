@@ -1,8 +1,10 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useLocation, useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { readStoredHostId, writeStoredHostId } from "../hostQuery";
+import { readQueryTab, shouldAutoWriteHostQuery } from "../mobileShell";
 import type { FriendHost } from "../types";
+import { useMobileShell } from "./useMobileShell";
 
 interface HostContextValue {
   hosts: FriendHost[];
@@ -10,6 +12,7 @@ interface HostContextValue {
   selected: FriendHost | undefined;
   selectedId: string;
   setHost: (id: string) => void;
+  clearHostQuery: () => void;
   reloadHosts: () => Promise<void>;
 }
 
@@ -17,6 +20,8 @@ const HostContext = createContext<HostContextValue | null>(null);
 
 export function HostProvider({ children }: { children: ReactNode }) {
   const [params, setParams] = useSearchParams();
+  const location = useLocation();
+  const mobile = useMobileShell();
   const [hosts, setHosts] = useState<FriendHost[]>([]);
   const queryHost = params.get("host") ?? "";
   const storedHost = readStoredHostId();
@@ -48,8 +53,19 @@ export function HostProvider({ children }: { children: ReactNode }) {
     [params, setParams],
   );
 
+  const clearHostQuery = useCallback(() => {
+    const next = new URLSearchParams(params);
+    next.delete("host");
+    next.delete("tab");
+    next.delete("consoleMode");
+    setParams(next, { replace: true });
+  }, [params, setParams]);
+
   useEffect(() => {
     if (!selected) return;
+    if (!shouldAutoWriteHostQuery({ mobile, pathname: location.pathname, queryHost, queryTab: readQueryTab(location.search) })) {
+      return;
+    }
     if (queryHost !== selected.id) {
       writeStoredHostId(selected.id);
       const next = new URLSearchParams(params);
@@ -58,7 +74,7 @@ export function HostProvider({ children }: { children: ReactNode }) {
     } else {
       writeStoredHostId(selected.id);
     }
-  }, [params, queryHost, selected, setParams]);
+  }, [location.pathname, mobile, params, queryHost, selected, setParams]);
 
   const value = useMemo(
     () => ({
@@ -67,9 +83,10 @@ export function HostProvider({ children }: { children: ReactNode }) {
       selected,
       selectedId: selected?.id ?? "",
       setHost,
+      clearHostQuery,
       reloadHosts,
     }),
-    [hosts, reloadHosts, selected, setHost, visibleHosts],
+    [clearHostQuery, hosts, reloadHosts, selected, setHost, visibleHosts],
   );
 
   return <HostContext.Provider value={value}>{children}</HostContext.Provider>;

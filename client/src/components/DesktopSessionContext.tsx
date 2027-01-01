@@ -8,6 +8,8 @@ export interface DesktopMonitorOption {
   width: number;
   height: number;
   primary: boolean;
+  x?: number;
+  y?: number;
 }
 
 export interface DesktopSessionSnapshot {
@@ -19,6 +21,13 @@ export interface DesktopSessionSnapshot {
   monitor: string;
   mixer: MixerState;
   localMuted: boolean;
+  viewOnly: boolean;
+  engine: "webrtc" | "vnc";
+  status: string;
+  layout: "native" | "side";
+  streamerHash?: string | null;
+  streamerVersion?: string | null;
+  sessionId?: string | null;
 }
 
 export interface DesktopSessionActions {
@@ -27,6 +36,8 @@ export interface DesktopSessionActions {
   refreshMixer: () => void;
   disconnect: () => void;
   setLocalMuted: (muted: boolean) => void;
+  setViewOnly: (viewOnly: boolean) => void;
+  sendRemote: (payload: unknown) => void;
 }
 
 interface DesktopSessionContextValue {
@@ -47,6 +58,13 @@ const emptySnapshot: DesktopSessionSnapshot = {
   monitor: "all",
   mixer: DEFAULT_MIXER,
   localMuted: false,
+  viewOnly: true,
+  engine: "webrtc",
+  status: "Idle",
+  layout: "native",
+  streamerHash: null,
+  streamerVersion: null,
+  sessionId: null,
 };
 
 const DesktopSessionContext = createContext<DesktopSessionContextValue | null>(null);

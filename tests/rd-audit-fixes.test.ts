@@ -5,14 +5,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LiveLog } from "../server/src/logs/live.js";
-import { DEVICE_JSON_MARKER, DEVICE_QUERY_SCRIPT, parseDeviceOutput } from "../server/src/hosts/device.js";
+import { DEVICE_JSON_MARKER, DEVICE_QUERY_SCRIPT, parseDeviceOutput, sessionLockedFromSignals } from "../server/src/hosts/device.js";
 import { monitorOrphanSweepScript } from "../server/src/remote/vnc.js";
 import { webrtcOrphanCleanupScript } from "../server/src/remote/webrtc.js";
-import {
-  POWERSHELL_STDIN_LOADER,
-  POWERSHELL_STDIN_WATCHDOG_MS,
-  powershellWatchdogMs,
-} from "../server/src/ssh/client.js";
+import { powershellCommand, powershellWatchdogMs } from "../server/src/ssh/client.js";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -21,14 +17,12 @@ describe("audit leak and reliability fixes", () => {
     vi.restoreAllMocks();
   });
 
-  it("starts a stdin watchdog before ReadToEnd so dropped SSH calls cannot pin Session 0 PowerShell", () => {
-    expect(POWERSHELL_STDIN_WATCHDOG_MS).toBe(20_000);
-    const timerAt = POWERSHELL_STDIN_LOADER.indexOf("System.Threading.Timer");
-    const readAt = POWERSHELL_STDIN_LOADER.indexOf("[Console]::In.ReadToEnd()");
-    expect(timerAt).toBeGreaterThanOrEqual(0);
-    expect(readAt).toBeGreaterThan(timerAt);
-    expect(POWERSHELL_STDIN_LOADER).toContain("[Environment]::Exit(124)");
-    expect(POWERSHELL_STDIN_LOADER).toContain("$dhdStdinWatchdog.Dispose()");
+  it("uploads oversized scripts over SFTP instead of a stdin loader", () => {
+    const remote = powershellCommand(`Write-Output '${"Q".repeat(4000)}'`);
+    expect(remote.remoteFile).toBe(true);
+    expect(remote.command).toContain("-File");
+    expect(remote.command).not.toContain("ReadLineAsync");
+    expect(remote.stdin).toBeUndefined();
   });
 
   it("extends PowerShell watchdogs past long SSH timeouts", () => {
@@ -64,7 +58,7 @@ describe("audit leak and reliability fixes", () => {
 
   it("parses lock and lid fields from the device query", () => {
     expect(DEVICE_QUERY_SCRIPT).toContain("LogonUI");
-    expect(DEVICE_QUERY_SCRIPT).toContain("LockApp");
+    expect(DEVICE_QUERY_SCRIPT).not.toContain("LockApp");
     const parsed = parseDeviceOutput(
       `${DEVICE_JSON_MARKER}${JSON.stringify({
         kind: "Laptop",
@@ -79,6 +73,14 @@ describe("audit leak and reliability fixes", () => {
     expect(parsed.locked).toBe(true);
     expect(parsed.lidClosed).toBe(true);
     expect(parsed.displayOff).toBe(true);
+  });
+
+  it("does not treat a dormant LockApp.exe without LogonUI as locked", () => {
+    expect(sessionLockedFromSignals({ lockApp: true, logonUI: false })).toBe(false);
+    expect(sessionLockedFromSignals({ lockApp: true, logonUI: true })).toBe(true);
+    expect(sessionLockedFromSignals({ lockApp: false, logonUI: false, sessionLocked: false })).toBe(false);
+    expect(DEVICE_QUERY_SCRIPT).toContain("LogonUI");
+    expect(DEVICE_QUERY_SCRIPT).not.toMatch(/Get-Process -Name LogonUI,LockApp/);
   });
 
   it("covers the remaining UI, proxy, streamer, and encoder guards", async () => {
@@ -122,7 +124,7 @@ describe("audit leak and reliability fixes", () => {
     expect(drawer).toContain("pointercancel");
     expect(desktop).toContain("shotAliveRef");
     expect(desktop).toContain("Capture may stay black until the session is unlocked");
-    expect(fleet).toContain("Locked");
+    expect(fleet).toContain("formatLockPill");
     expect(fleet).toContain("Lid Closed");
     expect(fleet).not.toContain("friend PC");
     expect(desktop).not.toContain("friend PC");
@@ -130,7 +132,7 @@ describe("audit leak and reliability fixes", () => {
     expect(session).toContain("debug.FreeOSMemory()");
     expect(session).toContain("msg.LowData != nil");
     expect(writer).toContain("SetWriteDeadline");
-    expect(protocol).toContain("LowData      *bool");
+    expect(protocol).toContain('json:"lowData,omitempty"');
     expect(hw).toContain("needInputCount");
     expect(hw).toContain("haveOutputCount");
     expect(hw).toContain("release(buf.Events)");

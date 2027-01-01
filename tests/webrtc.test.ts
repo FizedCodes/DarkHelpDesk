@@ -19,8 +19,8 @@ describe("WebRTC protocol and mixer defaults", () => {
     expect(JSON.parse(packets[0]!.payload.toString("utf8")).type).toBe("hello");
   });
 
-  it("keeps mic capture off by default", () => {
-    expect(defaultMicCapture()).toBe(false);
+  it("keeps mic capture on by default", () => {
+    expect(defaultMicCapture()).toBe(true);
     const packet = encodePacket(PacketType.audio, Buffer.from([0xff]));
     expect(packet.subarray(0, 4).toString("ascii")).toBe("DHD1");
   });

@@ -24,9 +24,12 @@ func (e *mfEncoder) ensureD3DManager() error {
 	if e.dxgiManager != 0 && e.d3dDevice != 0 {
 		return nil
 	}
-	device, context, err := createD3D11Device()
+	device, context, err := createD3D11DeviceOnAdapter(e.captureLUID)
+	if err != nil && e.captureLUID == 0 {
+		device, context, err = createD3D11Device()
+	}
 	if err != nil {
-		return err
+		return fmt.Errorf("D3D11 device on capture adapter %#x: %w", e.captureLUID, err)
 	}
 	var resetToken uint32
 	var manager uintptr
@@ -52,6 +55,7 @@ func (e *mfEncoder) ensureD3DManager() error {
 	e.d3dContext = context
 	e.dxgiManager = manager
 	e.d3dResetToken = resetToken
+	e.d3dOwned = true
 	return nil
 }
 
@@ -74,20 +78,127 @@ func (e *mfEncoder) attachD3DManager(transform uintptr) error {
 }
 
 func (e *mfEncoder) releaseD3D() {
+	if e.gpu != nil {
+		e.gpu.release()
+		e.gpu = nil
+	}
 	if e.dxgiManager != 0 {
 		release(e.dxgiManager)
 		e.dxgiManager = 0
 	}
-	if e.d3dContext != 0 {
-		release(e.d3dContext)
-		e.d3dContext = 0
+	if e.d3dOwned {
+		if e.d3dContext != 0 {
+			release(e.d3dContext)
+		}
+		if e.d3dDevice != 0 {
+			release(e.d3dDevice)
+		}
 	}
-	if e.d3dDevice != 0 {
-		release(e.d3dDevice)
-		e.d3dDevice = 0
-	}
+	e.d3dContext = 0
+	e.d3dDevice = 0
+	e.d3dOwned = false
 	e.d3dAttached = false
 	e.d3dResetToken = 0
+	e.zeroCopyActive = false
+	e.shareActive = false
+	if e.share != nil {
+		e.share.close()
+		e.share = nil
+	}
+}
+
+func createD3D11DeviceOnAdapter(luid uint64) (uintptr, uintptr, error) {
+	if luid == 0 {
+		return createD3D11Device()
+	}
+	adapter, err := dxgiAdapterByLUID(luid)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer release(adapter)
+	device, context, err := d3d11CreateDeviceWithAdapter(adapter, d3d11CreateDeviceBgraSupport|d3d11CreateDeviceVideoSupport)
+	if err != nil {
+		return 0, 0, fmt.Errorf("D3D11 device with video support on adapter %#x: %w", luid, err)
+	}
+	if got := deviceAdapterLUID(device); got != 0 && got != luid {
+		release(context)
+		release(device)
+		return 0, 0, fmt.Errorf("D3D11 device LUID %#x does not match capture adapter %#x", got, luid)
+	}
+	return device, context, nil
+}
+
+func d3d11CreateDeviceWithAdapter(adapter uintptr, flags uint32) (uintptr, uintptr, error) {
+	proc := windows.NewLazySystemDLL("d3d11.dll").NewProc("D3D11CreateDevice")
+	if err := proc.Find(); err != nil {
+		return 0, 0, err
+	}
+	var device uintptr
+	var context uintptr
+	hr, _, _ := proc.Call(
+		adapter,
+		0, // D3D_DRIVER_TYPE_UNKNOWN
+		0,
+		uintptr(flags),
+		0,
+		0,
+		d3d11SDKVersion,
+		uintptr(unsafe.Pointer(&device)),
+		0,
+		uintptr(unsafe.Pointer(&context)),
+	)
+	if hr != 0 || device == 0 {
+		if context != 0 {
+			release(context)
+		}
+		if device != 0 {
+			release(device)
+		}
+		return 0, 0, fmt.Errorf("D3D11CreateDevice 0x%x", hr)
+	}
+	enableD3D11Multithread(device)
+	return device, context, nil
+}
+
+func dxgiAdapterByLUID(luid uint64) (uintptr, error) {
+	dxgi := windows.NewLazySystemDLL("dxgi.dll")
+	create := dxgi.NewProc("CreateDXGIFactory1")
+	if err := create.Find(); err != nil {
+		return 0, err
+	}
+	iid := guid(0x770aae78, 0xf26f, 0x4dba, 0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87)
+	var factory uintptr
+	hr, _, _ := create.Call(uintptr(unsafe.Pointer(&iid)), uintptr(unsafe.Pointer(&factory)))
+	if hr != 0 || factory == 0 {
+		return 0, fmt.Errorf("CreateDXGIFactory1 0x%x", hr)
+	}
+	defer release(factory)
+	type adapterDesc1 struct {
+		Description           [128]uint16
+		VendorID              uint32
+		DeviceID              uint32
+		SubSysID              uint32
+		Revision              uint32
+		DedicatedVideoMemory  uintptr
+		DedicatedSystemMemory uintptr
+		SharedSystemMemory    uintptr
+		AdapterLuidLow        uint32
+		AdapterLuidHigh       int32
+		Flags                 uint32
+	}
+	for index := 0; ; index++ {
+		var adapter uintptr
+		if comCall(factory, 12, uintptr(index), uintptr(unsafe.Pointer(&adapter))) != 0 || adapter == 0 {
+			break
+		}
+		var desc adapterDesc1
+		comCall(adapter, 10, uintptr(unsafe.Pointer(&desc)))
+		if AdapterLUID(desc.AdapterLuidLow, desc.AdapterLuidHigh) == luid {
+			return adapter, nil
+		}
+		release(adapter)
+	}
+	return 0, fmt.Errorf("adapter LUID %#x not found", luid)
 }
 
 func createD3D11Device() (uintptr, uintptr, error) {

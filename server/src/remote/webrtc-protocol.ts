@@ -8,25 +8,45 @@ export const PacketType = {
   audio: 3,
   jpeg: 4,
   audioADPCM: 6,
+  videoMonitor: 7,
+  jpegMonitor: 8,
+  micAudio: 9,
+  micADPCM: 10,
 } as const;
 
 export interface StreamerMessage {
   type: string;
+  hidden?: boolean;
   sdp?: string;
   candidate?: unknown;
   monitor?: string;
+  monitorIndex?: number;
   fps?: number;
   bitrate?: number;
   lowData?: boolean;
+  sharpText?: boolean;
   viewOnly?: boolean;
   captureMic?: boolean;
   micDevice?: string;
   micVolume?: number;
   micBoost?: boolean;
+  micAgc?: boolean;
+  autoDuck?: boolean;
+  voiceIsolation?: boolean;
+  voiceIsolationMode?: string;
+  rnnoiseAvailable?: boolean;
   detectedMic?: string;
   outputDevice?: string;
   master?: number;
   muted?: boolean;
+  locked?: boolean;
+  captureWarning?: string;
+  body?: string;
+  desktopPeak?: number;
+  micPeak?: number;
+  micPeakDb?: number;
+  micGainDb?: number;
+  audioSentPps?: number;
   pid?: number;
   volume?: number;
   x?: number;
@@ -41,10 +61,27 @@ export interface StreamerMessage {
   codec?: string;
   width?: number;
   height?: number;
-  sessions?: Array<{ pid: number; name: string; volume: number; muted: boolean; output?: string; hidePid?: boolean }>;
+  sessions?: Array<{ pid: number; name: string; volume: number; muted: boolean; output?: string; hidePid?: boolean; exe?: string; attachError?: string }>;
   mics?: Array<{ id: string; name: string }>;
   outputs?: Array<{ id: string; name: string }>;
-  monitors?: Array<{ id: string; name: string; x: number; y: number; width: number; height: number; primary: boolean }>;
+  monitors?: Array<{ id: string; name: string; x: number; y: number; width: number; height: number; primary: boolean; adapterVendor?: number; internal?: boolean }>;
+  encodePath?: string;
+  capturePath?: string;
+  streamerVersion?: string;
+  streamerHash?: string;
+  monitorPaths?: Record<string, string>;
+  activeMonitor?: number;
+  priorityMonitor?: number | null;
+  priorityMode?: string;
+  fpsCap?: Record<string, number>;
+  idle?: Record<string, boolean>;
+  monitorStats?: Record<string, { fps?: number; bitrateKbps?: number; idle?: boolean; encoder?: string; convertPath?: string }>;
+  slowBy?: string;
+  stageDiag?: Record<string, unknown>;
+  featureFlags?: Record<string, boolean>;
+  audioUnderruns?: number;
+  audioConcealed?: number;
+  audioBufferMs?: number;
 }
 
 export function encodePacket(kind: number, payload: Buffer): Buffer {
@@ -83,5 +120,5 @@ export class PacketReader {
 }
 
 export function defaultMicCapture(): boolean {
-  return false;
+  return true;
 }

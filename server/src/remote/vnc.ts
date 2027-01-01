@@ -7,11 +7,14 @@ import type { FriendHost } from "../types.js";
 import { execCommand, isTransientSshError, powershellCommand, powershellWatchdogMs, SshGateway } from "../ssh/client.js";
 import {
   interactiveMonitorScript,
+  isVirtualSession0Monitor,
   MONITOR_QUERY_SCRIPT,
   monitorCleanupScript,
+  monitorWorkDir,
   parseMonitorBounds,
   type MonitorBounds,
 } from "./monitors.js";
+import { createHostPromiseGate } from "./hostGate.js";
 import { withSftp, sftpWriteFile } from "./sftp.js";
 import { encodeUltraVncIniPassword, encodeVncPassword, randomVncPassword } from "./vnc-password.js";
 
@@ -108,19 +111,21 @@ Get-ScheduledTask -TaskName 'DarkHelpDesk-Mon-*' -ErrorAction SilentlyContinue |
 `.trim();
 }
 
-export async function queryRemoteMonitors(
+const monitorQueryGate = createHostPromiseGate<MonitorBounds[]>();
+
+async function queryRemoteMonitorsOnce(
   conn: Client,
   retry?: { host: FriendHost; ssh: SshGateway },
 ): Promise<MonitorBounds[]> {
   const taskName = `DarkHelpDesk-Mon-${crypto.randomUUID().slice(0, 8)}`;
-  const cleanup = powershellCommand(`${monitorCleanupScript(taskName)}\n${monitorOrphanSweepScript()}`);
-  await execCommand(conn, powershellCommand(monitorOrphanSweepScript()), { timeoutMs: MONITOR_TIMEOUT_MS }).catch(() => undefined);
+  const workDir = monitorWorkDir(taskName);
+  const cleanup = powershellCommand(monitorCleanupScript(taskName, workDir));
   let cleaned = false;
   try {
-    const interactive = await execCommand(conn, powershellCommand(interactiveMonitorScript(taskName)), { timeoutMs: MONITOR_TIMEOUT_MS });
+    const interactive = await execCommand(conn, powershellCommand(interactiveMonitorScript(taskName, workDir)), { timeoutMs: MONITOR_TIMEOUT_MS });
     if (!interactive.code) {
       const parsed = parseMonitorBounds(interactive.stdout);
-      if (parsed.length > 0) return parsed;
+      if (parsed.length > 0 && !isVirtualSession0Monitor(parsed)) return parsed;
     }
   } catch {
     // Fall back to the SSH session query.
@@ -133,12 +138,23 @@ export async function queryRemoteMonitors(
     }
     if (!cleaned && retry) {
       await retry.ssh
-        .withSsh(retry.host, (fresh) => execCommand(fresh, cleanup, { timeoutMs: MONITOR_TIMEOUT_MS }))
+        .withSsh(retry.host, (fresh) => execCommand(fresh, cleanup, { timeoutMs: MONITOR_TIMEOUT_MS, priority: true }), { priority: true })
         .catch(() => undefined);
     }
   }
   const fallback = await execCommand(conn, powershellCommand(MONITOR_QUERY_SCRIPT), { timeoutMs: MONITOR_TIMEOUT_MS });
-  return parseMonitorBounds(fallback.stdout);
+  const parsed = parseMonitorBounds(fallback.stdout);
+  if (isVirtualSession0Monitor(parsed)) return [];
+  return parsed;
+}
+
+export async function queryRemoteMonitors(
+  conn: Client,
+  retry?: { host: FriendHost; ssh: SshGateway },
+): Promise<MonitorBounds[]> {
+  const hostId = retry?.host.id;
+  if (!hostId) return queryRemoteMonitorsOnce(conn, retry);
+  return monitorQueryGate.run(hostId, () => queryRemoteMonitorsOnce(conn, retry));
 }
 
 export type VncStageReporter = (
@@ -181,7 +197,11 @@ export class VncSessionManager {
     if (!tools.ready || !tools.binary || !tools.kind) {
       throw Object.assign(new Error(tools.hint), { status: 409, tools });
     }
-    await this.stopHost(host.id);
+    const existing = [...this.sessions.values()].find((session) => session.hostId === host.id);
+    if (existing) {
+      onStage?.("viewer", { label: "Reusing the live VNC session" });
+      return existing;
+    }
 
     onStage?.("connect");
     let lastError: unknown;
@@ -282,7 +302,7 @@ export class VncSessionManager {
 
   async clearCache(host: FriendHost): Promise<void> {
     await this.stopHost(host.id);
-    await this.ssh.withSsh(host, (conn) => execCommand(conn, powershellCommand(vncClearCacheScript()), { timeoutMs: CLEANUP_TIMEOUT_MS }));
+    await this.ssh.withSsh(host, (conn) => execCommand(conn, powershellCommand(vncClearCacheScript()), { timeoutMs: CLEANUP_TIMEOUT_MS, priority: true }), { priority: true });
   }
 
   /**
@@ -297,7 +317,7 @@ export class VncSessionManager {
       return true;
     } catch {
       try {
-        await this.ssh.withSsh(host, (fresh) => execCommand(fresh, script, { timeoutMs: CLEANUP_TIMEOUT_MS }));
+        await this.ssh.withSsh(host, (fresh) => execCommand(fresh, script, { timeoutMs: CLEANUP_TIMEOUT_MS, priority: true }), { priority: true });
         return true;
       } catch {
         return false;
@@ -310,7 +330,20 @@ function psQuote(value: string): string {
   return value.replace(/'/g, "''");
 }
 
-/** TightVNC service-mode settings (HKLM\SOFTWARE\TightVNC\Server). */
+/**
+ * TightVNC service-mode settings (HKLM\SOFTWARE\TightVNC\Server).
+ * TightVNC 2.x has no documented ShareRect / single-monitor capture option, and
+ * the bundled tools/vnc binaries must stay unchanged. The RFB server therefore
+ * always encodes the full virtual desktop; the browser crops to one monitor.
+ */
+
+/** Reports whether the active VNC server can clip to one monitor without replacing tools/vnc. */
+export function vncSupportsSingleMonitorClip(_kind: "tight" | "ultra" | null): boolean {
+  // Neither bundled TightVNC nor the UltraVNC start path exposes a documented
+  // single-monitor clip without replacing tools/vnc, which this change leaves intact.
+  return false;
+}
+
 export function tightVncRegistryValues(passwordHex: string): Array<{ name: string; type: "DWord" | "Binary"; value: number | string }> {
   return [
     { name: "AcceptRfbConnections", type: "DWord", value: 1 },
@@ -488,12 +521,12 @@ export function vncCleanupScript(serviceName: string | null): string {
 $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 $remoteDir = ${REMOTE_DIR_PS}
-$names = @(Get-CimInstance Win32_Service -Filter "${svcFilter}" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name)
+$names = @(Get-CimInstance -ClassName Win32_Service -Filter "${svcFilter}" -OperationTimeoutSec 5 -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name)
 ${serviceName ? `if ($names -notcontains '${psQuote(serviceName)}') { $names += '${psQuote(serviceName)}' }` : ""}
 foreach ($n in $names) { sc.exe stop $n 2>$null | Out-Null }
 $stopDeadline = (Get-Date).AddSeconds(6)
 while ((Get-Date) -lt $stopDeadline) {
-  $running = @(Get-CimInstance Win32_Service -Filter "${svcFilter}" -ErrorAction SilentlyContinue | Where-Object { $_.State -ne 'Stopped' })
+  $running = @(Get-CimInstance -ClassName Win32_Service -Filter "${svcFilter}" -OperationTimeoutSec 5 -ErrorAction SilentlyContinue | Where-Object { $_.State -ne 'Stopped' })
   if ($running.Count -eq 0) { break }
   Start-Sleep -Milliseconds 300
 }
@@ -502,7 +535,7 @@ Get-ScheduledTask -TaskName '${serviceName ? psQuote(serviceName) : `${SERVICE_P
   Stop-ScheduledTask -TaskName $_.TaskName -ErrorAction SilentlyContinue
   Unregister-ScheduledTask -TaskName $_.TaskName -Confirm:$false -ErrorAction SilentlyContinue
 }
-Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+Get-CimInstance -ClassName Win32_Process -OperationTimeoutSec 5 -ErrorAction SilentlyContinue |
   Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($remoteDir, [StringComparison]::OrdinalIgnoreCase) } |
   ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 Get-NetFirewallRule -DisplayName '${FIREWALL_PREFIX}-${serviceName ? psQuote(serviceName) : "*"}' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
@@ -525,7 +558,7 @@ Get-ChildItem -Path $remoteDir -Force -ErrorAction SilentlyContinue |
   Where-Object { $_.Name -like 'tightvnc-backup-*' -or $_.Name -like 'tightvnc-created-*' -or $_.Name -eq 'ultravnc.ini' } |
   Remove-Item -Force -ErrorAction SilentlyContinue
 $left = @()
-if (Get-CimInstance Win32_Service -Filter "${svcFilter}" -ErrorAction SilentlyContinue | Where-Object { $_.State -ne 'Stopped' }) { $left += 'service' }
+if (Get-CimInstance -ClassName Win32_Service -Filter "${svcFilter}" -OperationTimeoutSec 5 -ErrorAction SilentlyContinue | Where-Object { $_.State -ne 'Stopped' }) { $left += 'service' }
 if ($left.Count -gt 0) { Write-Output ('VNC_CLEANUP_LEFTOVER=' + ($left -join ',')) } else { Write-Output 'VNC_CLEANUP_OK' }
 `.trim();
 }
