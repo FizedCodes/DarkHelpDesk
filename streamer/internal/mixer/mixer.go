@@ -67,7 +67,7 @@ type Snapshot struct {
 }
 
 func New() *State {
-	return &State{Master: 60, MicVolume: 80, CaptureMic: true, MicAGC: true, AutoDuck: true, VoiceIsolation: true, IsolationMode: "strong", MicDevice: "auto", OutputDevice: "auto"}
+	return &State{Master: 60, MicVolume: 80, CaptureMic: true, MicAGC: true, AutoDuck: true, VoiceIsolation: true, IsolationMode: "light", MicDevice: "auto", OutputDevice: "auto"}
 }
 
 func (s *State) Snapshot() Snapshot {
@@ -144,11 +144,14 @@ func (s *State) SetVoiceIsolation(enabled bool) {
 func (s *State) SetVoiceIsolationMode(mode string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if mode == "standard" {
+	switch mode {
+	case "standard":
 		s.IsolationMode = "standard"
-		return
+	case "strong":
+		s.IsolationMode = "strong"
+	default:
+		s.IsolationMode = "light"
 	}
-	s.IsolationMode = "strong"
 }
 
 func (s *State) SetMic(enabled bool, volume int, device string) {

@@ -1244,6 +1244,10 @@ select {
 .desktop-monitor-tile-stats {
   color: #d7deea;
   letter-spacing: 0.01em;
+  max-width: calc(100% - 1rem);
+  white-space: normal;
+  overflow: visible;
+  overflow-wrap: anywhere;
 }
 
 .desktop-monitor-tile-active {

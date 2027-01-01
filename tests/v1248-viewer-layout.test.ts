@@ -281,9 +281,9 @@ describe("v1.24.8 viewer layout, scroll room, and zoom hold", () => {
   });
 
   it("bumps the viewer to 1.24.18", async () => {
-    expect(APP_VERSION).toBe("1.24.21");
+    expect(APP_VERSION).toBe("1.24.22");
     const version = await readFile(path.join(root, "streamer/internal/version/version.go"), "utf8");
-    expect(version).toContain('Number = "1.24.21"');
+    expect(version).toContain('Number = "1.24.22"');
   });
 
   it("keeps the player under the viewport minus the bottom margin and the controls in two bars", async () => {
@@ -297,8 +297,10 @@ describe("v1.24.8 viewer layout, scroll room, and zoom hold", () => {
     for (const label of ["Refresh", "Zoom mode", "Fullscreen", "FPS", "Audio Mixer", "Theater"]) {
       expect(topBar).toContain(label);
     }
-    expect(topBar).not.toContain("Zoom in");
-    expect(topBar).not.toContain("Zoom out");
+    expect(topBar).toContain("Zoom bindings");
+    expect(topBar).toContain("Reset to default (Ctrl)");
+    expect(topBar).not.toContain('label="Zoom in"');
+    expect(topBar).not.toContain('label="Zoom out"');
     expect(topBar).not.toContain('label="Single"');
     expect(topBar).not.toContain('label="Dual"');
     const remoteBar = page.slice(page.indexOf('className="rd-remote-bar'), page.indexOf("{sideBySide && !mobile && !theaterLayout"));

@@ -148,6 +148,19 @@ func containsAny(s string, parts ...string) bool {
 	return false
 }
 
+func (e *fallbackEncoder) openOtherHardwareLocked() {
+	if e.otherHW != nil || e.captureLUID == 0 || !e.ladder.AllowOtherHW {
+		return
+	}
+	enc, err := openOtherHardware(e.captureLUID, e.captureVendor)
+	if err != nil {
+		diag.Printf("other-adapter NVENC open failed captureLUID=%#x: %v", e.captureLUID, err)
+		return
+	}
+	e.otherHW = enc
+	diag.Printf("encoder path captureLUID=%#x fallback=other-adapter NVENC opened", e.captureLUID)
+}
+
 func (e *fallbackEncoder) stepDownLocked(encoder Encoder, srcW, srcH int, src []byte, quality int) (Encoded, error) {
 	now := e.now()
 	e.pendingStepDown = false
@@ -173,20 +186,27 @@ func (e *fallbackEncoder) stepDownLocked(encoder Encoder, srcW, srcH int, src []
 		SetGPUConvert(encoder, false)
 		SetGPUConvert(e.hardware, false)
 		stepped = true
-	} else if !e.usingSoftware && e.ladder.AllowOtherHW && e.otherHW != nil && e.ladder.Rung == RungMatchedHWCPU {
-		e.fallbackReason = "matched hardware failed: " + reason
-		e.logStepLocked("matched hardware -> other-adapter NVENC (share then readback)", reason)
-		e.ladder.NoteMatchedHWFailure()
-		encoder = e.otherHW
-		stepped = true
-	} else if e.ladder.Rung == RungOtherHWCPU && e.shareOn && !e.shareFailed {
+	} else if !e.usingSoftware && e.ladder.AllowOtherHW && e.ladder.Rung == RungMatchedHWCPU {
+		if e.otherHW == nil {
+			e.openOtherHardwareLocked()
+		}
+		if e.otherHW != nil && !e.otherBanned {
+			e.fallbackReason = "matched hardware failed: " + reason
+			e.logStepLocked("matched hardware -> other-adapter NVENC (share then readback)", reason)
+			e.ladder.NoteMatchedHWFailure()
+			encoder = e.otherHW
+			stepped = true
+		}
+	}
+	if !stepped && e.ladder.Rung == RungOtherHWCPU && e.shareOn && !e.shareFailed {
 		e.shareFailed = true
 		e.fallbackReason = "cross-adapter share failed: " + reason
 		e.logStepLocked("other-adapter share -> NVENC CPU readback", reason)
 		SetCrossAdapterShare(e.otherHW, false)
 		encoder = e.otherHW
 		stepped = true
-	} else if e.softwareH264 != nil && !e.usingSoftware {
+	}
+	if !stepped && e.softwareH264 != nil && !e.usingSoftware {
 		e.fallbackReason = "hardware failed: " + reason
 		e.logStepLocked("hardware -> Microsoft software H.264", reason)
 		if e.ladder.Rung == RungOtherHWCPU {
@@ -202,7 +222,7 @@ func (e *fallbackEncoder) stepDownLocked(encoder Encoder, srcW, srcH int, src []
 		prepareSoftwareEncoder(e.softwareH264)
 		encoder = e.softwareH264
 		stepped = true
-	} else if !e.usingJPEG {
+	} else if !stepped && !e.usingJPEG {
 		e.usingJPEG = true
 		e.zeroCopyFailed = true
 		e.ladder.NoteSoftwareFailure(now)
@@ -267,7 +287,7 @@ func (e *fallbackEncoder) stepDownLocked(encoder Encoder, srcW, srcH int, src []
 
 func (e *fallbackEncoder) stepDownUntilOutputLocked(encoder Encoder, srcW, srcH int, src []byte, quality int) (Encoded, error) {
 	var last Encoded
-	for step := 0; step < 5; step++ {
+	for step := 0; step < 7; step++ {
 		e.lastStepAt = time.Time{}
 		out, err := e.stepDownLocked(encoder, srcW, srcH, src, quality)
 		last = out
@@ -556,6 +576,9 @@ func (e *fallbackEncoder) applyStartupBlacklistLocked() {
 	e.ladder.NoteMatchedHWFailure()
 	e.zeroCopyFailed = true
 	e.gpuConvertOff = true
+	if e.otherHW == nil {
+		e.openOtherHardwareLocked()
+	}
 	if e.ladder.AllowOtherHW && e.otherHW != nil && !e.otherBanned {
 		e.usingSoftware = false
 		diag.Printf("ladder step matched -> other-adapter NVENC share/readback")
@@ -590,6 +613,9 @@ func (e *fallbackEncoder) promoteOtherAdapterLocked() {
 	}
 	if !(e.persistedMatchedBan || e.matchedBanned || encoderPathSoftware(e.hardware)) {
 		return
+	}
+	if e.otherHW == nil {
+		e.openOtherHardwareLocked()
 	}
 	if !e.ladder.AllowOtherHW || e.otherHW == nil || e.otherBanned {
 		return

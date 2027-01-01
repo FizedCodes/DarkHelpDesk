@@ -57,3 +57,20 @@ func ResetQSVSessionForTest() {
 func QSVSkipError() string {
 	return qsvSessionSkipReason
 }
+
+// NeedInputWaitFor keeps the short MFT wait on the matched Quick Sync attempt.
+// NVENC and every other encoder keep the previous 250 ms wait.
+func NeedInputWaitFor(qsv bool) time.Duration {
+	if qsv {
+		return QSVNeedInputTimeout
+	}
+	return 250 * time.Millisecond
+}
+
+// ConfigureNeedInputWaitFor is the START_OF_STREAM wait. Only QSV uses 200 ms.
+func ConfigureNeedInputWaitFor(qsv bool) time.Duration {
+	if qsv {
+		return QSVConfigureNeedInputTimeout
+	}
+	return 3 * time.Second
+}

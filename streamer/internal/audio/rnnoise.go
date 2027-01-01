@@ -8,6 +8,7 @@ import (
 )
 
 const (
+	IsolationLight    = "light"
 	IsolationStandard = "standard"
 	IsolationStrong   = "strong"
 	rnnoiseFrame      = 480 // 10 ms at 48 kHz
@@ -27,20 +28,22 @@ func RNNoiseAvailable() bool {
 	return rnnoiseErr == nil && rnnoiseModel != nil
 }
 
-// NormalizeIsolationMode maps UI / protocol values onto standard or strong.
+// NormalizeIsolationMode maps UI / protocol values onto light, standard, or strong.
+// Unknown and empty values use Light so a new host does not opt into Strong (AI).
 func NormalizeIsolationMode(mode string) string {
-	if mode == IsolationStandard {
+	switch mode {
+	case IsolationStandard:
 		return IsolationStandard
+	case IsolationStrong:
+		return IsolationStrong
+	default:
+		return IsolationLight
 	}
-	return IsolationStrong
 }
 
-// DefaultIsolationMode prefers Strong (AI) when RNNoise is available.
+// DefaultIsolationMode is Light: stationary fan and hiss only.
 func DefaultIsolationMode() string {
-	if RNNoiseAvailable() {
-		return IsolationStrong
-	}
-	return IsolationStandard
+	return IsolationLight
 }
 
 // RNNoiseIsolator runs RNNoise on 48 kHz 10 ms mono frames.
@@ -135,7 +138,8 @@ func (r *RNNoiseIsolator) Process(samples []int16, sampleRate int) []int16 {
 	return stereo
 }
 
-// ApplyVoiceIsolation runs Strong (AI) when requested and available, otherwise Standard spectral.
+// ApplyVoiceIsolation runs Strong (AI) when requested and available.
+// Light keeps every voice and only pulls down stationary noise. Standard stays the spectral filter.
 func ApplyVoiceIsolation(iso *VoiceIsolator, rnn *RNNoiseIsolator, samples []int16, mode string) ([]int16, string, *RNNoiseIsolator) {
 	used := NormalizeIsolationMode(mode)
 	if used == IsolationStrong {
@@ -150,6 +154,7 @@ func ApplyVoiceIsolation(iso *VoiceIsolator, rnn *RNNoiseIsolator, samples []int
 	if iso == nil {
 		iso = NewVoiceIsolator()
 	}
+	iso.light = used == IsolationLight
 	return iso.ProcessSpectral(samples), used, rnn
 }
 

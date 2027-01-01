@@ -25,6 +25,7 @@ import {
   type MonitorDecodeState,
 } from "./webrtcLiveness";
 import { audioContextNeedsResume, desktopAudioContext, unlockDesktopAudio } from "./desktopAudio";
+import { createRoomBoost, type RoomBoostChain } from "./roomBoost";
 import { createWheelScaler, isMacViewer, mapViewerKeyEvent } from "./desktopInput";
 import {
   classifyWebrtcJson,
@@ -107,6 +108,7 @@ export interface WebrtcViewerHandle {
   setInputContext: (next: { monitors?: DesktopMonitorRect[]; monitor?: string; layout?: "native" | "side" }) => void;
   setClickToTrack: (enabled: boolean) => void;
   setLocalMuted: (muted: boolean) => void;
+  setRoomBoost: (enabled: boolean) => void;
   setDecodePaused: (paused: boolean) => void;
   setNetworkRtt: (rttMs: number) => void;
   suppressZoomModifierKeys: (keys: string[], holdMs?: number) => void;
@@ -182,6 +184,8 @@ export async function attachWebrtcViewer(options: {
   const assembler = new ChunkAssembler();
   let audioCtx: AudioContext | null = desktopAudioContext();
   let gain: GainNode | null = null;
+  let roomBoost: RoomBoostChain | null = null;
+  let roomBoostOn = false;
   let htmlAudioRoute: HtmlAudioRoute | null = null;
   let player: PcmPlayer | null = null;
   let localMuted = false;
@@ -708,11 +712,15 @@ export async function attachWebrtcViewer(options: {
         preferHtmlAudio: shouldPreferBufferAudioPlayer(),
       });
     }
-    if (!player && gain) {
-      player = createBufferSourcePlayer(audioCtx, gain);
+    if (!roomBoost && gain) {
+      roomBoost = createRoomBoost(audioCtx, gain);
+      roomBoost.setEnabled(roomBoostOn);
+    }
+    if (!player && roomBoost) {
+      player = createBufferSourcePlayer(audioCtx, roomBoost.input);
       setDesktopAudioPlayerMode("Buffer");
       if (!shouldPreferBufferAudioPlayer()) {
-        void createDesktopAudioPlayer(audioCtx, gain).then((next) => {
+        void createDesktopAudioPlayer(audioCtx, roomBoost.input).then((next) => {
           if (closed) {
             next.close();
             return;
@@ -1519,6 +1527,11 @@ export async function attachWebrtcViewer(options: {
       localMuted = muted;
       ensureAudio();
       applyLocalGain();
+    },
+    setRoomBoost: (enabled: boolean) => {
+      roomBoostOn = enabled;
+      ensureAudio();
+      roomBoost?.setEnabled(enabled);
     },
     setNetworkRtt: (rttMs: number) => {
       if (rttMs > 0) networkRttMs = rttMs;

@@ -13,9 +13,9 @@ async function readText(relative: string): Promise<string> {
 
 describe("v1.24.18 streamer pipeline and layout refit", () => {
   it("bumps the app and streamer to 1.24.18", async () => {
-    expect(APP_VERSION).toBe("1.24.21");
+    expect(APP_VERSION).toBe("1.24.22");
     const version = await readText("streamer/internal/version/version.go");
-    expect(version).toContain('Number = "1.24.21"');
+    expect(version).toContain('Number = "1.24.22"');
   });
 
   it("applies quality without resetting encoders and answers ping immediately", async () => {

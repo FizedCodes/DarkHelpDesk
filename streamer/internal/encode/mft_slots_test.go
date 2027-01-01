@@ -30,6 +30,7 @@ func TestNvidiaAsyncMFTEventSlotsAndStartupOrder(t *testing.T) {
 		"wait := 3 * time.Second",
 		"collectAsyncEvents(wait",
 		"QSVConfigureNeedInputTimeout",
+		"NVENC keeps the previous order",
 		"MfNoEventsAvailable(rawHR)",
 	} {
 		if !strings.Contains(text, want) {

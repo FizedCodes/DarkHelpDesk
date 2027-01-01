@@ -207,7 +207,7 @@ func (e *mfEncoder) encodeZeroCopy(width, height int, texture, device uintptr, q
 		if err := e.configure(width, height, bitrate, qualityVsSpeed); err != nil {
 			return Encoded{}, err
 		}
-		if e.async && e.needInputCount == 0 {
+		if e.async && e.qsvMatched() && e.needInputCount == 0 {
 			return Encoded{}, fmt.Errorf("timed out waiting for MFT event %d", meTransformNeedInput)
 		}
 	} else if e.bitrate != bitrate {

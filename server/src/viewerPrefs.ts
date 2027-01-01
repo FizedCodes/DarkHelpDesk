@@ -18,7 +18,8 @@ export const mixerPrefsSchema = z.object({
   micAgc: z.boolean().default(true),
   autoDuck: z.boolean().default(true),
   voiceIsolation: z.boolean().default(true),
-  voiceIsolationMode: z.enum(["standard", "strong"]).default("strong"),
+  voiceIsolationMode: z.enum(["light", "standard", "strong"]).default("light"),
+  roomBoost: z.boolean().default(false),
   micDevice: z.string().trim().min(1).max(240).default("auto"),
   outputDevice: z.string().trim().min(1).max(240).default("auto"),
   sessions: z.record(z.string(), sessionPrefSchema).default({}),
@@ -63,7 +64,13 @@ export class ViewerPrefsStore {
   async load(): Promise<ViewerPrefsFile> {
     try {
       const raw = await fs.readFile(this.filePath, "utf8");
-      this.data = viewerPrefsFileSchema.parse(JSON.parse(raw) as unknown);
+      const parsed = JSON.parse(raw) as { hosts?: Record<string, unknown> };
+      const hosts: Record<string, HostViewerPrefs> = {};
+      for (const [hostId, value] of Object.entries(parsed.hosts ?? {})) {
+        const one = hostViewerPrefsSchema.safeParse(value);
+        if (one.success) hosts[hostId] = one.data;
+      }
+      this.data = { hosts };
     } catch {
       this.data = { hosts: {} };
     }
@@ -86,7 +93,7 @@ export class ViewerPrefsStore {
     const next: HostViewerPrefs = {
       ...current,
       ...patch,
-      mixer: patch.mixer ? mixerPrefsSchema.parse({ ...DEFAULT_MIXER_PREFS, ...current.mixer, ...patch.mixer }) : current.mixer,
+      mixer: patch.mixer ? mixerPrefsSchema.parse({ ...(current.mixer ?? {}), ...patch.mixer }) : current.mixer,
     };
     this.data = { hosts: { ...this.data.hosts, [hostId]: next } };
     await this.save();

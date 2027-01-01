@@ -18,4 +18,7 @@ func TestQSVSessionSkipRemembersAdapter(t *testing.T) {
 	if QSVNeedInputTimeout >= 250*time.Millisecond {
 		t.Fatal("QSV need-input wait must be shorter than the old 250ms stall")
 	}
+	if NeedInputWaitFor(false) != 250*time.Millisecond || ConfigureNeedInputWaitFor(false) != 3*time.Second {
+		t.Fatal("non-QSV encoders must keep the previous MFT waits")
+	}
 }

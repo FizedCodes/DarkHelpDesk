@@ -596,8 +596,8 @@ func (e *mfEncoder) configure(width, height, bitrate, qualityVsSpeed int) error 
 	_ = codecSetBool(e.transform, guidAVEncCommonLowLatency, true)
 	e.bitrateReadback = applyRateControl(e.transform, bitrate)
 	applyLowLatencyCodecAPI(e.transform, qualityVsSpeed)
-	if e.async {
-		// Subscribe before START_OF_STREAM so the first METransformNeedInput is not missed.
+	if e.async && e.qsvMatched() {
+		// QSV only: subscribe before START_OF_STREAM. NVENC keeps the previous order.
 		_ = e.eventGenerator()
 	}
 	if hr := comCall(e.transform, 23, mftMessageNotifyBeginStreaming, 0); hr != 0 {
@@ -612,6 +612,8 @@ func (e *mfEncoder) configure(width, height, bitrate, qualityVsSpeed int) error 
 		wait := 3 * time.Second
 		if e.qsvMatched() {
 			wait = QSVConfigureNeedInputTimeout
+		} else {
+			_ = e.eventGenerator()
 		}
 		if err := e.collectAsyncEvents(wait, func() bool { return e.needInputCount > 0 }); err != nil {
 			diag.Errorf("async MFT did not emit METransformNeedInput after START_OF_STREAM: %v d3d=%v input=NV12 %dx%d", err, e.d3dAttached, width, height)
@@ -712,10 +714,7 @@ func (e *mfEncoder) qsvMatched() bool {
 }
 
 func (e *mfEncoder) needInputWait() time.Duration {
-	if e.qsvMatched() {
-		return QSVNeedInputTimeout
-	}
-	return 250 * time.Millisecond
+	return NeedInputWaitFor(e.qsvMatched())
 }
 
 func (e *mfEncoder) noteQSVTimeout(reason string) {

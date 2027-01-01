@@ -1979,6 +1979,11 @@ func (s *Server) writeMixer(writer *packetWriter) {
 	duck := snap.AutoDuck
 	iso := snap.VoiceIsolation
 	rnn := audio.RNNoiseAvailable()
+	micChannels := 0
+	if stats := captureStatsOf(s.audio); stats != nil {
+		micChannels = stats.RawMicChannels()
+	}
+	micArray := audio.MicArrayExposed(micChannels)
 	writer.sendJSON(protocol.Message{
 		Type:               "mixer",
 		Sessions:           sessions,
@@ -1994,6 +1999,8 @@ func (s *Server) writeMixer(writer *packetWriter) {
 		VoiceIsolationMode: snap.IsolationMode,
 		RNNoiseAvailable:   &rnn,
 		DetectedMic:        snap.DetectedMic,
+		MicRawChannels:     micChannels,
+		MicArray:           &micArray,
 		OutputDevice:       snap.OutputDevice,
 		Master:             &master,
 		Muted:              &muted,

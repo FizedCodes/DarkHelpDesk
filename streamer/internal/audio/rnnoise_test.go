@@ -61,14 +61,17 @@ func TestRNNoiseAvailableAndDefaultMode(t *testing.T) {
 	if !RNNoiseAvailable() {
 		t.Fatal("embedded RNNoise model should load in the pure-Go port")
 	}
-	if DefaultIsolationMode() != IsolationStrong {
+	if DefaultIsolationMode() != IsolationLight {
 		t.Fatalf("default isolation mode=%s", DefaultIsolationMode())
 	}
 	if NormalizeIsolationMode("standard") != IsolationStandard {
 		t.Fatal("standard mode should stay standard")
 	}
-	if NormalizeIsolationMode("") != IsolationStrong {
-		t.Fatal("empty mode should default to strong")
+	if NormalizeIsolationMode("strong") != IsolationStrong {
+		t.Fatal("saved strong mode should stay strong")
+	}
+	if NormalizeIsolationMode("") != IsolationLight {
+		t.Fatal("empty mode should default to light")
 	}
 }
 

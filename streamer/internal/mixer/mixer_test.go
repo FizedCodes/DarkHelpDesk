@@ -11,8 +11,12 @@ func TestMicStartsOn(t *testing.T) {
 	if snap.Master != 60 {
 		t.Fatalf("master=%d", snap.Master)
 	}
-	if snap.IsolationMode != "strong" {
+	if snap.IsolationMode != "light" {
 		t.Fatalf("isolation mode=%s", snap.IsolationMode)
+	}
+	state.SetVoiceIsolationMode("strong")
+	if state.Snapshot().IsolationMode != "strong" {
+		t.Fatal("saved strong isolation must stay strong")
 	}
 }
 

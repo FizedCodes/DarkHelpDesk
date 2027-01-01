@@ -488,6 +488,7 @@ func (e *fallbackEncoder) SetAllowOtherHW(allow bool) {
 	e.mu.Unlock()
 	enc, err := openOtherHardware(luid, vendor)
 	if err != nil {
+		diag.Printf("other-adapter NVENC open failed captureLUID=%#x: %v", luid, err)
 		return
 	}
 	e.mu.Lock()

@@ -51,13 +51,22 @@ import type { CachedCapture, DeviceIdentity, JobRecord, MonitorLayout } from "..
 import {
   readAdvStatistics,
   readStageHeightForViewport,
+  DEFAULT_ZOOM_BINDINGS,
+  bindingFromKeyboard,
+  bindingFromMouse,
+  readZoomBindings,
   readZoomWheelModifier,
   remoteKeysForZoomModifier,
   writeAdvStatistics,
   writeStageHeightForViewport,
-  writeZoomWheelModifier,
-  ZOOM_WHEEL_MODIFIER_OPTIONS,
+  writeZoomBindings,
+  zoomActionForKeyboard,
+  zoomActionForMouse,
+  zoomBindingLabel,
+  zoomBindingUsesMouseButton,
   zoomWheelModifierLabel,
+  type ZoomBindAction,
+  type ZoomBindings,
   type ZoomWheelModifier,
 } from "../viewerLocalPrefs";
 import { ZoomViewport } from "../components/ZoomViewport";
@@ -282,7 +291,13 @@ export function DesktopPage({
   }, [moreOpen]);
   const [zoomMode, setZoomMode] = useState(false);
   const [advStatistics, setAdvStatistics] = useState(() => readAdvStatistics());
-  const [zoomWheelModifier, setZoomWheelModifier] = useState<ZoomWheelModifier>(() => readZoomWheelModifier());
+  const [zoomWheelModifier] = useState<ZoomWheelModifier>(() => readZoomWheelModifier());
+  const [zoomBindings, setZoomBindings] = useState<ZoomBindings>(() => readZoomBindings());
+  const [zoomCapture, setZoomCapture] = useState<ZoomBindAction | null>(null);
+  const zoomBindingsRef = useRef(zoomBindings);
+  zoomBindingsRef.current = zoomBindings;
+  const zoomCaptureRef = useRef(zoomCapture);
+  zoomCaptureRef.current = zoomCapture;
   const [viewportHeight, setViewportHeight] = useState(() => (typeof window === "undefined" ? 800 : window.innerHeight));
   const [viewerZoom, setViewerZoom] = useState(1);
   const [tileZoom, setTileZoom] = useState<Record<string, number>>({});
@@ -537,7 +552,7 @@ export function DesktopPage({
     const load = loadViewerPrefs(hostId).then((prefs) => {
       if (cancelled || hostIdRef.current !== hostId) return;
       if (prefs.mixer) {
-        savedMixerPrefsRef.current = { ...mixerPrefsFromState(DEFAULT_MIXER), ...prefs.mixer, sessions: prefs.mixer.sessions ?? {} };
+        savedMixerPrefsRef.current = mixerPrefsFromState(applyMixerPrefs(DEFAULT_MIXER, prefs.mixer), prefs.mixer);
         setMixer((prev) => applyMixerPrefs(prev, prefs.mixer));
         const live = webrtcRef.current;
         if (live) {
@@ -551,11 +566,12 @@ export function DesktopPage({
             micBoost: restored.micBoost,
             micAgc: restored.micAgc,
             autoDuck: restored.autoDuck,
-            voiceIsolation: restored.voiceIsolation,
+            voiceIsolation: restored.roomBoost ? false : restored.voiceIsolation,
             voiceIsolationMode: restored.voiceIsolationMode,
           });
           live.send({ type: "mixer-output", outputDevice: restored.outputDevice });
           live.setMaster(restored.master, restored.muted);
+          live.setRoomBoost(Boolean(restored.roomBoost));
           for (const message of savedSessionRestoreMessages(mixerRef.current.sessions, savedMixerPrefsRef.current)) {
             live.send(message);
           }
@@ -857,11 +873,12 @@ export function DesktopPage({
       micBoost: restore.micBoost,
       micAgc: restore.micAgc,
       autoDuck: restore.autoDuck,
-      voiceIsolation: restore.voiceIsolation,
+      voiceIsolation: restore.roomBoost ? false : restore.voiceIsolation,
       voiceIsolationMode: restore.voiceIsolationMode,
     });
     handle.send({ type: "mixer-output", outputDevice: restore.outputDevice });
     handle.setMaster(restore.master, restore.muted);
+    handle.setRoomBoost(Boolean(restore.roomBoost));
     mixerHolds.current = holdMixerControls(mixerHolds.current, [
       "master",
       "muted",
@@ -1099,6 +1116,8 @@ export function DesktopPage({
       voiceIsolationMode?: string;
       rnnoiseAvailable?: boolean;
       detectedMic?: string;
+      micRawChannels?: number;
+      micArray?: boolean;
       outputDevice?: string;
       master?: number;
       muted?: boolean;
@@ -1112,31 +1131,36 @@ export function DesktopPage({
     setMixer((prev) => {
       const holds = mixerHolds.current;
       const now = Date.now();
+      const saved = savedMixerPrefsRef.current;
+      const keepSaved = prefsReadyRef.current && saved != null;
       return {
         ...prev,
         mics: payloadMixer.mics ?? prev.mics,
         outputs: payloadMixer.outputs ?? prev.outputs,
-        captureMic: mixerControlHeld(holds, "captureMic", now) ? prev.captureMic : (payloadMixer.captureMic ?? prev.captureMic),
-        micVolume: mixerControlHeld(holds, "micVolume", now) ? prev.micVolume : (payloadMixer.micVolume ?? prev.micVolume),
-        micDevice: mixerControlHeld(holds, "micDevice", now) ? prev.micDevice : (payloadMixer.micDevice ?? prev.micDevice),
-        micBoost: mixerControlHeld(holds, "micBoost", now) ? prev.micBoost : (payloadMixer.micBoost ?? prev.micBoost),
-        micAgc: mixerControlHeld(holds, "micAgc", now) ? prev.micAgc : (payloadMixer.micAgc ?? prev.micAgc),
-        autoDuck: mixerControlHeld(holds, "autoDuck", now) ? prev.autoDuck : (payloadMixer.autoDuck ?? prev.autoDuck),
-        voiceIsolation: mixerControlHeld(holds, "voiceIsolation", now) ? prev.voiceIsolation : (payloadMixer.voiceIsolation ?? prev.voiceIsolation),
-        voiceIsolationMode: mixerControlHeld(holds, "voiceIsolationMode", now)
-          ? prev.voiceIsolationMode
-          : payloadMixer.voiceIsolationMode === "standard"
-            ? "standard"
-            : (payloadMixer.voiceIsolationMode === "strong" ? "strong" : prev.voiceIsolationMode),
+        captureMic: mixerControlHeld(holds, "captureMic", now) || keepSaved ? (keepSaved && !mixerControlHeld(holds, "captureMic", now) ? saved.captureMic : prev.captureMic) : (payloadMixer.captureMic ?? prev.captureMic),
+        micVolume: mixerControlHeld(holds, "micVolume", now) || keepSaved ? (keepSaved && !mixerControlHeld(holds, "micVolume", now) ? saved.micVolume : prev.micVolume) : (payloadMixer.micVolume ?? prev.micVolume),
+        micDevice: mixerControlHeld(holds, "micDevice", now) || keepSaved ? (keepSaved && !mixerControlHeld(holds, "micDevice", now) ? saved.micDevice : prev.micDevice) : (payloadMixer.micDevice ?? prev.micDevice),
+        micBoost: mixerControlHeld(holds, "micBoost", now) || keepSaved ? (keepSaved && !mixerControlHeld(holds, "micBoost", now) ? saved.micBoost : prev.micBoost) : (payloadMixer.micBoost ?? prev.micBoost),
+        micAgc: mixerControlHeld(holds, "micAgc", now) || keepSaved ? (keepSaved && !mixerControlHeld(holds, "micAgc", now) ? saved.micAgc : prev.micAgc) : (payloadMixer.micAgc ?? prev.micAgc),
+        autoDuck: mixerControlHeld(holds, "autoDuck", now) || keepSaved ? (keepSaved && !mixerControlHeld(holds, "autoDuck", now) ? saved.autoDuck : prev.autoDuck) : (payloadMixer.autoDuck ?? prev.autoDuck),
+        voiceIsolation: mixerControlHeld(holds, "voiceIsolation", now) || keepSaved ? (keepSaved && !mixerControlHeld(holds, "voiceIsolation", now) ? saved.voiceIsolation : prev.voiceIsolation) : (payloadMixer.voiceIsolation ?? prev.voiceIsolation),
+        voiceIsolationMode: mixerControlHeld(holds, "voiceIsolationMode", now) || keepSaved
+          ? (keepSaved && !mixerControlHeld(holds, "voiceIsolationMode", now) ? saved.voiceIsolationMode : prev.voiceIsolationMode)
+          : payloadMixer.voiceIsolationMode === "standard" || payloadMixer.voiceIsolationMode === "strong" || payloadMixer.voiceIsolationMode === "light"
+            ? payloadMixer.voiceIsolationMode
+            : prev.voiceIsolationMode,
+        roomBoost: keepSaved ? saved.roomBoost : prev.roomBoost,
+        micRawChannels: payloadMixer.micRawChannels ?? prev.micRawChannels,
+        micArray: payloadMixer.micArray ?? prev.micArray,
         rnnoiseAvailable: payloadMixer.rnnoiseAvailable ?? prev.rnnoiseAvailable,
         detectedMic: payloadMixer.detectedMic ?? prev.detectedMic,
         sessions: applySavedSessions(
           mixerControlHeld(holds, "sessions", now) ? prev.sessions : (payloadMixer.sessions ?? prev.sessions),
           savedMixerPrefsRef.current,
         ),
-        outputDevice: mixerControlHeld(holds, "outputDevice", now) ? prev.outputDevice : (payloadMixer.outputDevice ?? prev.outputDevice),
-        master: mixerControlHeld(holds, "master", now) ? prev.master : (payloadMixer.master ?? prev.master),
-        muted: mixerControlHeld(holds, "muted", now) ? prev.muted : (payloadMixer.muted ?? prev.muted),
+        outputDevice: mixerControlHeld(holds, "outputDevice", now) || keepSaved ? (keepSaved && !mixerControlHeld(holds, "outputDevice", now) ? saved.outputDevice : prev.outputDevice) : (payloadMixer.outputDevice ?? prev.outputDevice),
+        master: mixerControlHeld(holds, "master", now) || keepSaved ? (keepSaved && !mixerControlHeld(holds, "master", now) ? saved.master : prev.master) : (payloadMixer.master ?? prev.master),
+        muted: mixerControlHeld(holds, "muted", now) || keepSaved ? (keepSaved && !mixerControlHeld(holds, "muted", now) ? saved.muted : prev.muted) : (payloadMixer.muted ?? prev.muted),
         desktopPeak: payloadMixer.desktopPeak ?? prev.desktopPeak,
         micPeak: payloadMixer.micPeak ?? prev.micPeak,
         micPeakDb: payloadMixer.micPeakDb ?? prev.micPeakDb,
@@ -1176,12 +1200,14 @@ export function DesktopPage({
     if (next.autoDuck !== mixer.autoDuck) keys.push("autoDuck");
     if (next.voiceIsolation !== mixer.voiceIsolation) keys.push("voiceIsolation");
     if (next.voiceIsolationMode !== mixer.voiceIsolationMode) keys.push("voiceIsolationMode");
+    if (Boolean(next.roomBoost) !== Boolean(mixer.roomBoost)) keys.push("roomBoost");
     if (next.micDevice !== mixer.micDevice) keys.push("micDevice");
     if (next.outputDevice !== mixer.outputDevice) keys.push("outputDevice");
     if (JSON.stringify(next.sessions) !== JSON.stringify(mixer.sessions)) keys.push("sessions");
     mixerHolds.current = holdMixerControls(mixerHolds.current, keys);
     const prev = mixer;
     setMixer({ ...next, error: undefined });
+    webrtcRef.current?.setRoomBoost(Boolean(next.roomBoost));
     if (selected?.id && prefsReadyRef.current) {
       savedMixerPrefsRef.current = mixerPrefsFromState(next, savedMixerPrefsRef.current);
       void saveViewerPrefs(selected.id, { mixer: savedMixerPrefsRef.current, splitRatio, fitMode });
@@ -1519,7 +1545,44 @@ export function DesktopPage({
   useEffect(() => {
     const onZoomKey = (event: KeyboardEvent) => {
       if (isTypingTarget(event.target) || isConsoleInputTarget(event.target) || isConsoleInputTarget(document.activeElement)) return;
-      const action = viewerZoomShortcut(event, !viewOnlyRef.current);
+      if (zoomCaptureRef.current) {
+        const captured = bindingFromKeyboard(event);
+        if (!captured) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const action = zoomCaptureRef.current;
+        const next = { ...zoomBindingsRef.current, [action]: captured };
+        setZoomBindings(next);
+        writeZoomBindings(next);
+        setZoomCapture(null);
+        return;
+      }
+      const action = zoomActionForKeyboard(event, zoomBindingsRef.current, !viewOnlyRef.current) ?? viewerZoomShortcut(event, !viewOnlyRef.current);
+      if (!action) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (action === "in") bumpViewerZoomRef.current(1);
+      else if (action === "out") bumpViewerZoomRef.current(-1);
+      else resetViewerZoomRef.current();
+    };
+    const onZoomMouse = (event: MouseEvent) => {
+      if (event.button === 3 || event.button === 4) {
+        if (zoomCaptureRef.current || zoomBindingUsesMouseButton(zoomBindingsRef.current, event.button)) {
+          event.preventDefault();
+        }
+      }
+      if (event.type === "auxclick") return;
+      if (zoomCaptureRef.current) {
+        event.preventDefault();
+        event.stopPropagation();
+        const action = zoomCaptureRef.current;
+        const next = { ...zoomBindingsRef.current, [action]: bindingFromMouse(event) };
+        setZoomBindings(next);
+        writeZoomBindings(next);
+        setZoomCapture(null);
+        return;
+      }
+      const action = zoomActionForMouse(event, zoomBindingsRef.current, !viewOnlyRef.current);
       if (!action) return;
       event.preventDefault();
       event.stopPropagation();
@@ -1528,7 +1591,13 @@ export function DesktopPage({
       else resetViewerZoomRef.current();
     };
     window.addEventListener("keydown", onZoomKey, true);
-    return () => window.removeEventListener("keydown", onZoomKey, true);
+    window.addEventListener("mousedown", onZoomMouse, true);
+    window.addEventListener("auxclick", onZoomMouse, true);
+    return () => {
+      window.removeEventListener("keydown", onZoomKey, true);
+      window.removeEventListener("mousedown", onZoomMouse, true);
+      window.removeEventListener("auxclick", onZoomMouse, true);
+    };
   }, []);
   const monitorButtonLabel = (item: MonitorBounds, index: number) =>
     formatMonitorDisplayName({
@@ -2269,25 +2338,32 @@ export function DesktopPage({
                 </div>
               </div>
               <div className="rd-more-section">
-                <div className="rd-more-title">Zoom modifier</div>
-                <label className="rd-more-field">
-                  <select
-                    className="input"
-                    value={zoomWheelModifier}
-                    aria-label="Zoom wheel modifier"
-                    onChange={(event) => {
-                      const next = event.target.value as ZoomWheelModifier;
-                      setZoomWheelModifier(next);
-                      writeZoomWheelModifier(next);
+                <div className="rd-more-title">Zoom bindings</div>
+                {(["in", "out", "reset"] as ZoomBindAction[]).map((action) => (
+                  <div key={action} className="rd-more-row">
+                    <button
+                      type="button"
+                      className={`btn ${zoomCapture === action ? "btn-accent" : ""}`}
+                      onClick={() => setZoomCapture(action)}
+                    >
+                      {action === "in" ? "Zoom in" : action === "out" ? "Zoom out" : "Zoom reset"}: {zoomCapture === action ? "Press a key or mouse button" : zoomBindingLabel(zoomBindings[action])}
+                    </button>
+                  </div>
+                ))}
+                <div className="rd-more-row">
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => {
+                      const next = { in: { ...DEFAULT_ZOOM_BINDINGS.in }, out: { ...DEFAULT_ZOOM_BINDINGS.out }, reset: DEFAULT_ZOOM_BINDINGS.reset ? { ...DEFAULT_ZOOM_BINDINGS.reset } : null };
+                      setZoomBindings(next);
+                      writeZoomBindings(next);
+                      setZoomCapture(null);
                     }}
                   >
-                    {ZOOM_WHEEL_MODIFIER_OPTIONS.map((option) => (
-                      <option key={option} value={option}>
-                        {zoomWheelModifierLabel(option)}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                    Reset to default (Ctrl)
+                  </button>
+                </div>
               </div>
             </div>
           ) : null}

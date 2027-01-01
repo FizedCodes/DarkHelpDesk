@@ -36,6 +36,7 @@ type VoiceIsolator struct {
 	twRe     []float64
 	twIm     []float64
 	hopCount int
+	light    bool
 }
 
 type biquad struct {
@@ -244,7 +245,13 @@ func (v *VoiceIsolator) suppressFrame() {
 		} else if !speechLike {
 			v.noise[k] = 0.75*v.noise[k] + 0.25*min
 		}
-		noise := v.noise[k] * isolateOverSub
+		overSub := isolateOverSub
+		floor := isolateFloor
+		if v.light {
+			overSub = 1.15
+			floor = 0.35
+		}
+		noise := v.noise[k] * overSub
 		sub := power - noise
 		if sub < 0 {
 			sub = 0
@@ -253,8 +260,8 @@ func (v *VoiceIsolator) suppressFrame() {
 		if power > 1e-12 {
 			gain = sub / power
 		}
-		if gain < isolateFloor {
-			gain = isolateFloor
+		if gain < floor {
+			gain = floor
 		}
 		v.gain[k] = 0.65*v.gain[k] + 0.35*gain
 		g := v.gain[k]

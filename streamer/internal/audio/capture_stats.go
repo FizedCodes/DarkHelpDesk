@@ -10,10 +10,11 @@ import (
 type CaptureStats struct {
 	mu sync.Mutex
 
-	MicFormat     string
-	DesktopFormat string
-	MicPeak       int
-	DesktopPeak   int
+	MicFormat      string
+	DesktopFormat  string
+	MicPeak        int
+	DesktopPeak    int
+	MicRawChannels int
 
 	MicUnderruns      atomic.Uint64
 	DesktopUnderruns  atomic.Uint64
@@ -42,6 +43,28 @@ func (s *CaptureStats) NoteFormat(mic, desktop string) {
 	s.mu.Unlock()
 }
 
+func (s *CaptureStats) NoteMicChannels(channels int) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.MicRawChannels = channels
+	s.mu.Unlock()
+}
+
+func (s *CaptureStats) RawMicChannels() int {
+	if s == nil {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.MicRawChannels
+}
+
+func MicArrayExposed(channels int) bool {
+	return channels > 1
+}
+
 func (s *CaptureStats) NotePeaks(mic, desktop int) {
 	if s == nil {
 		return
@@ -59,10 +82,15 @@ func (s *CaptureStats) Line() string {
 	s.mu.Lock()
 	micFmt, deskFmt := s.MicFormat, s.DesktopFormat
 	micPk, deskPk := s.MicPeak, s.DesktopPeak
+	micCh := s.MicRawChannels
 	s.mu.Unlock()
+	array := "no"
+	if MicArrayExposed(micCh) {
+		array = "yes"
+	}
 	return fmt.Sprintf(
-		"audio micFmt=%s deskFmt=%s micPeak=%d deskPeak=%d micUnderrun=%d deskUnderrun=%d micOverflow=%d deskOverflow=%d discontinuity=%d silent=%d suppressed=%d queueDrop=%d sent=%d micErr=%d micReopen=%d",
-		micFmt, deskFmt, micPk, deskPk,
+		"audio micFmt=%s deskFmt=%s micRawChannels=%d micArray=%s micPeak=%d deskPeak=%d micUnderrun=%d deskUnderrun=%d micOverflow=%d deskOverflow=%d discontinuity=%d silent=%d suppressed=%d queueDrop=%d sent=%d micErr=%d micReopen=%d",
+		micFmt, deskFmt, micCh, array, micPk, deskPk,
 		s.MicUnderruns.Load(), s.DesktopUnderruns.Load(), s.MicOverflows.Load(), s.DesktopOverflows.Load(),
 		s.Discontinuities.Load(), s.SilentFlags.Load(), s.SuppressedPackets.Load(), s.QueueDrops.Load(),
 		s.SentPackets.Load(), s.MicReadErrors.Load(), s.MicReopens.Load(),

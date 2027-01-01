@@ -20,7 +20,7 @@ export interface MixerMic {
   name: string;
 }
 
-export type IsolationMode = "standard" | "strong";
+export type IsolationMode = "light" | "standard" | "strong";
 
 export interface MixerState {
   master: number;
@@ -32,6 +32,9 @@ export interface MixerState {
   autoDuck: boolean;
   voiceIsolation: boolean;
   voiceIsolationMode: IsolationMode;
+  roomBoost?: boolean;
+  micRawChannels?: number;
+  micArray?: boolean;
   rnnoiseAvailable?: boolean;
   micDevice: string;
   detectedMic?: string;
@@ -57,7 +60,8 @@ export const DEFAULT_MIXER: MixerState = {
   micAgc: true,
   autoDuck: true,
   voiceIsolation: true,
-  voiceIsolationMode: "strong",
+  voiceIsolationMode: "light",
+  roomBoost: false,
   micDevice: "auto",
   outputDevice: "auto",
   sessions: [],
@@ -105,7 +109,9 @@ export function AudioMixer({
 }) {
   const [diagnostics, setDiagnostics] = useState(() => formatDesktopAudioDiagnostics(readDesktopAudioDiagnostics()));
   const strongAvailable = state.rnnoiseAvailable !== false;
-  const isolationMode = state.voiceIsolationMode === "standard" || !strongAvailable ? "standard" : "strong";
+  const isolationMode = state.voiceIsolationMode === "standard" || state.voiceIsolationMode === "strong" || state.voiceIsolationMode === "light"
+    ? (state.voiceIsolationMode === "strong" && !strongAvailable ? "light" : state.voiceIsolationMode)
+    : "light";
 
   useEffect(() => {
     if (!open) return;
@@ -245,8 +251,12 @@ export function AudioMixer({
             className="input mt-1"
             value={isolationMode}
             disabled={!state.captureMic || !state.voiceIsolation}
-            onChange={(e) => onChange({ ...state, voiceIsolationMode: e.target.value === "standard" ? "standard" : "strong" })}
+            onChange={(e) => {
+              const value = e.target.value;
+              onChange({ ...state, voiceIsolationMode: value === "standard" || value === "strong" ? value : "light" });
+            }}
           >
+            <option value="light">Light</option>
             <option value="standard">Standard spectral</option>
             <option value="strong" disabled={!strongAvailable}>
               Strong (AI)
@@ -254,9 +264,27 @@ export function AudioMixer({
           </select>
         </label>
         <p className="mb-3 text-xs text-[var(--muted)]">
-          On by default with Capture Mic. Strong (AI) uses RNNoise when the streamer can load it, otherwise Standard spectral.
-          Steady laptop fan noise is suppressed while speech stays in the mix.
+          Light is the default for a new host. It removes stationary fan and hiss and keeps every voice.
+          Strong (AI) stays opt-in and uses RNNoise when the streamer can load it.
         </p>
+        <label className="mb-2 flex items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            checked={Boolean(state.roomBoost)}
+            disabled={!state.captureMic}
+            onChange={(e) => onChange({ ...state, roomBoost: e.target.checked })}
+          />
+          Room boost
+        </label>
+        <p className="mb-3 text-xs text-[var(--muted)]">
+          Room boost runs in this browser on the received audio. Isolation turns off, distant speech is lifted, and a limiter keeps the level from clipping.
+        </p>
+        {state.micRawChannels != null ? (
+          <p className="mb-3 text-xs text-[var(--muted)]">
+            Mic channels: {state.micRawChannels}
+            {state.micArray ? " (array)" : ""}
+          </p>
+        ) : null}
         <label className="mb-3 flex items-center gap-2 text-sm">
           <input
             type="checkbox"

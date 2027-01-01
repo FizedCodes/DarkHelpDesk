@@ -176,7 +176,7 @@ describe("viewer and audio polish", () => {
   });
 
   it("sends isolation mode with mixer-mic updates", () => {
-    expect(DEFAULT_MIXER.voiceIsolationMode).toBe("strong");
+    expect(DEFAULT_MIXER.voiceIsolationMode).toBe("light");
     expect(mixerDeltaMessages(DEFAULT_MIXER, { ...DEFAULT_MIXER, voiceIsolationMode: "standard" })[0]).toMatchObject({
       type: "mixer-mic",
       voiceIsolationMode: "standard",

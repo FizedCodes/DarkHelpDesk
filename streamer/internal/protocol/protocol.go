@@ -45,6 +45,8 @@ type Message struct {
 	VoiceIsolationMode string            `json:"voiceIsolationMode,omitempty"`
 	RNNoiseAvailable   *bool             `json:"rnnoiseAvailable,omitempty"`
 	DetectedMic        string            `json:"detectedMic,omitempty"`
+	MicRawChannels     int               `json:"micRawChannels,omitempty"`
+	MicArray           *bool             `json:"micArray,omitempty"`
 	OutputDevice       string            `json:"outputDevice,omitempty"`
 	Master             *int              `json:"master,omitempty"`
 	Muted              *bool             `json:"muted,omitempty"`

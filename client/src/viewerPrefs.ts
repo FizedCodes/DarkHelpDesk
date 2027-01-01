@@ -6,7 +6,7 @@ export const VIEWER_PREFS_STORAGE_PREFIX = "dhd.viewerPrefs.";
 export const HANDDEDNESS_STORAGE_KEY = "dhd.mobileHandedness";
 
 export type FitMode = "window" | "width";
-export type IsolationMode = "standard" | "strong";
+export type IsolationMode = "light" | "standard" | "strong";
 export type Handedness = "right" | "left";
 
 export interface MixerSessionPref {
@@ -24,6 +24,7 @@ export interface MixerPrefs {
   autoDuck: boolean;
   voiceIsolation: boolean;
   voiceIsolationMode: IsolationMode;
+  roomBoost: boolean;
   micDevice: string;
   outputDevice: string;
   sessions: Record<string, MixerSessionPref>;
@@ -49,7 +50,8 @@ export const DEFAULT_MIXER_PREFS: MixerPrefs = {
   micAgc: true,
   autoDuck: true,
   voiceIsolation: true,
-  voiceIsolationMode: "strong",
+  voiceIsolationMode: "light",
+  roomBoost: false,
   micDevice: "auto",
   outputDevice: "auto",
   sessions: {},
@@ -65,8 +67,30 @@ function clampMaster(value: unknown): number {
   return Math.max(0, Math.min(100, Math.round(n)));
 }
 
-export function normalizeIsolationMode(mode: unknown): IsolationMode {
-  return mode === "standard" ? "standard" : "strong";
+export function normalizeIsolationMode(mode: unknown, fallback: IsolationMode = "light"): IsolationMode {
+  if (mode === "light" || mode === "standard" || mode === "strong") return mode;
+  return fallback;
+}
+
+/** Keep every saved mixer field. Light is used only when isolation was never saved. */
+export function migrateMixerPrefs(saved?: Partial<MixerPrefs> | null): MixerPrefs {
+  const src = saved ?? {};
+  const sessions = src.sessions && typeof src.sessions === "object" ? src.sessions : {};
+  return {
+    master: src.master == null ? DEFAULT_MIXER_PREFS.master : clampMaster(src.master),
+    muted: src.muted ?? DEFAULT_MIXER_PREFS.muted,
+    captureMic: src.captureMic ?? DEFAULT_MIXER_PREFS.captureMic,
+    micVolume: src.micVolume == null ? DEFAULT_MIXER_PREFS.micVolume : Math.max(0, Math.min(300, Math.round(Number(src.micVolume) || 0))),
+    micBoost: src.micBoost ?? DEFAULT_MIXER_PREFS.micBoost,
+    micAgc: src.micAgc ?? DEFAULT_MIXER_PREFS.micAgc,
+    autoDuck: src.autoDuck ?? DEFAULT_MIXER_PREFS.autoDuck,
+    voiceIsolation: src.voiceIsolation ?? DEFAULT_MIXER_PREFS.voiceIsolation,
+    voiceIsolationMode: src.voiceIsolationMode == null ? "light" : normalizeIsolationMode(src.voiceIsolationMode, "light"),
+    roomBoost: Boolean(src.roomBoost),
+    micDevice: src.micDevice || "auto",
+    outputDevice: src.outputDevice || "auto",
+    sessions,
+  };
 }
 
 export function sessionPrefKey(session: { exe?: string; name?: string; pid?: number }): string {
@@ -109,6 +133,7 @@ export function mixerPrefsFromState(state: MixerState, previous?: Partial<MixerP
     autoDuck: state.autoDuck !== false,
     voiceIsolation: state.voiceIsolation !== false,
     voiceIsolationMode: normalizeIsolationMode(state.voiceIsolationMode),
+    roomBoost: Boolean(state.roomBoost),
     micDevice: state.micDevice || "auto",
     outputDevice: state.outputDevice || "auto",
     sessions,
@@ -133,7 +158,8 @@ export function applyMixerPrefs(base: MixerState, prefs?: Partial<MixerPrefs> | 
     micAgc: prefs.micAgc ?? base.micAgc,
     autoDuck: prefs.autoDuck ?? base.autoDuck,
     voiceIsolation: prefs.voiceIsolation ?? base.voiceIsolation,
-    voiceIsolationMode: normalizeIsolationMode(prefs.voiceIsolationMode ?? base.voiceIsolationMode),
+    voiceIsolationMode: prefs.voiceIsolationMode == null ? normalizeIsolationMode(base.voiceIsolationMode) : normalizeIsolationMode(prefs.voiceIsolationMode),
+    roomBoost: prefs.roomBoost ?? base.roomBoost ?? false,
     micDevice: prefs.micDevice ?? base.micDevice,
     outputDevice: prefs.outputDevice ?? base.outputDevice,
     sessions,
@@ -186,7 +212,9 @@ export function readLocalViewerPrefs(
   const raw = storage?.getItem(storageKey(hostId));
   if (!raw) return null;
   try {
-    return JSON.parse(raw) as HostViewerPrefs;
+    const parsed = JSON.parse(raw) as HostViewerPrefs;
+    if (parsed?.mixer) parsed.mixer = migrateMixerPrefs(parsed.mixer);
+    return parsed;
   } catch {
     return null;
   }
@@ -204,18 +232,21 @@ export async function loadViewerPrefs(hostId: string): Promise<HostViewerPrefs> 
   try {
     const data = await api<{ prefs: HostViewerPrefs }>(`/api/hosts/${encodeURIComponent(hostId)}/viewer-prefs`);
     if (data.prefs && (data.prefs.mixer || data.prefs.splitRatio != null || data.prefs.fitMode || data.prefs.bottomMargin != null || data.prefs.playerWidth != null || data.prefs.dualWidth != null || data.prefs.theaterPlayer != null || data.prefs.desktopAudio != null)) {
-      writeLocalViewerPrefs(hostId, data.prefs);
-      return data.prefs;
+      const migrated = data.prefs.mixer ? { ...data.prefs, mixer: migrateMixerPrefs(data.prefs.mixer) } : data.prefs;
+      writeLocalViewerPrefs(hostId, migrated);
+      return migrated;
     }
   } catch {
     // Fall back to the last local copy when Lab is unreachable.
   }
-  return readLocalViewerPrefs(hostId) ?? {};
+  const local = readLocalViewerPrefs(hostId);
+  if (local?.mixer) return { ...local, mixer: migrateMixerPrefs(local.mixer) };
+  return local ?? {};
 }
 
 export async function saveViewerPrefs(hostId: string, prefs: HostViewerPrefs): Promise<HostViewerPrefs> {
   const current = readLocalViewerPrefs(hostId) ?? {};
-  const next = { ...current, ...prefs, mixer: prefs.mixer ? { ...DEFAULT_MIXER_PREFS, ...current.mixer, ...prefs.mixer } : current.mixer };
+  const next = { ...current, ...prefs, mixer: prefs.mixer ? migrateMixerPrefs({ ...current.mixer, ...prefs.mixer }) : current.mixer };
   writeLocalViewerPrefs(hostId, next);
   try {
     const data = await api<{ prefs: HostViewerPrefs }>(`/api/hosts/${encodeURIComponent(hostId)}/viewer-prefs`, {

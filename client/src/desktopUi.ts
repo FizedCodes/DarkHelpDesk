@@ -626,6 +626,7 @@ export interface MixerDeltaState {
   autoDuck?: boolean;
   voiceIsolation?: boolean;
   voiceIsolationMode?: string;
+  roomBoost?: boolean;
   micDevice: string;
   outputDevice: string;
   sessions: MixerDeltaSession[];
@@ -644,7 +645,8 @@ export function mixerDeltaMessages(prev: MixerDeltaState, next: MixerDeltaState)
     Boolean(next.micAgc) !== Boolean(prev.micAgc) ||
     Boolean(next.autoDuck) !== Boolean(prev.autoDuck) ||
     Boolean(next.voiceIsolation) !== Boolean(prev.voiceIsolation) ||
-    (next.voiceIsolationMode ?? "strong") !== (prev.voiceIsolationMode ?? "strong")
+    (next.voiceIsolationMode ?? "light") !== (prev.voiceIsolationMode ?? "light") ||
+    Boolean(next.roomBoost) !== Boolean(prev.roomBoost)
   ) {
     messages.push({
       type: "mixer-mic",
@@ -654,8 +656,8 @@ export function mixerDeltaMessages(prev: MixerDeltaState, next: MixerDeltaState)
       micBoost: Boolean(next.micBoost),
       micAgc: next.micAgc !== false,
       autoDuck: next.autoDuck !== false,
-      voiceIsolation: next.voiceIsolation !== false,
-      voiceIsolationMode: next.voiceIsolationMode === "standard" ? "standard" : "strong",
+      voiceIsolation: next.roomBoost ? false : next.voiceIsolation !== false,
+      voiceIsolationMode: next.voiceIsolationMode === "standard" || next.voiceIsolationMode === "strong" ? next.voiceIsolationMode : "light",
     });
   }
   if (next.outputDevice !== prev.outputDevice) {
@@ -692,7 +694,8 @@ export function mixerSliderOnlyChange(prev: MixerDeltaState, next: MixerDeltaSta
     Boolean(next.micAgc) === Boolean(prev.micAgc) &&
     Boolean(next.autoDuck) === Boolean(prev.autoDuck) &&
     Boolean(next.voiceIsolation) === Boolean(prev.voiceIsolation) &&
-    (next.voiceIsolationMode ?? "strong") === (prev.voiceIsolationMode ?? "strong") &&
+    (next.voiceIsolationMode ?? "light") === (prev.voiceIsolationMode ?? "light") &&
+    Boolean(next.roomBoost) === Boolean(prev.roomBoost) &&
     next.outputDevice === prev.outputDevice &&
     JSON.stringify(next.sessions) === JSON.stringify(prev.sessions) &&
     (next.master !== prev.master || next.muted !== prev.muted || next.micVolume !== prev.micVolume)

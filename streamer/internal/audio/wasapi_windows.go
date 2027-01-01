@@ -486,7 +486,13 @@ func (c *wasapiCapturer) openMic(deviceID string) error {
 	}
 	if c.stats != nil {
 		c.stats.NoteFormat(FormatAudioFormat(parsed), FormatAudioFormat(c.loopFormat))
+		c.stats.NoteMicChannels(parsed.Channels)
 		c.stats.MicReopens.Add(1)
+	}
+	if MicArrayExposed(parsed.Channels) {
+		diag.Printf("mic raw channels=%d array=yes device exposes more than one capture channel; beamforming is not applied", parsed.Channels)
+	} else {
+		diag.Printf("mic raw channels=%d array=no", parsed.Channels)
 	}
 	if c.micDevice == "" {
 		c.micDevice = deviceID
