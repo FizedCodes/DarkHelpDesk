@@ -14,7 +14,7 @@ This is a local code-only application. Do not publish it to a public web host.
 - Live tail of `live-session.log` and a file browser for per-friend session archives
 - Optional dashboard PIN, localhost bind by default, and Windows helper scripts
 - Direct native Windows ZeroTier SSH to `10.241.x.x:22` by default, with optional custom SOCKS5
-- DarkHelpDesk Companion (DC2) on friend PCs: a visible Scheduled Task that keeps Lab reachable over a DDNS reverse-SSH tunnel when Tailscale and ZeroTier are down
+- DHD Connectivity Agent on the owner's Windows PCs: a LocalSystem service that health-checks the mesh and keeps a warm IPv6 reverse-SSH tunnel to Lab
 - On-demand Remote Desktop with WebRTC (default, video + audio mixer) and SSH-tunneled VNC/`noVNC` fallback
 - SFTP file browser plus a one-level TreeSize Lite scanner and Quick Bloat Check
 - Processes tab: silent live process table (CPU, RAM, GPU, disk impact, executable path), Show in Files, and guarded Kill
@@ -54,11 +54,11 @@ Important `.env` values:
 | `TUNNEL_PORT_START` | `18080` | First local port used by LAN tunnels. |
 | `TUNNEL_PORT_END` | `18180` | Last local port used by LAN tunnels. |
 | `TUNNEL_IDLE_MS` | `600000` | Close an idle LAN tunnel after this many milliseconds. |
-| `DC2_DDNS_HOST` | `ho44746.glddns.com` | Public DDNS name friend PCs use for the reverse-SSH fallback. |
-| `DC2_DDNS_PORT` | `47822` | Hardened Lab OpenSSH port forwarded by the router. |
-| `DC2_LAB_TAILSCALE_HOST` | `lab.mouse-rudd.ts.net` | First mesh probe target from the companion. |
+| `DC2_LAB_IPV6_HOST` | `2600:4040:7cd9:7100::110` | Lab public IPv6 address or hostname for the warm reverse tunnel. |
+| `DC2_LAB_IPV6_PORT` | `47822` | Lab OpenSSH port used by `dhd-dc2` reverse tunnels. |
+| `DC2_LAB_TAILSCALE_HOST` | `lab.mouse-rudd.ts.net` | First mesh probe target from the agent. |
 | `DC2_LAB_ZEROTIER_IP` | empty | Lab ZeroTier IP used as the second mesh probe. |
-| `DC2_LAB_HOST_KEY` | empty | Lab OpenSSH host public key pin. Required before generating DC2 installers. |
+| `DC2_LAB_HOST_KEY` | empty | Lab OpenSSH host public key pin. Required before generating Connectivity Agent installers. |
 
 `config/hosts.json` is gitignored. Each host stores a friendly name, hostname, ZeroTier IP, SSH username, SSH port, path to the private key **on Lab**, and notes.
 
@@ -125,13 +125,13 @@ Screenshots and visible actions create a one-shot interactive scheduled task so 
 
 Windows OpenSSH runs every command through `cmd.exe /c`, which rejects command lines over 8,191 characters ("The command line is too long."). So DarkHelpDesk never puts a script on the command line. Each run starts the same short `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -OutputFormat Text -EncodedCommand …` loader (under 500 characters), streams the real script as base64 over the SSH channel's stdin, then sends EOF. The loader reads stdin and runs it as one script block. This works the same whether the PC's default OpenSSH shell is `cmd.exe` or PowerShell, keeps multi-line scripts and exit codes intact, and writes no script file to the PC. Any command line longer than 8,000 characters is refused before it is sent.
 
-## DarkHelpDesk Companion (DC2)
+## DHD Connectivity Agent
 
-DC2 is a visible Scheduled Task on each friend PC named **DarkHelpDesk Companion (DC2)**. It starts at boot, survives closing the dashboard app, and checks Lab every 2 minutes. If Tailscale and ZeroTier cannot reach Lab, the built-in OpenSSH client opens an outbound reverse tunnel (`ssh -R`) to the DDNS endpoint and drops that tunnel after the mesh recovers. No extra companion binary is installed.
+The owner's Windows PCs run a LocalSystem service named **DHD Connectivity Agent** (`DHDConnectivityAgent`). It starts at boot, health-checks Tailscale and ZeroTier, and keeps a warm outbound IPv6 reverse tunnel to Lab. Mesh stays preferred. The agent never restarts mesh software on its own; **Reconnect mesh** on the Fleet card is the only restart path.
 
-Use **Install DarkHelpDesk Companion (DC2)** on a Fleet card. Copy the zip to the friend PC and double-click `DarkTech-Support-Setup-DC2.bat`. A confirmation dialog appears first. **Uninstall DC2** downloads the matching uninstaller.
+Build the service binary with `scripts/build-connectivity-agent.sh`, then use **Install DHD Connectivity Agent** on a Fleet card. Copy the zip to the target PC and double-click `Install-DHD-Connectivity-Agent.bat` once. **Uninstall DHD Connectivity Agent** stays in the UI.
 
-Operator router, Lab sshd, and firewall settings are in `docs/DC2-DDNS-FAILOVER.md`. Live reverse-tunnel testing against Lab/DDNS needs that operator setup.
+Lab IPv6, sshd, and router notes are in `docs/CONNECTIVITY-AGENT.md`. Do not reconfigure Lab from this repo.
 
 ## Portable WebRTC streamer for Remote Desktop
 
@@ -239,4 +239,4 @@ You can also run custom PowerShell. The remote window prints each step and close
 npm test
 ```
 
-The suite covers host config CRUD/validation, live-log formatting and archiving, archive path-traversal protection and cleanup, Lab SOCKS5 route planning, SSH-banner probes with TCP RTT latency, Low-Data Mode defaults, the main API endpoints, SFTP path validation, physical monitor sorting, log colorizer parsing, SSH KEX exclusion, SOCKS5 socket handoff, target PC firewall setup, network verdicts, tunnel lifecycle/cleanup, Remote Desktop / Files / Network / LAN Tunnel routes, the tunnel reverse proxy, the SOCKS5 dialer, scan/VNC progress, ZeroTier discovery, DC2 installer/uninstaller scripts, watcher mesh-up/mesh-down/flapping logic, and mesh-to-DDNS probe failover.
+The suite covers host config CRUD/validation, live-log formatting and archiving, archive path-traversal protection and cleanup, Lab SOCKS5 route planning, SSH-banner probes with TCP RTT latency, Low-Data Mode defaults, the main API endpoints, SFTP path validation, physical monitor sorting, log colorizer parsing, SSH KEX exclusion, SOCKS5 socket handoff, target PC firewall setup, network verdicts, tunnel lifecycle/cleanup, Remote Desktop / Files / Network / LAN Tunnel routes, the tunnel reverse proxy, the SOCKS5 dialer, scan/VNC progress, ZeroTier discovery, Connectivity Agent installer/uninstaller scripts, parallel mesh and IPv6 route state, authorized_keys lines, and the Reconnect mesh command path.

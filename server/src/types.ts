@@ -47,8 +47,8 @@ export interface DashboardPrefs {
   zerotierApiToken: string;
   relayMode: RelayModePref;
   silentMode: boolean;
-  dc2DdnsHost: string;
-  dc2DdnsPort: number;
+  dc2LabIpv6Host: string;
+  dc2LabIpv6Port: number;
   dc2LabZeroTierIp: string;
   dc2LabTailscaleHost: string;
   dc2LabProbePort: number;
@@ -65,7 +65,7 @@ export interface HostsFile {
   hosts: FriendHost[];
 }
 
-export type HostPathKind = "mesh" | "ddns-fallback";
+export type HostPathKind = "mesh" | "ipv6-tunnel";
 
 export interface HostStatus {
   hostId: string;
@@ -134,8 +134,8 @@ export interface AppSettings {
   webrtcToolsReady: boolean;
   dc2ToolsDir: string;
   dc2ToolsReady: boolean;
-  dc2DdnsHost: string;
-  dc2DdnsPort: number;
+  dc2LabIpv6Host: string;
+  dc2LabIpv6Port: number;
   dc2LabZeroTierIp: string;
   dc2LabTailscaleHost: string;
   dc2LabProbePort: number;
@@ -176,8 +176,8 @@ export interface EnvConfig {
   ztSocksContainer: string;
   dc2ToolsDir: string;
   dc2RegistryPath: string;
-  dc2DdnsHost: string;
-  dc2DdnsPort: number;
+  dc2LabIpv6Host: string;
+  dc2LabIpv6Port: number;
   dc2LabZeroTierIp: string;
   dc2LabTailscaleHost: string;
   dc2LabProbePort: number;

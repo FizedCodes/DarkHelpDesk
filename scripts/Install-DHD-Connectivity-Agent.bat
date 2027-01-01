@@ -1,9 +1,9 @@
 @echo off
 setlocal EnableExtensions
-title DarkHelpDesk Companion (DC2) Setup
-echo DarkHelpDesk Companion (DC2)
-echo This keeps Lab reachable if the dashboard is closed and Tailscale/ZeroTier are down.
-echo It uses the built-in OpenSSH client and a visible Scheduled Task.
+title DHD Connectivity Agent Setup
+echo DHD Connectivity Agent
+echo This installs a Windows service that keeps Lab reachable over the mesh
+echo and a warm IPv6 reverse-SSH tunnel. It also enables OpenSSH Server if needed.
 echo.
 
 net session >nul 2>&1
@@ -19,13 +19,13 @@ if exist "%SRC%Setup-Target-PC.ps1" (
   powershell -NoProfile -ExecutionPolicy Bypass -File "%SRC%Setup-Target-PC.ps1"
 )
 
-if not exist "%SRC%DC2-Install.ps1" (
-  echo DC2-Install.ps1 was not found next to this script.
+if not exist "%SRC%Install-Agent.ps1" (
+  echo Install-Agent.ps1 was not found next to this script.
   pause
   exit /b 1
 )
 
-powershell -NoProfile -ExecutionPolicy Bypass -File "%SRC%DC2-Install.ps1"
+powershell -NoProfile -ExecutionPolicy Bypass -File "%SRC%Install-Agent.ps1"
 set "ERR=%ERRORLEVEL%"
 echo.
 if not "%ERR%"=="0" (
@@ -33,6 +33,6 @@ if not "%ERR%"=="0" (
   pause
   exit /b %ERR%
 )
-echo Install finished. The task DarkHelpDesk Companion (DC2) is visible in Task Scheduler.
+echo Install finished. Service DHD Connectivity Agent starts at boot.
 pause
 exit /b 0

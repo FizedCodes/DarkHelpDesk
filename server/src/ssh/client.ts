@@ -387,7 +387,7 @@ export class SshGateway {
     return {
       id: "lab",
       endpoint: { host: "127.0.0.1", port: target.reverseSshPort },
-      via: "ddns-fallback",
+      via: "ipv6-tunnel",
     };
   }
 
@@ -1173,8 +1173,8 @@ export function describeAttempt(attempt: RouteAttempt): string {
   if (attempt.socks5?.enabled) {
     return `SOCKS5 ${attempt.socks5.host}:${attempt.socks5.port} → ${attempt.endpoint.host}:${attempt.endpoint.port}`;
   }
-  if (attempt.via === "ddns-fallback") {
-    return `DDNS fallback ${attempt.endpoint.host}:${attempt.endpoint.port}`;
+  if (attempt.via === "ipv6-tunnel") {
+    return `IPv6 tunnel ${attempt.endpoint.host}:${attempt.endpoint.port}`;
   }
   return `Direct ${attempt.endpoint.host}:${attempt.endpoint.port}`;
 }
@@ -1188,8 +1188,8 @@ export async function probeAttempt(
     return sshBannerProbe(attempt.endpoint.host, attempt.endpoint.port, timeoutMs, attempt.socks5);
   }
   // Reverse-tunnel endpoints live on Lab loopback. ICMP to 127.0.0.1 would
-  // succeed even when the friend's DDNS tunnel is down, so require an SSH banner.
-  if (attempt.via === "ddns-fallback") {
+  // succeed even when the IPv6 tunnel is down, so require an SSH banner.
+  if (attempt.via === "ipv6-tunnel") {
     return sshBannerProbe(attempt.endpoint.host, attempt.endpoint.port, timeoutMs);
   }
   return reachabilityProbe(attempt.endpoint.host, attempt.endpoint.port, timeoutMs);

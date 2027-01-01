@@ -274,41 +274,67 @@ export function FleetPage() {
               className="btn btn-accent"
               onClick={() => {
                 void confirm({
-                  title: `Install DarkHelpDesk Companion (DC2) for ${active.name}?`,
+                  title: `Install DHD Connectivity Agent for ${active.name}?`,
                   message:
-                    "This downloads a per-PC installer bundle. Copy it to the selected PC and double-click Install-DarkHelpDesk-Companion-DC2.bat. The companion stays installed if the DarkHelpDesk app is closed, and opens a DDNS reverse-SSH tunnel only when Tailscale and ZeroTier cannot reach Lab.",
+                    "This downloads a per-PC installer bundle. Copy it to the selected PC and double-click Install-DHD-Connectivity-Agent.bat once. The Windows service starts at boot, health-checks the mesh, and keeps a warm IPv6 reverse-SSH tunnel to Lab.",
                   target: `${active.name} · ${active.hostname}`,
-                  confirmLabel: "Download DC2 Installer",
+                  confirmLabel: "Download installer",
                 }).then((ok) => {
                   if (ok) {
-                    void downloadPost(`/api/hosts/${active.id}/dc2/installer`, `DarkHelpDesk-Companion-DC2-${active.hostname}.zip`).catch((err) =>
+                    void downloadPost(`/api/hosts/${active.id}/dc2/installer`, `DHD-Connectivity-Agent-${active.hostname}.zip`).catch((err) =>
                       setError(err instanceof Error ? err.message : String(err)),
                     );
                   }
                 });
               }}
             >
-              Install DarkHelpDesk Companion (DC2)
+              Install DHD Connectivity Agent
             </button>
             <button
               className="btn"
               onClick={() => {
                 void confirm({
-                  title: `Uninstall DarkHelpDesk Companion (DC2) from ${active.name}?`,
+                  title: `Reconnect mesh on ${active.name}?`,
                   message:
-                    "This downloads the uninstaller bundle. Run Uninstall-DarkHelpDesk-Companion-DC2.bat on the selected PC to remove the visible DarkHelpDesk Companion (DC2) scheduled task, keys, known_hosts pin, and config.",
+                    "This tells the DHD Connectivity Agent to restart ZeroTier One and/or Tailscale on the selected PC, then report back. Mesh is never restarted automatically.",
                   target: `${active.name} · ${active.hostname}`,
-                  confirmLabel: "Download DC2 Uninstaller",
+                  confirmLabel: "Reconnect mesh",
                 }).then((ok) => {
                   if (ok) {
-                    void downloadPost(`/api/hosts/${active.id}/dc2/uninstaller`, `DarkHelpDesk-Companion-DC2-Uninstall-${active.hostname}.zip`).catch(
+                    void api<{ ok: boolean; result: { ok: boolean; restarted?: string[]; error?: string } }>(
+                      `/api/hosts/${active.id}/connectivity/reconnect-mesh`,
+                      { method: "POST" },
+                    )
+                      .then((data) => {
+                        setError(data.result.ok ? null : data.result.error || "Mesh reconnect failed");
+                      })
+                      .catch((err) => setError(err instanceof Error ? err.message : String(err)));
+                  }
+                });
+              }}
+            >
+              Reconnect mesh
+            </button>
+            <button
+              className="btn"
+              onClick={() => {
+                void confirm({
+                  title: `Uninstall DHD Connectivity Agent from ${active.name}?`,
+                  message:
+                    "This downloads the uninstaller and, if the PC is reachable, asks Lab to stop and delete the service remotely. Run Uninstall-DHD-Connectivity-Agent.bat on the PC if the remote uninstall cannot finish.",
+                  target: `${active.name} · ${active.hostname}`,
+                  confirmLabel: "Uninstall agent",
+                }).then((ok) => {
+                  if (ok) {
+                    void api(`/api/hosts/${active.id}/connectivity/uninstall`, { method: "POST" }).catch(() => undefined);
+                    void downloadPost(`/api/hosts/${active.id}/dc2/uninstaller`, `DHD-Connectivity-Agent-Uninstall-${active.hostname}.zip`).catch(
                       (err) => setError(err instanceof Error ? err.message : String(err)),
                     );
                   }
                 });
               }}
             >
-              Uninstall DC2
+              Uninstall DHD Connectivity Agent
             </button>
             <button className="btn btn-accent" onClick={() => void startScan(active)}>
               Silent Scan
@@ -429,9 +455,14 @@ export function FleetPage() {
                         </span>
                       ) : null;
                     })()}
-                    {host.status?.pathKind === "ddns-fallback" ? <span className="badge">DDNS fallback</span> : null}
-                    {host.status?.pathKind === "mesh" ? <span className="badge">Mesh</span> : null}
-                    {host.dc2?.provisioned ? <span className="badge">DC2 ready</span> : null}
+                    {host.dc2?.mesh === "up" ? <span className="badge">Mesh up</span> : null}
+                    {host.dc2?.mesh === "down" ? <span className="badge">Mesh down</span> : null}
+                    {host.dc2?.ipv6Tunnel === "up" ? <span className="badge">IPv6 tunnel up</span> : null}
+                    {host.dc2?.ipv6Tunnel === "down" ? <span className="badge">IPv6 tunnel down</span> : null}
+                    {host.dc2?.ipv6Tunnel === "unavailable" ? <span className="badge">IPv6 unavailable</span> : null}
+                    {host.dc2?.sessionPath === "mesh" ? <span className="badge">Session: mesh</span> : null}
+                    {host.dc2?.sessionPath === "ipv6" ? <span className="badge">Session: IPv6</span> : null}
+                    {host.dc2?.provisioned ? <span className="badge">Agent ready</span> : null}
                     {devices[host.id]?.lidClosed === true ? <span className="badge">Lid Closed</span> : null}
                     {devices[host.id]?.displayOff === true && devices[host.id]?.lidClosed !== true ? <span className="badge">Display Off</span> : null}
                   </div>
@@ -446,22 +477,47 @@ export function FleetPage() {
                   <button
                     className="btn"
                     onClick={() => {
-                      void downloadPost(`/api/hosts/${host.id}/dc2/installer`, `DarkHelpDesk-Companion-DC2-${host.hostname}.zip`).catch((err) =>
+                      void downloadPost(`/api/hosts/${host.id}/dc2/installer`, `DHD-Connectivity-Agent-${host.hostname}.zip`).catch((err) =>
                         setError(err instanceof Error ? err.message : String(err)),
                       );
                     }}
                   >
-                    Install DarkHelpDesk Companion (DC2)
+                    Install DHD Connectivity Agent
                   </button>
                   <button
                     className="btn"
                     onClick={() => {
-                      void downloadPost(`/api/hosts/${host.id}/dc2/uninstaller`, `DarkHelpDesk-Companion-DC2-Uninstall-${host.hostname}.zip`).catch(
+                      void confirm({
+                        title: `Reconnect mesh on ${host.name}?`,
+                        message:
+                          "This tells the DHD Connectivity Agent to restart ZeroTier One and/or Tailscale on this PC, then report back. Mesh is never restarted automatically.",
+                        target: `${host.name} · ${host.hostname}`,
+                        confirmLabel: "Reconnect mesh",
+                      }).then((ok) => {
+                        if (ok) {
+                          void api<{ ok: boolean; result: { ok: boolean; error?: string } }>(`/api/hosts/${host.id}/connectivity/reconnect-mesh`, {
+                            method: "POST",
+                          })
+                            .then((data) => {
+                              setError(data.result.ok ? null : data.result.error || "Mesh reconnect failed");
+                            })
+                            .catch((err) => setError(err instanceof Error ? err.message : String(err)));
+                        }
+                      });
+                    }}
+                  >
+                    Reconnect mesh
+                  </button>
+                  <button
+                    className="btn"
+                    onClick={() => {
+                      void api(`/api/hosts/${host.id}/connectivity/uninstall`, { method: "POST" }).catch(() => undefined);
+                      void downloadPost(`/api/hosts/${host.id}/dc2/uninstaller`, `DHD-Connectivity-Agent-Uninstall-${host.hostname}.zip`).catch(
                         (err) => setError(err instanceof Error ? err.message : String(err)),
                       );
                     }}
                   >
-                    Uninstall DC2
+                    Uninstall DHD Connectivity Agent
                   </button>
                   <button className="btn" onClick={() => setEditing(host)}>
                     Edit

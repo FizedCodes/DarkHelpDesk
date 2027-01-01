@@ -1,3 +1,3 @@
 @echo off
-REM Headless-capable onboarding wrapper: existing target PC setup, then DC2 companion.
-call "%~dp0Install-DarkHelpDesk-Companion-DC2.bat"
+REM Headless-capable onboarding wrapper: existing target PC setup, then DHD Connectivity Agent.
+call "%~dp0Install-DHD-Connectivity-Agent.bat"

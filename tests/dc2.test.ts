@@ -8,7 +8,10 @@ import { authorizedKeyLine, generateDc2KeyPair, looksLikeOpenSshPublicKey } from
 import { Dc2Registry, nextFreePort } from "../server/src/dc2/registry.js";
 import { companionConfigJson } from "../server/src/dc2/bundle.js";
 import { labSshdSnippet, operatorChecklist } from "../server/src/dc2/sshd.js";
-import { backoffMs, emptyWatchState, knownHostsLine, sshReverseArgs, stepWatch } from "../server/src/dc2/watch.js";
+import { backoffMs, knownHostsLine, sshReverseArgs } from "../server/src/dc2/watch.js";
+import { classifyIpv6, decideRoutes } from "../server/src/dc2/routes.js";
+import { parseReconnectResult, reconnectRequestJson, reconnectWriteCommand } from "../server/src/dc2/reconnect.js";
+import { appendAuthorizedKeyLine } from "../server/src/dc2/authorized.js";
 import { ProbeService } from "../server/src/hosts/probe.js";
 import { parseHostInput } from "../server/src/hosts/schema.js";
 import { DashboardStore } from "../server/src/dashboard/store.js";
@@ -30,24 +33,18 @@ async function listenBanner(banner: string | null): Promise<{ port: number; clos
   };
 }
 
-describe("DC2 keys, registry, and installer helpers", () => {
+describe("Connectivity Agent keys, registry, and installer helpers", () => {
   it("generates unique OpenSSH keys and restricted authorized_keys lines", async () => {
-    const a = await generateDc2KeyPair("dc2-a");
-    const b = await generateDc2KeyPair("dc2-b");
+    const a = await generateDc2KeyPair("dhd-a");
+    const b = await generateDc2KeyPair("dhd-b");
     expect(a.publicKeyOpenSsh).not.toBe(b.publicKeyOpenSsh);
     expect(looksLikeOpenSshPublicKey(a.publicKeyOpenSsh)).toBe(true);
     expect(a.privateKeyPem).toMatch(/BEGIN (OPENSSH PRIVATE KEY|PRIVATE KEY)/);
     const line = authorizedKeyLine({
       publicKeyOpenSsh: a.publicKeyOpenSsh,
       reverseSshPort: 23000,
-      reverseWebrtcPort: 23001,
-      reverseVncPort: 23002,
-      comment: "dc2-a",
     });
-    expect(line).toContain('permitlisten="127.0.0.1:23000"');
-    expect(line).toContain("restrict,port-forwarding");
-    expect(line).toContain("no-pty");
-    expect(line).toContain("permitopen=");
+    expect(line).toBe(`restrict,port-forwarding,permitlisten="127.0.0.1:23000" ${a.publicKeyOpenSsh.trim().split(/\s+/).slice(0, 2).join(" ")}`);
     expect(line).not.toContain(a.privateKeyPem);
   });
 
@@ -58,21 +55,21 @@ describe("DC2 keys, registry, and installer helpers", () => {
     const second = await registry.ensureHost("host-b", "B-PC");
     const again = await registry.ensureHost("host-a", "A-PC");
     expect(first.reverseSshPort).toBe(23000);
-    expect(second.reverseSshPort).toBeGreaterThan(first.reverseVncPort);
+    expect(second.reverseSshPort).toBe(23001);
     expect(again.publicKeyOpenSsh).toBe(first.publicKeyOpenSsh);
     expect(first.publicKeyOpenSsh).not.toBe(second.publicKeyOpenSsh);
     const keys = await registry.authorizedKeysFile();
-    expect(keys).toContain("dc2-host-a");
-    expect(keys).toContain("dc2-host-b");
+    expect(keys).toContain("dhd-host-a");
+    expect(keys).toContain('permitlisten="127.0.0.1:23000"');
   });
 
-  it("builds a store zip and companion config without sharing keys", async () => {
+  it("builds service config with IPv6 target, disabled relay, and no DDNS", async () => {
     const zip = buildZip([
-      { name: "dc2.json", data: Buffer.from("{}", "utf8") },
+      { name: "agent.json", data: Buffer.from("{}", "utf8") },
       { name: "README.txt", data: Buffer.from("ok", "utf8") },
     ]);
     expect(zip.subarray(0, 2).toString()).toBe("PK");
-    const keys = await generateDc2KeyPair("dc2-host");
+    const keys = await generateDc2KeyPair("dhd-host");
     const json = companionConfigJson(
       { id: "h1", ...sampleHost, routes: { lab: { host: sampleHost.zerotierIp, port: 22 }, grokbot: null }, routeOverride: "inherit", primaryRoute: "lab", autoFailover: true },
       {
@@ -80,15 +77,14 @@ describe("DC2 keys, registry, and installer helpers", () => {
         publicKeyOpenSsh: keys.publicKeyOpenSsh,
         privateKeyPem: keys.privateKeyPem,
         reverseSshPort: 23000,
-        reverseWebrtcPort: 23001,
-        reverseVncPort: 23002,
         provisionToken: "abc12345",
         createdAt: new Date().toISOString(),
         lastBundleAt: null,
+        lastAgentStatus: null,
       },
       {
-        ddnsHost: "ho44746.glddns.com",
-        ddnsPort: 47822,
+        labIpv6Host: "2600:4040:7cd9:7100::110",
+        labIpv6Port: 47822,
         sshUser: "dhd-dc2",
         labHostKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeKeyForTestsOnly000000000000 lab",
         labTailscaleHost: "lab.mouse-rudd.ts.net",
@@ -96,83 +92,83 @@ describe("DC2 keys, registry, and installer helpers", () => {
         labProbePort: 3844,
       },
     );
-    expect(json).toContain("ho44746.glddns.com");
-    expect(json).toContain("abc12345");
+    expect(json).toContain("2600:4040:7cd9:7100::110");
+    expect(json).toContain('"enabled": false');
+    expect(json).not.toContain("ho44746");
+    expect(json).not.toContain("ddns");
     expect(json).not.toContain("privateKeyPem");
   });
 
-  it("documents sshd and router settings", () => {
+  it("documents existing Lab sshd and IPv6 router settings", () => {
     const snippet = labSshdSnippet({ port: 47822, sshUser: "dhd-dc2", authorizedKeysPath: "C:/ProgramData/ssh/dhd-dc2_authorized_keys" });
-    expect(snippet).toContain("Port 47822");
-    expect(snippet).toContain("PasswordAuthentication no");
+    expect(snippet).toContain("47822");
     expect(snippet).toContain("GatewayPorts no");
     const checklist = operatorChecklist({
-      ddnsHost: "ho44746.glddns.com",
-      ddnsPort: 47822,
-      labLanIp: "192.168.5.110",
+      labIpv6Host: "2600:4040:7cd9:7100::110",
+      labIpv6Port: 47822,
       sshUser: "dhd-dc2",
     });
     expect(checklist.join("\n")).toContain("TCP 47822");
-    expect(checklist.join("\n")).toContain("192.168.5.110");
+    expect(checklist.join("\n")).toContain("carrier-grade NAT");
+    expect(checklist.join("\n")).not.toContain("ho44746");
   });
 
-  it("skips used reverse ports", () => {
+  it("skips used reverse ports and appends an authorized_keys line once", async () => {
     expect(nextFreePort(23000, new Set([23000, 23001]))).toBe(23002);
+    const { dir } = await makeTempEnv();
+    const file = path.join(dir, "authorized_keys");
+    const line = 'restrict,port-forwarding,permitlisten="127.0.0.1:23000" ssh-ed25519 AAAATEST dhd-a';
+    expect(await appendAuthorizedKeyLine(file, line)).toBe("appended");
+    expect(await appendAuthorizedKeyLine(file, line)).toBe("exists");
   });
 });
 
-describe("DC2 watcher mesh/failover core", () => {
-  it("does not open a tunnel while the mesh stays up", () => {
-    let state = emptyWatchState();
-    for (let i = 0; i < 4; i += 1) {
-      const stepped = stepWatch(state, true);
-      state = stepped.state;
-      expect(stepped.decision.wantTunnel).toBe(false);
-      expect(stepped.decision.tearDownTunnel).toBe(false);
-    }
+describe("Connectivity route state machine", () => {
+  it("keeps mesh and IPv6 live in parallel", () => {
+    const both = decideRoutes(true, "up");
+    expect(both.sessionPath).toBe("mesh");
+    expect(both.livePaths).toBe(2);
+    expect(both.wantIpv6Tunnel).toBe(true);
   });
 
-  it("opens the tunnel only after two consecutive mesh misses", () => {
-    let state = emptyWatchState();
-    const first = stepWatch(state, false);
-    expect(first.decision.wantTunnel).toBe(false);
-    const second = stepWatch(first.state, false);
-    expect(second.decision.wantTunnel).toBe(true);
+  it("uses the IPv6 tunnel when mesh is down", () => {
+    const ipv6 = decideRoutes(false, "up");
+    expect(ipv6.sessionPath).toBe("ipv6");
+    expect(ipv6.livePaths).toBe(1);
   });
 
-  it("debounces flapping before opening or dropping the tunnel", () => {
-    let state = emptyWatchState();
-    state = stepWatch(state, false).state;
-    const recovered = stepWatch(state, true);
-    expect(recovered.decision.wantTunnel).toBe(false);
-    state = stepWatch(recovered.state, false).state;
-    state = stepWatch(state, false).state;
-    expect(state.tunnelWanted).toBe(true);
-    const hold = stepWatch(state, true);
-    expect(hold.decision.tearDownTunnel).toBe(false);
-    expect(hold.decision.wantTunnel).toBe(true);
-    const drop = stepWatch(hold.state, true);
-    expect(drop.decision.tearDownTunnel).toBe(true);
-    expect(drop.decision.wantTunnel).toBe(false);
+  it("reports none when both paths are down", () => {
+    const none = decideRoutes(false, "down");
+    expect(none.sessionPath).toBe("none");
+    expect(none.livePaths).toBe(0);
   });
 
-  it("builds pinned ssh -R arguments and backoff bounds", () => {
+  it("reports IPv6 unavailable without wanting a tunnel", () => {
+    const no6 = decideRoutes(true, "unavailable");
+    expect(no6.ipv6Tunnel).toBe("unavailable");
+    expect(no6.wantIpv6Tunnel).toBe(false);
+    expect(classifyIpv6(false, true)).toBe("unavailable");
+  });
+
+  it("builds pinned IPv6 ssh -R arguments and backoff bounds", () => {
     const args = sshReverseArgs({
-      keyPath: "C:\\ProgramData\\DarkHelpDesk-DC2\\dc2_ed25519",
-      knownHostsPath: "C:\\ProgramData\\DarkHelpDesk-DC2\\known_hosts",
-      ddnsHost: "ho44746.glddns.com",
-      ddnsPort: 47822,
+      keyPath: "C:\\ProgramData\\DarkHelpDesk\\ConnectivityAgent\\host_ed25519",
+      knownHostsPath: "C:\\ProgramData\\DarkHelpDesk\\ConnectivityAgent\\known_hosts",
+      labIpv6Host: "2600:4040:7cd9:7100::110",
+      labIpv6Port: 47822,
       sshUser: "dhd-dc2",
       reverseSshPort: 23000,
-      friendSshPort: 22,
+      hostSshPort: 22,
     });
     expect(args).toContain("-N");
     expect(args).toContain("ExitOnForwardFailure=yes");
     expect(args).toContain("ServerAliveInterval=30");
     expect(args).toContain("StrictHostKeyChecking=yes");
+    expect(args).toContain("AddressFamily=inet6");
     expect(args.join(" ")).toContain("127.0.0.1:23000:127.0.0.1:22");
-    expect(knownHostsLine("ho44746.glddns.com", 47822, "ssh-ed25519 AAAATEST lab")).toBe(
-      "[ho44746.glddns.com]:47822 ssh-ed25519 AAAATEST",
+    expect(args.join(" ")).toContain("dhd-dc2@[2600:4040:7cd9:7100::110]");
+    expect(knownHostsLine("2600:4040:7cd9:7100::110", 47822, "ssh-ed25519 AAAATEST lab")).toBe(
+      "[2600:4040:7cd9:7100::110]:47822 ssh-ed25519 AAAATEST",
     );
     const delay = backoffMs(3, () => 0.5);
     expect(delay).toBeGreaterThanOrEqual(2500);
@@ -180,53 +176,86 @@ describe("DC2 watcher mesh/failover core", () => {
   });
 });
 
-describe("DC2 installer and uninstaller scripts", () => {
-  it("registers a visible scheduled task and does not impersonate svchost", async () => {
-    const install = await fs.readFile(path.join(process.cwd(), "scripts", "dc2", "DC2-Install.ps1"), "utf8");
-    const watch = await fs.readFile(path.join(process.cwd(), "scripts", "dc2", "DC2-Watch.ps1"), "utf8");
-    const core = await fs.readFile(path.join(process.cwd(), "scripts", "dc2", "DC2-WatchCore.ps1"), "utf8");
-    const bat = await fs.readFile(path.join(process.cwd(), "scripts", "Install-DarkHelpDesk-Companion-DC2.bat"), "utf8");
-    expect(install).toContain("DarkHelpDesk Companion (DC2)");
-    expect(install).toContain("OpenSSH.Client");
-    expect(install).toContain("OpenSSH.Server");
-    expect(install).toContain("Register-ScheduledTask");
-    expect(install.toLowerCase()).not.toContain("svchost");
-    expect(core).toContain("ExitOnForwardFailure=yes");
-    expect(core).toContain("ServerAliveInterval=30");
-    expect(watch).toContain("health check");
-    expect(bat).toContain("Setup-Target-PC.ps1");
+describe("Reconnect mesh command path", () => {
+  it("builds a request the agent can consume and parses the matching result", () => {
+    const json = reconnectRequestJson("req-1");
+    expect(json).toContain("req-1");
+    expect(json).toContain("zerotier");
+    expect(json).toContain("tailscale");
+    const command = reconnectWriteCommand(json);
+    expect(command).toContain("reconnect.request");
+    expect(command).toContain("ConnectivityAgent");
+    expect(parseReconnectResult("", "req-1")).toBeNull();
+    expect(parseReconnectResult(JSON.stringify({ id: "other", ok: true, restarted: [] }), "req-1")).toBeNull();
+    const parsed = parseReconnectResult(JSON.stringify({ id: "req-1", ok: true, restarted: ["ZeroTierOneService"] }), "req-1");
+    expect(parsed?.ok).toBe(true);
+    expect(parsed?.restarted).toEqual(["ZeroTierOneService"]);
   });
 
-  it("uninstall removes the task, keys, known_hosts, and config", async () => {
-    const uninstall = await fs.readFile(path.join(process.cwd(), "scripts", "dc2", "DC2-Uninstall.ps1"), "utf8");
-    expect(uninstall).toContain("Unregister-ScheduledTask");
-    expect(uninstall).toContain("DarkHelpDesk Companion (DC2)");
-    expect(uninstall).toContain("DarkHelpDesk-DC2");
-    expect(uninstall).toContain("ZeroTier and OpenSSH server settings stay in place");
+  it("exposes a confirm-gated reconnect endpoint", async () => {
+    const { app } = await makeTempEnv();
+    const created = await request(app).post("/api/hosts").send(sampleHost);
+    const id = created.body.host.id as string;
+    const missing = await request(app).post(`/api/hosts/${id}/connectivity/reconnect-mesh`);
+    expect(missing.status).toBe(400);
+    expect(missing.body.error).toMatch(/not provisioned/);
   });
 });
 
-describe("DC2 dashboard API and mesh vs DDNS probe", () => {
-  it("saves DC2 settings and lists registry state", async () => {
+describe("Connectivity Agent installer scripts", () => {
+  it("installs a real Windows service and does not impersonate svchost", async () => {
+    const install = await fs.readFile(path.join(process.cwd(), "scripts", "connectivity", "Install-Agent.ps1"), "utf8");
+    const bat = await fs.readFile(path.join(process.cwd(), "scripts", "Install-DHD-Connectivity-Agent.bat"), "utf8");
+    expect(install).toContain("DHD Connectivity Agent");
+    expect(install).toContain("DHDConnectivityAgent");
+    expect(install).toContain("OpenSSH.Client");
+    expect(install).toContain("OpenSSH.Server");
+    expect(install).toContain("New-Service");
+    expect(install).toContain("LocalSystem");
+    expect(install).toContain("restart/5000/restart/5000/restart/5000");
+    expect(install).toContain("reset= 86400");
+    expect(install.toLowerCase()).not.toContain("svchost");
+    expect(install).not.toContain("Register-ScheduledTask");
+    expect(bat).toContain("Start-Process");
+    expect(bat).toContain("Install-Agent.ps1");
+  });
+
+  it("uninstall stops the service and removes files and keys", async () => {
+    const uninstall = await fs.readFile(path.join(process.cwd(), "scripts", "connectivity", "Uninstall-Agent.ps1"), "utf8");
+    expect(uninstall).toContain("DHDConnectivityAgent");
+    expect(uninstall).toContain("sc.exe delete");
+    expect(uninstall).toContain("ConnectivityAgent");
+    expect(uninstall).toContain("ZeroTier, Tailscale, and OpenSSH server settings stay in place");
+  });
+});
+
+describe("Connectivity dashboard API and mesh vs IPv6 probe", () => {
+  it("saves IPv6 settings and lists registry state", async () => {
     const { app } = await makeTempEnv();
     const saved = await request(app).put("/api/settings/dc2").send({
-      ddnsHost: "ho44746.glddns.com",
-      ddnsPort: 47822,
+      labIpv6Host: "2600:4040:7cd9:7100::110",
+      labIpv6Port: 47822,
       labZeroTierIp: "10.241.0.2",
       labHostKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeKeyForTestsOnly000000000000 lab",
     });
     expect(saved.status).toBe(200);
-    expect(saved.body.dc2DdnsPort).toBe(47822);
+    expect(saved.body.dc2LabIpv6Port).toBe(47822);
     const listed = await request(app).get("/api/dc2");
     expect(listed.status).toBe(200);
     expect(listed.body.sshdSnippet).toContain("dhd-dc2");
     expect(listed.body.settings.labHostKey).toBeUndefined();
+    expect(JSON.stringify(listed.body)).not.toContain("ho44746");
   });
 
-  it("builds an installer zip from the OpenSSH scripts without a companion binary", async () => {
-    const { app } = await makeTempEnv();
+  it("builds an installer zip that includes the service binary", async () => {
+    const { app, env } = await makeTempEnv();
+    await fs.mkdir(env.dc2ToolsDir, { recursive: true });
+    await fs.writeFile(path.join(env.dc2ToolsDir, "dhd-connectivity-agent.exe"), Buffer.from("MZ-fake"));
     const created = await request(app).post("/api/hosts").send(sampleHost);
     const id = created.body.host.id as string;
+    await request(app).put("/api/settings/dc2").send({
+      labHostKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeKeyForTestsOnly000000000000 lab",
+    });
     const res = await request(app)
       .post(`/api/hosts/${id}/dc2/installer`)
       .buffer(true)
@@ -239,15 +268,16 @@ describe("DC2 dashboard API and mesh vs DDNS probe", () => {
     expect(res.headers["content-type"]).toMatch(/zip/);
     const zip = Buffer.from(res.body);
     expect(zip.subarray(0, 2).toString()).toBe("PK");
-    expect(zip.includes(Buffer.from("DC2-Watch.ps1"))).toBe(true);
-    expect(zip.includes(Buffer.from("dhd-dc2.exe"))).toBe(false);
+    expect(zip.includes(Buffer.from("dhd-connectivity-agent.exe"))).toBe(true);
+    expect(zip.includes(Buffer.from("Install-Agent.ps1"))).toBe(true);
+    expect(zip.includes(Buffer.from("agent.json"))).toBe(true);
     const listed = await request(app).get("/api/hosts");
     expect(listed.body.hosts[0].dc2.provisioned).toBe(true);
     expect(listed.body.hosts[0].dc2.reverseSshPort).toBe(23000);
   });
 
-  it("marks a host online via DDNS fallback when mesh SSH is down", async () => {
-    const reverse = await listenBanner("SSH-2.0-OpenSSH_dc2");
+  it("marks a host online via the IPv6 tunnel when mesh SSH is down", async () => {
+    const reverse = await listenBanner("SSH-2.0-OpenSSH_ipv6");
     const { env } = await makeTempEnv();
     const dashboard = new DashboardStore(env.dashboardPath);
     await dashboard.load();
@@ -264,7 +294,7 @@ describe("DC2 dashboard API and mesh vs DDNS probe", () => {
     const status = await probes.probeHost(host);
     await reverse.close();
     expect(status.online).toBe(true);
-    expect(status.pathKind).toBe("ddns-fallback");
-    expect(status.activeRouteLabel).toBe("DDNS fallback");
+    expect(status.pathKind).toBe("ipv6-tunnel");
+    expect(status.activeRouteLabel).toBe("IPv6 tunnel");
   });
 });

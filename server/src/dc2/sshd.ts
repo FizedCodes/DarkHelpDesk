@@ -1,43 +1,37 @@
 export function labSshdSnippet(opts: { port: number; sshUser: string; authorizedKeysPath: string }): string {
   return [
-    "# DarkHelpDesk DC2 reverse-tunnel listener. Apply on Lab OpenSSH, then restart sshd.",
-    `# Keep the existing ZeroTier/Tailscale SSH setup unchanged.`,
-    `Port ${opts.port}`,
+    "# Existing Lab OpenSSH layout. Do not reconfigure Lab from this repo.",
+    "# sshd listens on 22 and 47822.",
+    `# Match LocalPort ${opts.port} AllowUsers ${opts.sshUser}`,
     "PubkeyAuthentication yes",
     "PasswordAuthentication no",
     "KbdInteractiveAuthentication no",
-    "PermitRootLogin no",
     "GatewayPorts no",
     "AllowTcpForwarding remote",
     "PermitListen 127.0.0.1:*",
+    "PermitTTY no",
+    `AuthorizedKeysFile ${opts.authorizedKeysPath}`,
     "",
-    `Match User ${opts.sshUser}`,
-    "    AuthenticationMethods publickey",
-    "    PasswordAuthentication no",
-    "    AllowTcpForwarding remote",
-    "    GatewayPorts no",
-    "    PermitTTY no",
-    "    X11Forwarding no",
-    "    AllowAgentForwarding no",
-    `    AuthorizedKeysFile ${opts.authorizedKeysPath}`,
+    `# Per-host authorized_keys line:`,
+    `# restrict,port-forwarding,permitlisten="127.0.0.1:<port>" <key>`,
     "",
   ].join("\n");
 }
 
 export function operatorChecklist(opts: {
-  ddnsHost: string;
-  ddnsPort: number;
-  labLanIp: string;
+  labIpv6Host: string;
+  labIpv6Port: number;
   sshUser: string;
 }): string[] {
   return [
-    `Router GL-MT3000: forward TCP ${opts.ddnsPort} to Lab ${opts.labLanIp}:${opts.ddnsPort}. Do not forward this port to a friend PC.`,
-    `Lab Windows Firewall: allow inbound TCP ${opts.ddnsPort} to OpenSSH. Leave the existing ZeroTier inbound block in place.`,
-    `Lab OpenSSH: listen on TCP ${opts.ddnsPort} in addition to any existing ports. Do not disable the current ZeroTier SSH path.`,
-    `Create a dedicated local user ${opts.sshUser} with no interactive admin rights. Key-only auth. No password login.`,
-    "Install the generated authorized_keys lines for that user. Each friend PC has its own key; never reuse one key across PCs.",
-    "GatewayPorts must stay off so reverse forwards bind 127.0.0.1 only.",
-    `Friend PCs connect outbound to ${opts.ddnsHost}:${opts.ddnsPort} with host-key pinning and exponential backoff.`,
-    "Existing friend-PC OpenSSH, ZeroTier firewall rules, and Lab's outbound SSH keys stay unchanged.",
+    `Home internet is carrier-grade NAT, so there is no public IPv4. The warm reverse tunnel uses Lab IPv6 ${opts.labIpv6Host} port ${opts.labIpv6Port}.`,
+    `Router: allow inbound IPv6 TCP ${opts.labIpv6Port} only to Lab's address. Do not forward this port to another PC.`,
+    `Lab OpenSSH already listens on 22 and ${opts.labIpv6Port}. Match LocalPort ${opts.labIpv6Port} AllowUsers ${opts.sshUser}.`,
+    `${opts.sshUser} is key-only, AllowTcpForwarding remote, PermitListen 127.0.0.1:*, GatewayPorts no, PermitTTY no.`,
+    `AuthorizedKeysFile is C:/ProgramData/ssh/dhd-dc2_authorized_keys and stays SYSTEM+Administrators only.`,
+    "Each owner PC has its own key. Append restrict,port-forwarding,permitlisten=\"127.0.0.1:<port>\" <key> or let Lab append it.",
+    "Lab IPv6 prefix can change. Update Lab IPv6 host in Settings and regenerate the installer zip.",
+    "VPS relay is future work. The relay route slot stays disabled.",
+    "Do not deploy or reconfigure Lab from this change.",
   ];
 }

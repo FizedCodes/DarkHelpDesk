@@ -9,11 +9,20 @@ const hostRecordSchema = z.object({
   publicKeyOpenSsh: z.string().min(1),
   privateKeyPem: z.string().min(1),
   reverseSshPort: z.number().int().min(1).max(65535),
-  reverseWebrtcPort: z.number().int().min(1).max(65535),
-  reverseVncPort: z.number().int().min(1).max(65535),
+  reverseWebrtcPort: z.number().int().min(1).max(65535).optional(),
+  reverseVncPort: z.number().int().min(1).max(65535).optional(),
   provisionToken: z.string().min(8),
   createdAt: z.string().min(1),
   lastBundleAt: z.string().nullable().default(null),
+  lastAgentStatus: z
+    .object({
+      meshUp: z.boolean().optional(),
+      ipv6Tunnel: z.string().optional(),
+      sessionPath: z.string().optional(),
+      lastSeen: z.string().optional(),
+    })
+    .nullable()
+    .default(null),
 });
 
 const registrySchema = z.object({
@@ -42,23 +51,18 @@ export class Dc2Registry {
     return this.mutate(async (hosts) => {
       const existing = hosts.find((host) => host.hostId === hostId);
       if (existing) return existing;
-      const used = new Set(hosts.flatMap((host) => [host.reverseSshPort, host.reverseWebrtcPort, host.reverseVncPort]));
+      const used = new Set(hosts.map((host) => host.reverseSshPort));
       const reverseSshPort = nextFreePort(this.reversePortStart, used);
-      used.add(reverseSshPort);
-      const reverseWebrtcPort = nextFreePort(reverseSshPort + 1, used);
-      used.add(reverseWebrtcPort);
-      const reverseVncPort = nextFreePort(reverseWebrtcPort + 1, used);
-      const keys = await generateDc2KeyPair(`dc2-${hostname || hostId}`);
+      const keys = await generateDc2KeyPair(`dhd-${hostname || hostId}`);
       const record: Dc2HostRecord = {
         hostId,
         publicKeyOpenSsh: keys.publicKeyOpenSsh,
         privateKeyPem: keys.privateKeyPem,
         reverseSshPort,
-        reverseWebrtcPort,
-        reverseVncPort,
         provisionToken: crypto.randomBytes(18).toString("hex"),
         createdAt: new Date().toISOString(),
         lastBundleAt: null,
+        lastAgentStatus: null,
       };
       hosts.push(record);
       return record;
@@ -69,6 +73,17 @@ export class Dc2Registry {
     await this.mutate((hosts) => {
       const record = hosts.find((host) => host.hostId === hostId);
       if (record) record.lastBundleAt = new Date().toISOString();
+      return record;
+    });
+  }
+
+  async noteStatus(
+    hostId: string,
+    status: { meshUp?: boolean; ipv6Tunnel?: string; sessionPath?: string; lastSeen?: string },
+  ): Promise<void> {
+    await this.mutate((hosts) => {
+      const record = hosts.find((host) => host.hostId === hostId);
+      if (record) record.lastAgentStatus = status;
       return record;
     });
   }
@@ -87,12 +102,18 @@ export class Dc2Registry {
       authorizedKeyLine({
         publicKeyOpenSsh: host.publicKeyOpenSsh,
         reverseSshPort: host.reverseSshPort,
-        reverseWebrtcPort: host.reverseWebrtcPort,
-        reverseVncPort: host.reverseVncPort,
-        comment: `dc2-${host.hostId}`,
+        comment: `dhd-${host.hostId}`,
       }),
     );
     return `${lines.join("\n")}${lines.length ? "\n" : ""}`;
+  }
+
+  authorizedKeyLineFor(record: Dc2HostRecord): string {
+    return authorizedKeyLine({
+      publicKeyOpenSsh: record.publicKeyOpenSsh,
+      reverseSshPort: record.reverseSshPort,
+      comment: `dhd-${record.hostId}`,
+    });
   }
 
   private async read(): Promise<{ hosts: Dc2HostRecord[] }> {
@@ -123,5 +144,5 @@ export function nextFreePort(start: number, used: Set<number>): number {
   for (let port = start; port <= 65535; port += 1) {
     if (!used.has(port)) return port;
   }
-  throw new Error("No free DC2 reverse ports remain");
+  throw new Error("No free connectivity reverse ports remain");
 }

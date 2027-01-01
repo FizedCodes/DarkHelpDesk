@@ -23,11 +23,11 @@ import { mixerPrefsSchema } from "../server/src/viewerPrefs.js";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-describe("v1.24.26 encoder fallback, mixer persistence, and zoom bindings", () => {
-  it("bumps the app and streamer to 1.24.26", async () => {
-    expect(APP_VERSION).toBe("1.24.26");
+describe("v1.24.27 encoder fallback, mixer persistence, and zoom bindings", () => {
+  it("bumps the app and streamer to 1.24.27", async () => {
+    expect(APP_VERSION).toBe("1.24.27");
     const version = await fs.readFile(path.join(root, "streamer/internal/version/version.go"), "utf8");
-    expect(version).toContain('Number = "1.24.26"');
+    expect(version).toContain('Number = "1.24.27"');
   });
 
   it("keeps QSV timeouts off NVENC and falls back to other-adapter NVENC before software", async () => {

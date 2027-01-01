@@ -9,7 +9,7 @@ export interface RouteEndpoint {
   port: number;
 }
 
-export type HostPathKind = "mesh" | "ddns-fallback";
+export type HostPathKind = "mesh" | "ipv6-tunnel";
 
 export interface HostStatus {
   hostId: string;
@@ -52,6 +52,10 @@ export interface FriendHost {
     provisioned: boolean;
     reverseSshPort: number | null;
     lastBundleAt: string | null;
+    mesh?: "up" | "down" | null;
+    ipv6Tunnel?: "up" | "down" | "unavailable" | null;
+    sessionPath?: "mesh" | "ipv6" | "none" | null;
+    lastSeen?: string | null;
   };
 }
 
@@ -166,8 +170,8 @@ export interface AppSettings {
   webrtcToolsReady: boolean;
   dc2ToolsDir: string;
   dc2ToolsReady: boolean;
-  dc2DdnsHost: string;
-  dc2DdnsPort: number;
+  dc2LabIpv6Host: string;
+  dc2LabIpv6Port: number;
   dc2LabZeroTierIp: string;
   dc2LabTailscaleHost: string;
   dc2LabProbePort: number;

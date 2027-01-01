@@ -1,73 +1,9 @@
-export const DC2_DEBOUNCE = 2;
-export const DC2_TASK_NAME = "DarkHelpDesk Companion (DC2)";
-
-export interface Dc2WatchState {
-  consecutiveUp: number;
-  consecutiveDown: number;
-  tunnelWanted: boolean;
-  failCount: number;
-  nextRetryAt: number;
-}
-
-export interface Dc2WatchDecision {
-  meshUp: boolean;
-  wantTunnel: boolean;
-  tearDownTunnel: boolean;
-  consecutiveUp: number;
-  consecutiveDown: number;
-  reason: string;
-}
-
-export function emptyWatchState(): Dc2WatchState {
-  return {
-    consecutiveUp: 0,
-    consecutiveDown: 0,
-    tunnelWanted: false,
-    failCount: 0,
-    nextRetryAt: 0,
-  };
-}
-
-/** Mesh must miss twice before the reverse tunnel starts, and recover twice before it is dropped. */
-export function stepWatch(state: Dc2WatchState, meshUp: boolean): { state: Dc2WatchState; decision: Dc2WatchDecision } {
-  const next: Dc2WatchState = { ...state };
-  if (meshUp) {
-    next.consecutiveUp += 1;
-    next.consecutiveDown = 0;
-  } else {
-    next.consecutiveDown += 1;
-    next.consecutiveUp = 0;
-  }
-
-  const decision: Dc2WatchDecision = {
-    meshUp,
-    wantTunnel: next.tunnelWanted,
-    tearDownTunnel: false,
-    consecutiveUp: next.consecutiveUp,
-    consecutiveDown: next.consecutiveDown,
-    reason: "",
-  };
-
-  if (!meshUp && next.consecutiveDown >= DC2_DEBOUNCE) {
-    next.tunnelWanted = true;
-    decision.wantTunnel = true;
-    decision.reason = "mesh down after debounce; establish DDNS reverse tunnel";
-    return { state: next, decision };
-  }
-  if (meshUp && next.consecutiveUp >= DC2_DEBOUNCE && next.tunnelWanted) {
-    next.tunnelWanted = false;
-    decision.wantTunnel = false;
-    decision.tearDownTunnel = true;
-    decision.reason = "mesh recovered after debounce; drop DDNS reverse tunnel";
-    return { state: next, decision };
-  }
-
-  decision.wantTunnel = next.tunnelWanted;
-  if (next.tunnelWanted) decision.reason = "holding DDNS reverse tunnel until mesh recovery is confirmed";
-  else if (meshUp) decision.reason = "mesh reachable; no tunnel";
-  else decision.reason = "mesh miss; waiting for debounce before opening tunnel";
-  return { state: next, decision };
-}
+export const AGENT_SERVICE_NAME = "DHDConnectivityAgent";
+export const AGENT_DISPLAY_NAME = "DHD Connectivity Agent";
+export const LAB_HOST_KEY_PINS = [
+  "SHA256:R7NVDCKGmr3pBspbzfL2jCpAFGV1iCLCC5HGFxA/7BE",
+  "SHA256:ddsF1OcRHzhtMRlin8TDAhZM/lITTLFL0l+eHgMUp1Q",
+] as const;
 
 export function backoffMs(failures: number, random = Math.random): number {
   const base = 5000;
@@ -79,19 +15,25 @@ export function backoffMs(failures: number, random = Math.random): number {
   return Math.round(Math.min(max, Math.max(base / 2, exp + delta)));
 }
 
+export function sshDestination(user: string, host: string): string {
+  const clean = host.trim().replace(/^\[/, "").replace(/\]$/, "");
+  if (clean.includes(":")) return `${user}@[${clean}]`;
+  return `${user}@${clean}`;
+}
+
 export function sshReverseArgs(opts: {
   keyPath: string;
   knownHostsPath: string;
-  ddnsHost: string;
-  ddnsPort: number;
+  labIpv6Host: string;
+  labIpv6Port: number;
   sshUser: string;
   reverseSshPort: number;
-  friendSshPort: number;
+  hostSshPort: number;
 }): string[] {
   return [
     "-N",
     "-R",
-    `127.0.0.1:${opts.reverseSshPort}:127.0.0.1:${opts.friendSshPort}`,
+    `127.0.0.1:${opts.reverseSshPort}:127.0.0.1:${opts.hostSshPort}`,
     "-i",
     opts.keyPath,
     "-o",
@@ -112,13 +54,24 @@ export function sshReverseArgs(opts: {
     "ServerAliveCountMax=3",
     "-o",
     "ExitOnForwardFailure=yes",
+    "-o",
+    "AddressFamily=inet6",
     "-p",
-    String(opts.ddnsPort),
-    `${opts.sshUser}@${opts.ddnsHost}`,
+    String(opts.labIpv6Port),
+    sshDestination(opts.sshUser, opts.labIpv6Host),
   ];
 }
 
-export function knownHostsLine(ddnsHost: string, ddnsPort: number, labHostKey: string): string {
+export function knownHostsLine(labIpv6Host: string, labIpv6Port: number, labHostKey: string): string {
   const key = labHostKey.trim().split(/\s+/).slice(0, 2).join(" ");
-  return `[${ddnsHost}]:${ddnsPort} ${key}`;
+  const host = labIpv6Host.trim().replace(/^\[/, "").replace(/\]$/, "");
+  return `[${host}]:${labIpv6Port} ${key}`;
+}
+
+export function knownHostsFile(labIpv6Host: string, labIpv6Port: number, labHostKeys: string[]): string {
+  const lines = labHostKeys
+    .map((key) => key.trim())
+    .filter(Boolean)
+    .map((key) => knownHostsLine(labIpv6Host, labIpv6Port, key));
+  return `${lines.join("\n")}${lines.length ? "\n" : ""}`;
 }

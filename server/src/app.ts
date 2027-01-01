@@ -42,9 +42,19 @@ import { registerLanRoutes } from "./lanRoutes.js";
 import { projectRoot } from "./env.js";
 import { Dc2Registry } from "./dc2/registry.js";
 import { buildInstallerBundle, buildUninstallBundle, resolveDc2Paths } from "./dc2/bundle.js";
-import { readLabHostPublicKey } from "./dc2/hostkey.js";
+import { readLabHostPublicKey, readLabHostPublicKeys } from "./dc2/hostkey.js";
 import { looksLikeOpenSshPublicKey } from "./dc2/keys.js";
 import { labSshdSnippet, operatorChecklist } from "./dc2/sshd.js";
+import { appendAuthorizedKeyLine, LAB_AUTHORIZED_KEYS } from "./dc2/authorized.js";
+import { decideRoutes } from "./dc2/routes.js";
+import {
+  parseReconnectResult,
+  reconnectReadCommand,
+  reconnectRequestJson,
+  reconnectWriteCommand,
+  statusReadCommand,
+} from "./dc2/reconnect.js";
+import { tcpProbe } from "./hosts/probe.js";
 import fsPromises from "node:fs/promises";
 
 export interface AppContext {
@@ -97,11 +107,11 @@ export async function createContext(env: EnvConfig): Promise<AppContext> {
     const detected = await readLabHostPublicKey(env.dc2LabHostKey);
     if (detected) await dashboard.setDc2({ labHostKey: detected });
   }
-  if (env.dc2DdnsHost || env.dc2LabZeroTierIp) {
+  if (env.dc2LabIpv6Host || env.dc2LabZeroTierIp) {
     const current = dashboard.getDc2();
     await dashboard.setDc2({
-      ddnsHost: current.ddnsHost || env.dc2DdnsHost,
-      ddnsPort: current.ddnsPort || env.dc2DdnsPort,
+      labIpv6Host: current.labIpv6Host || env.dc2LabIpv6Host,
+      labIpv6Port: current.labIpv6Port || env.dc2LabIpv6Port,
       labZeroTierIp: current.labZeroTierIp || env.dc2LabZeroTierIp,
       labTailscaleHost: current.labTailscaleHost || env.dc2LabTailscaleHost,
       labProbePort: current.labProbePort || env.dc2LabProbePort,
@@ -241,9 +251,9 @@ export function createApp(ctx: AppContext): express.Express {
         webrtcToolsDir: ctx.env.webrtcToolsDir,
         webrtcToolsReady: webrtcTools.ready,
         dc2ToolsDir: ctx.env.dc2ToolsDir,
-        dc2ToolsReady: fs.existsSync(path.join(projectRoot(), "scripts", "dc2", "DC2-Watch.ps1")),
-        dc2DdnsHost: ctx.dashboard.getDc2().ddnsHost,
-        dc2DdnsPort: ctx.dashboard.getDc2().ddnsPort,
+        dc2ToolsReady: fs.existsSync(path.join(ctx.env.dc2ToolsDir, "dhd-connectivity-agent.exe")),
+        dc2LabIpv6Host: ctx.dashboard.getDc2().labIpv6Host,
+        dc2LabIpv6Port: ctx.dashboard.getDc2().labIpv6Port,
         dc2LabZeroTierIp: ctx.dashboard.getDc2().labZeroTierIp,
         dc2LabTailscaleHost: ctx.dashboard.getDc2().labTailscaleHost,
         dc2LabProbePort: ctx.dashboard.getDc2().labProbePort,
@@ -382,23 +392,37 @@ export function createApp(ctx: AppContext): express.Express {
       const hosts = await ctx.hosts.list();
       const dc2Hosts = await ctx.dc2.list();
       const dc2ById = new Map(dc2Hosts.map((record) => [record.hostId, record]));
-      res.json({
-        hosts: hosts.map((host) => {
-          const record = dc2ById.get(host.id);
-          return {
-            ...host,
-            status: {
-              ...ctx.probes.getStatus(host.id),
-              leakWarning: ctx.ssh.leakWarning(host.id) ?? null,
-            },
-            dc2: {
-              provisioned: Boolean(record),
-              reverseSshPort: record?.reverseSshPort ?? null,
-              lastBundleAt: record?.lastBundleAt ?? null,
-            },
-          };
-        }),
-      });
+      const hostRows = [];
+      for (const host of hosts) {
+        const record = dc2ById.get(host.id);
+        const status = ctx.probes.getStatus(host.id);
+        let ipv6Tunnel: "up" | "down" | "unavailable" = "down";
+        if (record?.reverseSshPort) {
+          const tunnel = await tcpProbe("127.0.0.1", record.reverseSshPort, Math.min(ctx.env.probeTimeoutMs, 400));
+          ipv6Tunnel = tunnel.online ? "up" : "down";
+        } else if (record?.lastAgentStatus?.ipv6Tunnel === "unavailable") {
+          ipv6Tunnel = "unavailable";
+        }
+        const meshUp = status.pathKind === "mesh" && status.online;
+        const decided = decideRoutes(Boolean(meshUp), ipv6Tunnel);
+        hostRows.push({
+          ...host,
+          status: {
+            ...status,
+            leakWarning: ctx.ssh.leakWarning(host.id) ?? null,
+          },
+          dc2: {
+            provisioned: Boolean(record),
+            reverseSshPort: record?.reverseSshPort ?? null,
+            lastBundleAt: record?.lastBundleAt ?? null,
+            mesh: record ? (meshUp ? "up" : "down") : null,
+            ipv6Tunnel: record ? ipv6Tunnel : null,
+            sessionPath: record ? decided.sessionPath : null,
+            lastSeen: status.lastSeen ?? record?.lastAgentStatus?.lastSeen ?? null,
+          },
+        });
+      }
+      res.json({ hosts: hostRows });
     } catch (err) {
       next(err);
     }
@@ -793,14 +817,14 @@ export function createApp(ctx: AppContext): express.Express {
     try {
       const body = req.body ?? {};
       const patch: Record<string, unknown> = {};
-      if (typeof body.ddnsHost === "string" && body.ddnsHost.trim()) patch.ddnsHost = body.ddnsHost.trim();
-      if (body.ddnsPort !== undefined) {
-        const port = Number(body.ddnsPort);
+      if (typeof body.labIpv6Host === "string" && body.labIpv6Host.trim()) patch.labIpv6Host = body.labIpv6Host.trim();
+      if (body.labIpv6Port !== undefined) {
+        const port = Number(body.labIpv6Port);
         if (!Number.isInteger(port) || port < 1 || port > 65535) {
-          res.status(400).json({ error: "ddnsPort must be between 1 and 65535" });
+          res.status(400).json({ error: "labIpv6Port must be between 1 and 65535" });
           return;
         }
-        patch.ddnsPort = port;
+        patch.labIpv6Port = port;
       }
       if (typeof body.labZeroTierIp === "string") patch.labZeroTierIp = body.labZeroTierIp.trim();
       if (typeof body.labTailscaleHost === "string" && body.labTailscaleHost.trim()) {
@@ -825,8 +849,8 @@ export function createApp(ctx: AppContext): express.Express {
       if (typeof body.sshUser === "string" && body.sshUser.trim()) patch.sshUser = body.sshUser.trim();
       const prefs = await ctx.dashboard.setDc2(patch);
       res.json({
-        dc2DdnsHost: prefs.dc2DdnsHost,
-        dc2DdnsPort: prefs.dc2DdnsPort,
+        dc2LabIpv6Host: prefs.dc2LabIpv6Host,
+        dc2LabIpv6Port: prefs.dc2LabIpv6Port,
         dc2LabZeroTierIp: prefs.dc2LabZeroTierIp,
         dc2LabTailscaleHost: prefs.dc2LabTailscaleHost,
         dc2LabProbePort: prefs.dc2LabProbePort,
@@ -859,17 +883,16 @@ export function createApp(ctx: AppContext): express.Express {
         })),
         authorizedKeys,
         sshdSnippet: labSshdSnippet({
-          port: settings.ddnsPort,
+          port: settings.labIpv6Port,
           sshUser: settings.sshUser,
           authorizedKeysPath: "C:/ProgramData/ssh/dhd-dc2_authorized_keys",
         }),
         operatorChecklist: operatorChecklist({
-          ddnsHost: settings.ddnsHost,
-          ddnsPort: settings.ddnsPort,
-          labLanIp: "192.168.5.110",
+          labIpv6Host: settings.labIpv6Host,
+          labIpv6Port: settings.labIpv6Port,
           sshUser: settings.sshUser,
         }),
-        toolsReady: fs.existsSync(path.join(projectRoot(), "scripts", "dc2", "DC2-Watch.ps1")),
+        toolsReady: fs.existsSync(path.join(ctx.env.dc2ToolsDir, "dhd-connectivity-agent.exe")),
       });
     } catch (err) {
       next(err);
@@ -880,14 +903,16 @@ export function createApp(ctx: AppContext): express.Express {
     try {
       const host = await requireHost(ctx, req.params.id);
       const settings = ctx.dashboard.getDc2();
-      const labHostKey = settings.labHostKey || (await readLabHostPublicKey(ctx.env.dc2LabHostKey));
+      const labHostKeys = await readLabHostPublicKeys(settings.labHostKey || ctx.env.dc2LabHostKey);
+      const labHostKey = labHostKeys[0] || settings.labHostKey || (await readLabHostPublicKey(ctx.env.dc2LabHostKey));
       const record = await ctx.dc2.ensureHost(host.id, host.hostname);
       const paths = resolveDc2Paths(projectRoot());
       const bundle = await buildInstallerBundle({
         host,
         record,
-        settings: { ...settings, labHostKey },
+        settings: { ...settings, labHostKey, labHostKeys },
         scriptsDir: paths.scriptsDir,
+        toolsDir: ctx.env.dc2ToolsDir || paths.toolsDir,
       });
       await ctx.dc2.markBundled(host.id);
       const authorizedKeys = await ctx.dc2.authorizedKeysFile();
@@ -896,6 +921,9 @@ export function createApp(ctx: AppContext): express.Express {
         encoding: "utf8",
         mode: 0o600,
       });
+      const appendState = await appendAuthorizedKeyLine(LAB_AUTHORIZED_KEYS, bundle.authorizedKeyLine);
+      res.setHeader("X-DHD-Authorized-Keys", appendState);
+      res.setHeader("X-DHD-Authorized-Keys-Line", bundle.authorizedKeyLine);
       res.setHeader("Content-Type", "application/zip");
       res.setHeader("Content-Disposition", `attachment; filename="${bundle.filename}"`);
       res.send(bundle.zip);
@@ -930,6 +958,76 @@ export function createApp(ctx: AppContext): express.Express {
         mode: 0o600,
       });
       res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post("/api/hosts/:id/connectivity/reconnect-mesh", async (req, res, next) => {
+    try {
+      const host = await requireHost(ctx, req.params.id);
+      const record = await ctx.dc2.get(host.id);
+      if (!record) {
+        res.status(400).json({ error: "DHD Connectivity Agent is not provisioned for this PC" });
+        return;
+      }
+      const id = `${host.id}-${Date.now()}`;
+      const requestJson = reconnectRequestJson(id);
+      const result = await ctx.ssh.withSsh(host, async (conn) => {
+        await execCommand(conn, powershellCommand(reconnectWriteCommand(requestJson)), { timeoutMs: 20_000 });
+        const deadline = Date.now() + 45_000;
+        while (Date.now() < deadline) {
+          const output = await execCommand(conn, powershellCommand(reconnectReadCommand()), { timeoutMs: 15_000 });
+          const parsed = parseReconnectResult(output.stdout, id);
+          if (parsed) return parsed;
+          await new Promise((resolve) => setTimeout(resolve, 1500));
+        }
+        throw Object.assign(new Error("Timed out waiting for the Connectivity Agent to report the mesh reconnect result"), {
+          status: 504,
+        });
+      });
+      try {
+        const statusOut = await ctx.ssh.withSsh(host, async (conn) =>
+          execCommand(conn, powershellCommand(statusReadCommand()), { timeoutMs: 15_000 }),
+        );
+        if (statusOut.stdout.trim()) {
+          const status = JSON.parse(statusOut.stdout) as { meshUp?: boolean; ipv6Tunnel?: string; sessionPath?: string; lastSeen?: string };
+          await ctx.dc2.noteStatus(host.id, status);
+        }
+      } catch {
+        // Status refresh is best-effort after the reconnect result.
+      }
+      res.json({ ok: result.ok, result });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post("/api/hosts/:id/connectivity/uninstall", async (req, res, next) => {
+    try {
+      const host = await requireHost(ctx, req.params.id);
+      let remote: { ok: boolean; error?: string } = { ok: false, error: "Host was not reachable over SSH" };
+      try {
+        await ctx.ssh.withSsh(host, async (conn) => {
+          await execCommand(
+            conn,
+            powershellCommand(
+              "if (Test-Path 'C:\\ProgramData\\DarkHelpDesk\\ConnectivityAgent\\Uninstall-Agent.ps1') { powershell -NoProfile -ExecutionPolicy Bypass -File 'C:\\ProgramData\\DarkHelpDesk\\ConnectivityAgent\\Uninstall-Agent.ps1' -Quiet } else { throw 'Uninstall script missing' }",
+            ),
+            { timeoutMs: 60_000 },
+          );
+        });
+        remote = { ok: true };
+      } catch (err) {
+        remote = { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+      await ctx.dc2.remove(host.id);
+      const authorizedKeys = await ctx.dc2.authorizedKeysFile();
+      await fsPromises.writeFile(path.join(path.dirname(ctx.env.dc2RegistryPath), "dc2-authorized_keys"), authorizedKeys, {
+        encoding: "utf8",
+        mode: 0o600,
+      });
+      res.json({ ok: true, remote });
     } catch (err) {
       next(err);
     }

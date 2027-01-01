@@ -8,10 +8,10 @@ import { DEFAULT_MIXER } from "../client/src/components/AudioMixer";
 
 const read = (path: string) => readFileSync(path, "utf8");
 
-describe("v1.24.26 audio safety", () => {
-  it("pins 1.24.26 and keeps the mixed mic path as the default", () => {
-    expect(APP_VERSION).toBe("1.24.26");
-    expect(read("streamer/internal/version/version.go")).toContain('Number = "1.24.26"');
+describe("v1.24.27 audio safety", () => {
+  it("pins 1.24.27 and keeps the mixed mic path as the default", () => {
+    expect(APP_VERSION).toBe("1.24.27");
+    expect(read("streamer/internal/version/version.go")).toContain('Number = "1.24.27"');
     expect(DEFAULT_MIXER_PREFS.separateMic).toBe(false);
     expect(DEFAULT_MIXER_PREFS.noiseAwareAgc).toBe(false);
     expect(migrateMixerPrefs({}).separateMic).toBe(false);

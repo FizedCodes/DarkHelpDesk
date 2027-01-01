@@ -1,0 +1,89 @@
+# DHD Connectivity Agent
+
+The DHD Connectivity Agent keeps Lab able to reach the owner's own Windows PCs when the DarkHelpDesk dashboard is closed. Those PCs sit behind carrier-grade NAT, so there is no public IPv4. Mesh (Tailscale and/or ZeroTier) stays the preferred path. A warm IPv6 reverse-SSH tunnel to Lab stays up in parallel, so a session drops only if both paths die.
+
+This is for the owner's machines. DDNS is not used. A VPS relay is future work: the installer writes a disabled `relay` config slot and the agent refuses to enable it.
+
+## Service
+
+The agent is a real Windows service:
+
+| Item | Value |
+| --- | --- |
+| Display name | DHD Connectivity Agent |
+| Service name | DHDConnectivityAgent |
+| Account | LocalSystem |
+| Start type | Automatic (starts at boot, before logon) |
+| Window | None |
+| Recovery | Restart on first, second, and later failures after 5 seconds; reset the failure count after 1 day |
+
+Non-administrators cannot stop the service under the default service ACL. If a standard user kills the process, recovery starts it again.
+
+The host binary is `dhd-connectivity-agent.exe`, a small Go service that drives Windows `ssh.exe`. Logs rotate in `%ProgramData%\DarkHelpDesk\ConnectivityAgent\agent.log`.
+
+Build from the repo root:
+
+```bash
+scripts/build-connectivity-agent.sh
+```
+
+That cross-compiles windows/amd64 and writes `tools/connectivity/dhd-connectivity-agent.exe`.
+
+## Routes
+
+Mesh and IPv6 run in parallel. The agent health-checks mesh and reports status. It never restarts ZeroTier or Tailscale on its own.
+
+The IPv6 tunnel is kept up continuously:
+
+```text
+ssh -N -R 127.0.0.1:<labReversePort>:127.0.0.1:<hostSshPort> -p 47822 dhd-dc2@[Lab IPv6]
+```
+
+Default Lab target: `[2600:4040:7cd9:7100::110]` port `47822`. The address or hostname is configurable in Settings and in the installer zip, because the ISP prefix can change.
+
+SSH options: `ExitOnForwardFailure=yes`, `ServerAliveInterval=30`, `ServerAliveCountMax=3`, `StrictHostKeyChecking=yes`, `AddressFamily=inet6`, per-host key, reconnect with capped backoff.
+
+If the PC has no working IPv6, the agent reports `IPv6 unavailable` and retries occasionally without flooding the log.
+
+At most two live paths are used: mesh and IPv6.
+
+Lab host keys are pinned in `known_hosts`:
+
+- ED25519 `SHA256:R7NVDCKGmr3pBspbzfL2jCpAFGV1iCLCC5HGFxA/7BE`
+- ECDSA `SHA256:ddsF1OcRHzhtMRlin8TDAhZM/lITTLFL0l+eHgMUp1Q`
+
+## Lab side (already in place; do not reconfigure from this repo)
+
+- sshd listens on 22 and 47822
+- `Match LocalPort 47822` `AllowUsers dhd-dc2`
+- `dhd-dc2` is key-only
+- `AllowTcpForwarding remote`, `PermitListen 127.0.0.1:*`, `GatewayPorts no`, `PermitTTY no`
+- `AuthorizedKeysFile C:/ProgramData/ssh/dhd-dc2_authorized_keys`
+- The file ACL stays SYSTEM + Administrators only
+- The router allows inbound IPv6 TCP 47822 only to Lab's address
+
+Each install produces this authorized_keys line:
+
+```text
+restrict,port-forwarding,permitlisten="127.0.0.1:<port>" <key>
+```
+
+If the Lab DHD server can write that file, it appends the line itself. Otherwise the operator appends the line shown in the installer README.
+
+## Dashboard
+
+Fleet cards show mesh up/down, IPv6 tunnel up/down/unavailable, last seen, and which path the session is using.
+
+**Install DHD Connectivity Agent** downloads a per-PC zip: self-elevating `.bat`, service binary, config, and keypair. Double-click once on the target PC. Setup also installs or enables Windows OpenSSH Server if it is missing, so DHD still works over the mesh.
+
+**Reconnect mesh** is manual only. After a confirm dialog, Lab tells the agent (over whichever path is up, normally the IPv6 tunnel) to restart ZeroTier One and/or Tailscale, then shows the result. This is the only way the mesh gets restarted.
+
+**Uninstall DHD Connectivity Agent** stays in the UI. The uninstaller stops and deletes the service and removes the binary, keys, known_hosts pin, and config. ZeroTier, Tailscale, and OpenSSH Server stay in place.
+
+## Operator steps
+
+1. Build the service binary with `scripts/build-connectivity-agent.sh` on the machine that generates installer zips.
+2. Confirm Lab IPv6 host/port in Settings. Update them if the ISP prefix changes, then regenerate installer zips.
+3. On each owner PC, download the zip and double-click `Install-DHD-Connectivity-Agent.bat` once.
+4. If Lab did not append the authorized_keys line, append the line from the zip README to `C:/ProgramData/ssh/dhd-dc2_authorized_keys` and keep the SYSTEM+Administrators ACL.
+5. Do not deploy or reconfigure Lab from this change.

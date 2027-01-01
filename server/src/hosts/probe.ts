@@ -295,7 +295,7 @@ export class ProbeService {
       const fallback = await sshBannerProbe("127.0.0.1", dc2.reverseSshPort, this.timeoutMs);
       if (fallback.online) {
         this.failStreak.set(host.id, 0);
-        const status: HostStatus = {
+        const status = this.keepLock(previous, {
           hostId: host.id,
           online: true,
           lastSeen: now,
@@ -303,14 +303,14 @@ export class ProbeService {
           latencyMs: fallback.latencyMs,
           error: null,
           activeRoute: "lab",
-          activeRouteLabel: "DDNS fallback",
+          activeRouteLabel: "IPv6 tunnel",
           routeMode: "lab",
-          pathKind: "ddns-fallback" satisfies HostPathKind,
-        };
+          pathKind: "ipv6-tunnel" satisfies HostPathKind,
+        });
         this.statuses.set(host.id, status);
         return status;
       }
-      errors.push(`DDNS fallback 127.0.0.1:${dc2.reverseSshPort}: ${fallback.error ?? "unreachable"}`);
+      errors.push(`IPv6 tunnel 127.0.0.1:${dc2.reverseSshPort}: ${fallback.error ?? "unreachable"}`);
     }
 
     const streak = (this.failStreak.get(host.id) ?? 0) + 1;

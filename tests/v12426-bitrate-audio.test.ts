@@ -5,10 +5,10 @@ import { formatLiveStats, formatMonitorTileLabel } from "../client/src/desktopUi
 
 const read = (path: string) => readFileSync(path, "utf8");
 
-describe("v1.24.26 bitrate floors, desktop mute, and mic ack", () => {
-  it("pins 1.24.26 and keeps the quality 6 floor", () => {
-    expect(APP_VERSION).toBe("1.24.26");
-    expect(read("streamer/internal/version/version.go")).toContain('Number = "1.24.26"');
+describe("v1.24.27 bitrate floors, desktop mute, and mic ack", () => {
+  it("pins 1.24.27 and keeps the quality 6 floor", () => {
+    expect(APP_VERSION).toBe("1.24.27");
+    expect(read("streamer/internal/version/version.go")).toContain('Number = "1.24.27"');
     expect(read("streamer/internal/encode/nv12.go")).toContain("3_000_000");
     expect(read("streamer/internal/encode/nv12.go")).toContain("BackgroundBitrateFloor");
     expect(read("streamer/internal/session/congestion.go")).toContain("bitrateRecoverStep  = 0.12");

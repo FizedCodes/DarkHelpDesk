@@ -63,16 +63,11 @@ function u32(n: number): Buffer {
 export function authorizedKeyLine(opts: {
   publicKeyOpenSsh: string;
   reverseSshPort: number;
-  reverseWebrtcPort: number;
-  reverseVncPort: number;
-  comment: string;
+  comment?: string;
 }): string {
   const key = opts.publicKeyOpenSsh.trim().split(/\s+/).slice(0, 2).join(" ");
-  const listens = [opts.reverseSshPort]
-    .filter((port) => Number.isInteger(port) && port > 0)
-    .map((port) => `permitlisten="127.0.0.1:${port}"`)
-    .join(",");
-  return `restrict,port-forwarding,no-pty,${listens},permitopen="127.0.0.1:1" ${key} ${opts.comment}`;
+  const line = `restrict,port-forwarding,permitlisten="127.0.0.1:${opts.reverseSshPort}" ${key}`;
+  return opts.comment ? `${line} ${opts.comment}` : line;
 }
 
 export { ED25519_SPKI_PREFIX };

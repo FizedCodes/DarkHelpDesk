@@ -23,11 +23,11 @@ import {
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-describe("v1.24.26 view restore, console completion, and toolbar", () => {
-  it("bumps the app and streamer to 1.24.26", async () => {
-    expect(APP_VERSION).toBe("1.24.26");
+describe("v1.24.27 view restore, console completion, and toolbar", () => {
+  it("bumps the app and streamer to 1.24.27", async () => {
+    expect(APP_VERSION).toBe("1.24.27");
     const version = await readFile(path.join(root, "streamer/internal/version/version.go"), "utf8");
-    expect(version).toContain('Number = "1.24.26"');
+    expect(version).toContain('Number = "1.24.27"');
   });
 
   it("saves Dual, layout, and pin, shows Single on the primary monitor, then restores that view", () => {

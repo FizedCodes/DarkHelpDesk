@@ -16,8 +16,8 @@ export function SettingsPage({ onSettingsSaved }: { onSettingsSaved?: () => void
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [logCorner, setLogCorner] = useState<LogCorner>(() => loadLogCorner());
-  const [ddnsHost, setDdnsHost] = useState("ho44746.glddns.com");
-  const [ddnsPort, setDdnsPort] = useState(47822);
+  const [labIpv6Host, setLabIpv6Host] = useState("2600:4040:7cd9:7100::110");
+  const [labIpv6Port, setLabIpv6Port] = useState(47822);
   const [labZeroTierIp, setLabZeroTierIp] = useState("");
   const [labTailscaleHost, setLabTailscaleHost] = useState("lab.mouse-rudd.ts.net");
   const [labProbePort, setLabProbePort] = useState(3844);
@@ -31,8 +31,8 @@ export function SettingsPage({ onSettingsSaved }: { onSettingsSaved?: () => void
     setSocksHost(data.socks5Host);
     setSocksPort(data.socks5Port);
     setNetworkId(data.zerotierNetworkId);
-    setDdnsHost(data.dc2DdnsHost);
-    setDdnsPort(data.dc2DdnsPort);
+    setLabIpv6Host(data.dc2LabIpv6Host);
+    setLabIpv6Port(data.dc2LabIpv6Port);
     setLabZeroTierIp(data.dc2LabZeroTierIp);
     setLabTailscaleHost(data.dc2LabTailscaleHost);
     setLabProbePort(data.dc2LabProbePort);
@@ -82,8 +82,8 @@ export function SettingsPage({ onSettingsSaved }: { onSettingsSaved?: () => void
       await api("/api/settings/dc2", {
         method: "PUT",
         body: JSON.stringify({
-          ddnsHost,
-          ddnsPort,
+          labIpv6Host,
+          labIpv6Port,
           labZeroTierIp,
           labTailscaleHost,
           labProbePort,
@@ -91,7 +91,7 @@ export function SettingsPage({ onSettingsSaved }: { onSettingsSaved?: () => void
         }),
       });
       setLabHostKey("");
-      setNotice("DC2 DDNS fallback settings saved.");
+      setNotice("DHD Connectivity Agent settings saved.");
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -209,18 +209,18 @@ export function SettingsPage({ onSettingsSaved }: { onSettingsSaved?: () => void
         </button>
       </div>
       <div className="panel mb-4 p-4">
-        <div className="mb-2 text-sm font-medium">DarkHelpDesk Companion (DC2) DDNS fallback</div>
+        <div className="mb-2 text-sm font-medium">DHD Connectivity Agent</div>
         <p className="mb-3 text-sm text-[var(--muted)]">
-          Friend PCs keep a visible companion service. Every 2 minutes it checks Lab over Tailscale, then ZeroTier. If both miss, it opens an outbound reverse-SSH tunnel to the DDNS host so Lab can still reach the PC. The tunnel is torn down after the mesh recovers.
+          Owner PCs run the DHD Connectivity Agent service. Mesh stays the preferred path. The agent keeps a warm IPv6 reverse-SSH tunnel to Lab in parallel. The Lab IPv6 address is configurable because the ISP prefix can change. The relay route stays disabled.
         </p>
         <div className="grid gap-3 md:grid-cols-2">
           <label className="text-sm">
-            DDNS host
-            <input className="input mt-1 mono" value={ddnsHost} onChange={(e) => setDdnsHost(e.target.value)} />
+            Lab IPv6 host
+            <input className="input mt-1 mono" value={labIpv6Host} onChange={(e) => setLabIpv6Host(e.target.value)} />
           </label>
           <label className="text-sm">
-            DDNS SSH port
-            <input className="input mt-1" type="number" value={ddnsPort} onChange={(e) => setDdnsPort(Number(e.target.value))} />
+            Lab IPv6 SSH port
+            <input className="input mt-1" type="number" value={labIpv6Port} onChange={(e) => setLabIpv6Port(Number(e.target.value))} />
           </label>
           <label className="text-sm">
             Lab Tailscale host
@@ -245,10 +245,10 @@ export function SettingsPage({ onSettingsSaved }: { onSettingsSaved?: () => void
           </label>
         </div>
         <p className="mt-2 text-sm text-[var(--muted)]">
-          Companion scripts: {settings.dc2ToolsReady ? "Ready" : "Missing — scripts/dc2/DC2-Watch.ps1"}
+          Agent binary: {settings.dc2ToolsReady ? "Ready" : "Missing — run scripts/build-connectivity-agent.sh"}
         </p>
         <button className="btn btn-accent mt-3" onClick={() => void saveDc2()}>
-          Save DC2 settings
+          Save Connectivity Agent settings
         </button>
         {dc2Info ? (
           <div className="mt-4 space-y-2 text-sm text-[var(--muted)]">

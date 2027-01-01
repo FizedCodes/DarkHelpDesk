@@ -13,8 +13,8 @@ const prefsSchema = z.object({
   zerotierApiToken: z.string().max(200).default(""),
   relayMode: z.preprocess((value) => (value === "on" ? "on" : "off"), z.enum(["on", "off"])).default("off"),
   silentMode: z.boolean().default(true),
-  dc2DdnsHost: z.string().trim().min(1).max(253).default("ho44746.glddns.com"),
-  dc2DdnsPort: z.coerce.number().int().min(1).max(65535).default(47822),
+  dc2LabIpv6Host: z.string().trim().min(1).max(253).default("2600:4040:7cd9:7100::110"),
+  dc2LabIpv6Port: z.coerce.number().int().min(1).max(65535).default(47822),
   dc2LabZeroTierIp: z.string().trim().max(64).default(""),
   dc2LabTailscaleHost: z.string().trim().min(1).max(253).default("lab.mouse-rudd.ts.net"),
   dc2LabProbePort: z.coerce.number().int().min(1).max(65535).default(3844),
@@ -32,8 +32,8 @@ export const DEFAULT_PREFS: DashboardPrefs = {
   zerotierApiToken: "",
   relayMode: "off",
   silentMode: true,
-  dc2DdnsHost: "ho44746.glddns.com",
-  dc2DdnsPort: 47822,
+  dc2LabIpv6Host: "2600:4040:7cd9:7100::110",
+  dc2LabIpv6Port: 47822,
   dc2LabZeroTierIp: "",
   dc2LabTailscaleHost: "lab.mouse-rudd.ts.net",
   dc2LabProbePort: 3844,
@@ -127,8 +127,8 @@ export class DashboardStore {
 
   getDc2() {
     return {
-      ddnsHost: this.prefs.dc2DdnsHost,
-      ddnsPort: this.prefs.dc2DdnsPort,
+      labIpv6Host: this.prefs.dc2LabIpv6Host,
+      labIpv6Port: this.prefs.dc2LabIpv6Port,
       labZeroTierIp: this.prefs.dc2LabZeroTierIp,
       labTailscaleHost: this.prefs.dc2LabTailscaleHost,
       labProbePort: this.prefs.dc2LabProbePort,
@@ -140,8 +140,8 @@ export class DashboardStore {
 
   async setDc2(input: Partial<ReturnType<DashboardStore["getDc2"]>>): Promise<DashboardPrefs> {
     return this.patch({
-      dc2DdnsHost: input.ddnsHost ?? this.prefs.dc2DdnsHost,
-      dc2DdnsPort: input.ddnsPort ?? this.prefs.dc2DdnsPort,
+      dc2LabIpv6Host: input.labIpv6Host ?? this.prefs.dc2LabIpv6Host,
+      dc2LabIpv6Port: input.labIpv6Port ?? this.prefs.dc2LabIpv6Port,
       dc2LabZeroTierIp: input.labZeroTierIp ?? this.prefs.dc2LabZeroTierIp,
       dc2LabTailscaleHost: input.labTailscaleHost ?? this.prefs.dc2LabTailscaleHost,
       dc2LabProbePort: input.labProbePort ?? this.prefs.dc2LabProbePort,
