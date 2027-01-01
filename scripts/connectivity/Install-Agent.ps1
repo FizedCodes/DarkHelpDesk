@@ -17,7 +17,6 @@ $dataDir = Join-Path $env:ProgramData "DarkHelpDesk\ConnectivityAgent"
 $logDir = Join-Path $env:ProgramData "DHD"
 $logPath = Join-Path $logDir "install.log"
 $ztNetwork = "2873fd00f2a7b6d9"
-$labLanIp = "192.168.5.110"
 
 New-Item -ItemType Directory -Force -Path $logDir | Out-Null
 
@@ -33,29 +32,53 @@ function Write-InstallLog {
 
 function Test-Tcp {
   param([string]$TargetHost, [int]$Port, [int]$TimeoutMs = 1500)
+  $client = New-Object System.Net.Sockets.TcpClient
   try {
-    $client = New-Object System.Net.Sockets.TcpClient
-    $iar = $client.BeginConnect($TargetHost, $Port, $null, $null)
-    $ok = $iar.AsyncWaitHandle.WaitOne($TimeoutMs, $false)
-    if (-not $ok) { $client.Close(); return $false }
-    $client.EndConnect($iar)
-    $client.Close()
+    $pending = $client.BeginConnect($TargetHost, $Port, $null, $null)
+    if (-not $pending.AsyncWaitHandle.WaitOne($TimeoutMs, $false)) { return $false }
+    $client.EndConnect($pending)
     return $true
   } catch {
     return $false
+  } finally {
+    $client.Dispose()
   }
 }
 
-function Test-GlobalIPv6 {
-  $addrs = Get-NetIPAddress -AddressFamily IPv6 -ErrorAction SilentlyContinue |
-    Where-Object { $_.IPAddress -notlike "fe80*" -and $_.IPAddress -ne "::1" -and $_.PrefixOrigin -ne "WellKnown" }
-  return [bool]$addrs
+function Find-Tailscale {
+  $command = Get-Command tailscale.exe -ErrorAction SilentlyContinue
+  if ($command) { return $command.Source }
+  $path = Join-Path $env:ProgramFiles "Tailscale\tailscale.exe"
+  if (Test-Path -LiteralPath $path) { return $path }
 }
 
-function Test-SameLanSubnet {
-  $addrs = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
-    Where-Object { $_.IPAddress -like "192.168.5.*" }
-  return [bool]$addrs
+function Get-LabPaths {
+  $tsPath = Find-Tailscale
+  $tsIp = ""
+  if ($tsPath) {
+    $tsIp = [string](& $tsPath ip -4 2>$null | Select-Object -First 1)
+    if ($LASTEXITCODE -ne 0 -or $tsIp -notmatch "^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.") { $tsIp = "" }
+  }
+  $interfaces = @(Get-NetIPAddress -AddressState Preferred -ErrorAction SilentlyContinue)
+  $ztIp = [string]($interfaces | Where-Object { $_.AddressFamily -eq "IPv4" -and $_.IPAddress -like "10.241.*" } | Select-Object -First 1 -ExpandProperty IPAddress)
+  $lanPrefix = $labLanIp -replace "\.[0-9]+$", ".*"
+  $lanIp = [string]($interfaces | Where-Object { $_.AddressFamily -eq "IPv4" -and $_.IPAddress -like $lanPrefix } | Select-Object -First 1 -ExpandProperty IPAddress)
+  $ipv6 = [string]($interfaces | Where-Object { $_.AddressFamily -eq "IPv6" -and $_.IPAddress -match "^[23][0-9a-f]{0,3}:" } | Select-Object -First 1 -ExpandProperty IPAddress)
+  $tsUrl = [uri]$enrollTailscaleUrl
+  $ztUrl = [uri]$enrollZeroTierUrl
+  $lanUrl = [uri]$enrollLanUrl
+  $tsEnroll = [bool]($tsIp -and (Test-Tcp -TargetHost $tsUrl.Host -Port $tsUrl.Port))
+  $ztEnroll = [bool]($ztIp -and (Test-Tcp -TargetHost $ztUrl.Host -Port $ztUrl.Port))
+  $lanEnroll = [bool]($lanIp -and (Test-Tcp -TargetHost $lanUrl.Host -Port $lanUrl.Port))
+  return @{
+    tailscaleIp = if ($tsEnroll -or ($tsIp -and (Test-Tcp -TargetHost $tsUrl.Host -Port 22))) { $tsIp } else { "" }
+    zerotierIp = if ($ztEnroll -or ($ztIp -and (Test-Tcp -TargetHost $ztUrl.Host -Port 22))) { $ztIp } else { "" }
+    lanIp = if ($lanEnroll -or ($lanIp -and (Test-Tcp -TargetHost $lanUrl.Host -Port 22))) { $lanIp } else { "" }
+    tailscaleEnroll = $tsEnroll
+    zerotierEnroll = $ztEnroll
+    lanEnroll = $lanEnroll
+    ipv6 = if ($ipv6 -and (Test-Tcp -TargetHost $labIpv6Host -Port $enrollSshPort)) { $ipv6 } else { "" }
+  }
 }
 
 function Get-ZeroTierCli {
@@ -79,7 +102,8 @@ $script:TailscaleAuthKey = [string]$installCfg.tailscaleAuthKey
 $script:ZeroTierApiToken = [string]$installCfg.zerotierApiToken
 $script:EnrollmentToken = [string]$installCfg.enrollmentToken
 $labIpv6Host = [string]$installCfg.labIpv6Host
-$labIpv6Port = [int]$installCfg.labIpv6Port
+$labLanIp = [string]$installCfg.labLanIp
+if (-not $labLanIp) { $labLanIp = "192.168.5.110" }
 $labTailscaleHost = [string]$installCfg.labTailscaleHost
 if (-not $labTailscaleHost) { $labTailscaleHost = "lab.mouse-rudd.ts.net" }
 $labZeroTierIp = [string]$installCfg.labZeroTierIp
@@ -93,63 +117,23 @@ if (-not $enrollLanUrl) { $enrollLanUrl = "http://192.168.5.110:3845/api/connect
 $enrollZeroTierUrl = [string]$installCfg.enrollZeroTierUrl
 if (-not $enrollZeroTierUrl) { $enrollZeroTierUrl = "http://10.241.72.0:3845/api/connectivity/enroll" }
 
-Write-InstallLog "Detecting Tailscale, ZeroTier, IPv6, and Lab LAN..."
-
-$tailscaleInstalled = [bool](Get-Command tailscale -ErrorAction SilentlyContinue) -or (Test-Path "$env:ProgramFiles\Tailscale\tailscale.exe")
-$tailscaleJoined = $false
-if ($tailscaleInstalled) {
-  try {
-    $tsStatus = & tailscale status 2>$null
-    $tailscaleJoined = [bool]$tsStatus
-  } catch { $tailscaleJoined = $false }
-}
-$zerotierInstalled = [bool](Get-Service -Name "ZeroTierOneService" -ErrorAction SilentlyContinue)
-$zerotierJoined = $false
-$ztCli = Get-ZeroTierCli
-if ($zerotierInstalled) {
-  try {
-    $ztList = & $ztCli listnetworks 2>$null
-    $zerotierJoined = [bool]($ztList | Select-String $ztNetwork)
-  } catch { $zerotierJoined = $false }
-}
-$meshPresent = $tailscaleInstalled -or $tailscaleJoined -or $zerotierInstalled -or $zerotierJoined
-$globalIpv6 = Test-GlobalIPv6
-$labIpv6Reachable = $false
-if ($globalIpv6) { $labIpv6Reachable = Test-Tcp -TargetHost $labIpv6Host -Port $labIpv6Port }
-$ipv6On = $globalIpv6 -and $labIpv6Reachable
-$labLanReachable = (Test-Tcp -TargetHost $labLanIp -Port 22) -or (Test-Tcp -TargetHost $labLanIp -Port 3844)
-$sameLanSubnet = Test-SameLanSubnet
-$labOnLan = $labLanReachable -or $sameLanSubnet
-
+Write-InstallLog "Checking existing routes to Lab..."
+$routes = Get-LabPaths
 $installTailscale = $false
 $joinTailscale = $false
 $installZeroTier = $false
 $joinZeroTier = $false
-$setupIpv6 = $false
-
-if ($labOnLan) {
-  Write-InstallLog "Lab is on the LAN. Installing Tailscale and ZeroTier, and the IPv6 reverse tunnel if IPv6 works."
-  $installTailscale = -not $tailscaleInstalled
-  $joinTailscale = -not $tailscaleJoined
-  $installZeroTier = -not $zerotierInstalled
-  $joinZeroTier = -not $zerotierJoined
-  $setupIpv6 = $ipv6On
-  if (-not $ipv6On) { Write-InstallLog "Skipped IPv6 reverse tunnel: IPv6 is off." }
-} elseif ($ipv6On) {
-  Write-InstallLog "Lab is not on the LAN. IPv6 works. Setting up the IPv6 reverse SSH link only. Mesh can be added later from the dashboard."
-  $setupIpv6 = $true
-} elseif ($meshPresent) {
-  Write-InstallLog "Lab is not on the LAN. Using the mesh already installed on this PC."
-} else {
-  Write-Host "Lab is not on the LAN and IPv6 is off."
-  Write-Host "[1] ZeroTier headless, joined to network 2873fd00f2a7b6d9"
-  Write-Host "[2] Tailscale, joined to the tailnet"
-  $choice = Read-Host "Choose 1 or 2:"
+if (-not ($routes.lanIp -or $routes.tailscaleIp -or $routes.zerotierIp -or $routes.ipv6)) {
+  if ($Quiet) { throw "No existing route to Lab is reachable. Run interactively to choose a mesh provider." }
+  Write-Host "No existing route to Lab is reachable. Choose one mesh provider."
+  Write-Host "[1] ZeroTier"
+  Write-Host "[2] Tailscale"
+  $choice = Read-Host "Choose 1 or 2"
   if ($choice -eq "1") {
-    $installZeroTier = -not $zerotierInstalled
+    $installZeroTier = -not [bool](Get-Service -Name "ZeroTierOneService" -ErrorAction SilentlyContinue)
     $joinZeroTier = $true
   } elseif ($choice -eq "2") {
-    $installTailscale = -not $tailscaleInstalled
+    $installTailscale = -not [bool](Find-Tailscale)
     $joinTailscale = $true
   } else {
     throw "Choose 1 or 2."
@@ -178,7 +162,7 @@ if ($sshd) {
 }
 
 if ($installTailscale -or $joinTailscale) {
-  if (-not $script:TailscaleAuthKey -and -not $tailscaleJoined) {
+  if (-not $script:TailscaleAuthKey) {
     Write-InstallLog "Skipped Tailscale: no one-time auth key is configured."
   } else {
     if ($installTailscale) {
@@ -190,9 +174,10 @@ if ($installTailscale -or $joinTailscale) {
     }
     if ($joinTailscale -and $script:TailscaleAuthKey) {
       Write-InstallLog "Joining Tailscale"
-      & tailscale up --auth-key $script:TailscaleAuthKey --unattended | Out-Null
-    } elseif ($joinTailscale -and $tailscaleJoined) {
-      Write-InstallLog "Tailscale already joined"
+      $tsPath = Find-Tailscale
+      if (-not $tsPath) { throw "Tailscale installation failed." }
+      & $tsPath up --auth-key $script:TailscaleAuthKey --unattended | Out-Null
+      if ($LASTEXITCODE -ne 0) { throw "Tailscale could not join the tailnet." }
     }
   }
 }
@@ -227,9 +212,18 @@ if ($installZeroTier -or $joinZeroTier) {
   }
 }
 
-if (-not $setupIpv6) {
-  Write-InstallLog "IPv6 reverse tunnel was not started by this install branch."
+if ($joinTailscale -or $joinZeroTier) {
+  for ($attempt = 0; $attempt -lt 10; $attempt++) {
+    $routes = Get-LabPaths
+    if ($routes.lanIp -or $routes.tailscaleIp -or $routes.zerotierIp -or $routes.ipv6) { break }
+    Start-Sleep -Seconds 2
+  }
 }
+$available = @("lanIp", "tailscaleIp", "zerotierIp", "ipv6" | Where-Object { $routes[$_] })
+if (-not ($routes.tailscaleEnroll -or $routes.lanEnroll -or $routes.zerotierEnroll -or $routes.ipv6)) {
+  throw "No enrollment listener can reach Lab. Check the Lab enrollment listeners and mesh approval."
+}
+Write-InstallLog ("Reachable enrollment routes: " + ($available -join ", "))
 
 $required = @("known_hosts", "dhd-connectivity-agent.exe", "Uninstall-Agent.ps1")
 foreach ($name in $required) {
@@ -241,7 +235,6 @@ foreach ($name in $required) {
 
 New-Item -ItemType Directory -Force -Path $installDir | Out-Null
 New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
-Copy-Item -LiteralPath (Join-Path $here "dhd-connectivity-agent.exe") -Destination (Join-Path $installDir "dhd-connectivity-agent.exe") -Force
 Copy-Item -LiteralPath (Join-Path $here "known_hosts") -Destination (Join-Path $dataDir "known_hosts") -Force
 Copy-Item -LiteralPath (Join-Path $here "Uninstall-Agent.ps1") -Destination (Join-Path $dataDir "Uninstall-Agent.ps1") -Force
 
@@ -254,26 +247,15 @@ if (-not (Test-Path -LiteralPath $keyPath)) {
 }
 if (-not (Test-Path -LiteralPath $keyPath)) { throw "Could not create the local enrollment key" }
 icacls $keyPath /inheritance:r /grant:r "SYSTEM:F" "Administrators:F" | Out-Null
-$publicKey = (Get-Content -LiteralPath ($keyPath + ".pub") -Raw).Trim()
+$publicKey = [string](& ssh-keygen -y -f $keyPath)
+if ($LASTEXITCODE -ne 0 -or $publicKey -notmatch "^ssh-ed25519 ") { throw "Could not read the existing PC enrollment key." }
+$publicKey = $publicKey.Trim()
 
 $machineId = ""
 try { $machineId = [string](Get-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Cryptography" -Name MachineGuid).MachineGuid } catch { $machineId = "" }
 if (-not $machineId) { $machineId = $env:COMPUTERNAME }
 
-function Get-FirstIp {
-  param([string]$Prefix)
-  $hit = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.IPAddress -like $Prefix } | Select-Object -First 1
-  if ($hit) { return [string]$hit.IPAddress }
-  return ""
-}
-$ztIp = Get-FirstIp "10.241.*"
-$tsIp = ""
-$tsHit = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.IPAddress -like "100.*" } | Select-Object -First 1
-if ($tsHit) { $tsIp = [string]$tsHit.IPAddress }
-$lanIp = Get-FirstIp "192.168.5.*"
-$v6 = ""
-$v6Hit = Get-NetIPAddress -AddressFamily IPv6 -ErrorAction SilentlyContinue | Where-Object { $_.IPAddress -notlike "fe80*" -and $_.IPAddress -ne "::1" } | Select-Object -First 1
-if ($v6Hit) { $v6 = [string]$v6Hit.IPAddress }
+
 
 $enrollBody = @{
   token = $script:EnrollmentToken
@@ -281,10 +263,10 @@ $enrollBody = @{
   hostname = $env:COMPUTERNAME
   windowsUsername = $env:USERNAME
   publicKey = $publicKey
-  zerotierIp = $ztIp
-  tailscaleIp = $tsIp
-  lanIp = $lanIp
-  ipv6 = $v6
+  zerotierIp = $routes.zerotierIp
+  tailscaleIp = $routes.tailscaleIp
+  lanIp = $routes.lanIp
+  ipv6 = $routes.ipv6
 } | ConvertTo-Json -Compress
 
 function Invoke-HttpEnroll {
@@ -293,6 +275,8 @@ function Invoke-HttpEnroll {
     Write-InstallLog ("Enrolling with Lab at " + $Url)
     return Invoke-RestMethod -Method Post -Uri $Url -ContentType "application/json" -Body $enrollBody -TimeoutSec 8
   } catch {
+    $status = if ($_.Exception.Response) { [int]$_.Exception.Response.StatusCode } else { 0 }
+    if ($status -in @(400, 401, 403, 409, 429)) { throw ("Lab rejected enrollment, HTTP " + $status + ". Check the installer token and enrollment log.") }
     Write-InstallLog ("Enrollment path failed: " + $Url)
     return $null
   }
@@ -300,18 +284,20 @@ function Invoke-HttpEnroll {
 
 $enrolled = $null
 $enrollPath = ""
-$enrolled = Invoke-HttpEnroll -Url $enrollTailscaleUrl
-if ($enrolled) { $enrollPath = "Tailscale HTTPS" }
-if (-not $enrolled -and $labOnLan) {
+if ($routes.tailscaleEnroll) {
+  $enrolled = Invoke-HttpEnroll -Url $enrollTailscaleUrl
+  if ($enrolled) { $enrollPath = "Tailscale HTTPS" }
+}
+if (-not $enrolled -and $routes.lanEnroll) {
   $enrolled = Invoke-HttpEnroll -Url $enrollLanUrl
   if ($enrolled) { $enrollPath = "LAN 3845" }
 }
-if (-not $enrolled) {
+if (-not $enrolled -and $routes.zerotierEnroll) {
   $enrolled = Invoke-HttpEnroll -Url $enrollZeroTierUrl
   if ($enrolled) { $enrollPath = "ZeroTier 3845" }
 }
 
-if (-not $enrolled -and $ipv6On) {
+if (-not $enrolled -and $routes.ipv6) {
   Write-InstallLog "Enrolling over IPv6 SSH 47822 as dhd-enroll"
   $enrollKeySrc = Join-Path $here "enroll_ed25519"
   $enrollKey = Join-Path $env:TEMP "dhd-enroll-ssh"
@@ -340,17 +326,22 @@ if (-not $enrolled -and $ipv6On) {
 if (-not $enrolled -or -not $enrolled.agent) {
   throw "Enrollment with Lab failed. Check the enrollment token and that Lab is reachable."
 }
-($enrolled.agent | ConvertTo-Json -Depth 6) | Set-Content -LiteralPath (Join-Path $dataDir "agent.json") -Encoding UTF8
+
 Write-InstallLog ("Enrolled host " + $enrolled.hostId + " on reverse port " + $enrolled.reverseSshPort + " via " + $enrollPath)
 
-$labClientKey = [string]$installCfg.labClientPublicKey
+$labClientKey = ([string]$enrolled.labClientPublicKey).Trim()
+if ($labClientKey -notmatch "^(ssh-ed25519|ssh-rsa|ecdsa-sha2-[a-zA-Z0-9]+) [A-Za-z0-9+/=]+$") {
+  throw "Lab did not return a valid SSH access key. Update Lab and download a new installer."
+}
 if ($labClientKey) {
   $authKeys = "C:\ProgramData\ssh\administrators_authorized_keys"
   New-Item -ItemType Directory -Force -Path "C:\ProgramData\ssh" | Out-Null
   $existingKeys = ""
   if (Test-Path -LiteralPath $authKeys) { $existingKeys = Get-Content -LiteralPath $authKeys -Raw }
-  if ($existingKeys -notlike ("*" + ($labClientKey.Split(" ")[1]) + "*")) {
-    Add-Content -LiteralPath $authKeys -Value $labClientKey
+  $keyBlob = $labClientKey.Split(" ")[1]
+  if ($existingKeys -notmatch ("(?m)(?:^|\s)" + [regex]::Escape($keyBlob) + "(?:\s|$)")) {
+    $separator = if ($existingKeys -and -not $existingKeys.EndsWith([string][char]10)) { [Environment]::NewLine } else { "" }
+    [IO.File]::AppendAllText($authKeys, ($separator + $labClientKey + [Environment]::NewLine), [Text.Encoding]::ASCII)
   }
   icacls $authKeys /inheritance:r /grant:r "SYSTEM:F" "Administrators:F" | Out-Null
 }
@@ -358,12 +349,15 @@ if ($labClientKey) {
 $existing = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
 if ($existing) {
   Stop-Service -Name $serviceName -Force -ErrorAction SilentlyContinue
-  sc.exe delete $serviceName | Out-Null
-  Start-Sleep -Seconds 2
+  (Get-Service -Name $serviceName).WaitForStatus("Stopped", [TimeSpan]::FromSeconds(15))
 }
 
+Copy-Item -LiteralPath (Join-Path $here "dhd-connectivity-agent.exe") -Destination (Join-Path $installDir "dhd-connectivity-agent.exe") -Force
+[IO.File]::WriteAllText((Join-Path $dataDir "agent.json"), ($enrolled.agent | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding($false)))
 $binPath = Join-Path $installDir "dhd-connectivity-agent.exe"
-New-Service -Name $serviceName -BinaryPathName "`"$binPath`"" -DisplayName $displayName -StartupType Automatic -Description "Keeps this PC reachable by DarkHelpDesk over the mesh and a warm IPv6 reverse SSH tunnel to Lab." | Out-Null
+if (-not $existing) {
+  New-Service -Name $serviceName -BinaryPathName ('"' + $binPath + '"') -DisplayName $displayName -StartupType Automatic -Description "Keeps this PC reachable by DarkHelpDesk over existing mesh routes and IPv6." | Out-Null
+}
 sc.exe config $serviceName obj= LocalSystem start= auto | Out-Null
 sc.exe failure $serviceName reset= 86400 actions= restart/1000/restart/1000/restart/5000 | Out-Null
 sc.exe failureflag $serviceName 1 | Out-Null

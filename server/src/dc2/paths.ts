@@ -1,5 +1,5 @@
 import { isPrivateLanIp, isTailscaleIp } from "../lanDiscovery.js";
-import { ZEROTIER_IP_RE } from "../hosts/schema.js";
+import { isIpv6Address, ZEROTIER_IP_RE } from "../hosts/schema.js";
 import type { FriendHost } from "../types.js";
 
 export type PathLeg = "lan" | "tailscale" | "zerotier" | "ipv6-tunnel" | "ipv4-tunnel";
@@ -47,7 +47,7 @@ export function orderedPathTargets(host: FriendHost, record?: PathRecord | null)
   if (lan && isPrivateLanIp(lan)) add("lan", lan, port);
   if (tailscale && isTailscaleIp(tailscale)) add("tailscale", tailscale, port);
   if (zerotier && ZEROTIER_IP_RE.test(zerotier)) add("zerotier", zerotier, port);
-  if (host.routes.lab?.host) {
+  if (host.routes.lab?.host && (!record || host.connectionMode !== "ipv6" || !isIpv6Address(host.routes.lab.host))) {
     const labHost = host.routes.lab.host;
     const labPort = host.routes.lab.port || port;
     const labLeg: PathLeg = isPrivateLanIp(labHost)

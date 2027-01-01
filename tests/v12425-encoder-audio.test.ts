@@ -5,9 +5,9 @@ import { ROOM_LISTEN } from "../client/src/roomListen";
 
 const read = (path: string) => readFileSync(path, "utf8");
 
-describe("v1.24.33 encoder blacklist and room listen", () => {
-  it("pins 1.24.33 and exposes the blacklist reset", () => {
-    expect(APP_VERSION).toBe("1.24.33");
+describe("v1.24.34 encoder blacklist and room listen", () => {
+  it("pins 1.24.34 and exposes the blacklist reset", () => {
+    expect(APP_VERSION).toBe("1.24.34");
     expect(read("client/src/pages/DesktopPage.tsx")).toContain("Reset encoder blacklist");
     expect(read("server/src/remote/routes.ts")).toContain("/encoder-blacklist/reset");
     expect(read("streamer/internal/encode/blacklist.go")).toContain("blacklistSchema = 2");

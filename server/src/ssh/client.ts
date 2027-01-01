@@ -326,6 +326,7 @@ export class SshGateway {
 
   async pathAttempts(host: FriendHost): Promise<RouteAttempt[]> {
     const target = this.dc2Lookup ? await this.dc2Lookup(host.id) : null;
+    if (!target) return this.plan(host).attempts;
     const ordered = orderedPathTargets(host, target);
     if (ordered.length) {
       const socks5 = this.dashboard.getSocks5();
@@ -1187,9 +1188,8 @@ export async function probeAttempt(
   if (attempt.socks5?.enabled) {
     return sshBannerProbe(attempt.endpoint.host, attempt.endpoint.port, timeoutMs, attempt.socks5);
   }
-  // Reverse-tunnel endpoints live on Lab loopback. ICMP to 127.0.0.1 would
-  // succeed even when the IPv6 tunnel is down, so require an SSH banner.
-  if (attempt.via === "ipv6-tunnel" || attempt.via === "ipv4-tunnel") {
+  // Managed routes must accept SSH before the gateway tries to authenticate.
+  if (attempt.via) {
     return sshBannerProbe(attempt.endpoint.host, attempt.endpoint.port, timeoutMs);
   }
   return reachabilityProbe(attempt.endpoint.host, attempt.endpoint.port, timeoutMs);

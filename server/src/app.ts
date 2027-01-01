@@ -1019,16 +1019,6 @@ export function createApp(ctx: AppContext): express.Express {
     const zerotierApiToken = settings.zerotierApiToken || ctx.dashboard.get().zerotierApiToken;
     const enrollmentToken = await ensureEnrollmentToken(ctx.connectivity, rotate);
     const enrollKey = await ensureEnrollClientKey(path.join(path.dirname(ctx.env.connectivityPath), "dhd-enroll-ssh"));
-    let labClientPublicKey = "";
-    const hosts = await ctx.hosts.list();
-    const keyPath = hosts[0]?.sshKeyPath;
-    if (keyPath) {
-      try {
-        labClientPublicKey = (await fsPromises.readFile(`${keyPath}.pub`, "utf8")).trim();
-      } catch {
-        labClientPublicKey = "";
-      }
-    }
     const bundle = await buildInstallerBat({
       settings: {
         ...ctx.connectivity.get(),
@@ -1037,7 +1027,6 @@ export function createApp(ctx: AppContext): express.Express {
         tailscaleAuthKey,
         zerotierApiToken,
         enrollmentToken,
-        labClientPublicKey,
         enrollPrivateKey: enrollKey.privateKey,
         enrollListenerPort: ctx.connectivity.get().enrollListenerPort,
         enrollSshPort: ctx.connectivity.get().labIpv6Port,

@@ -142,6 +142,8 @@ describe("Connectivity Agent keys, registry, and installer helpers", () => {
     expect(authorizedKeyBlob(hostB)).toBe("AAAABLOBHOSTB");
     expect(await appendAuthorizedKeyLine(file, hostB)).toBe("appended");
     expect(await appendAuthorizedKeyLine(file, hostB)).toBe("exists");
+    await fs.appendFile(file, hostB + "\n");
+    expect(await appendAuthorizedKeyLine(file, hostB)).toBe("appended");
     const afterAdd = await fs.readFile(file, "utf8");
     expect(afterAdd).toContain("AAAABLOBHOSTA");
     expect(afterAdd).toContain("AAAABLOBHOSTB");
@@ -248,9 +250,9 @@ describe("Connectivity Agent installer scripts", () => {
     expect(install).toContain("Register-ScheduledTask");
     expect(install).toContain("DHD Connectivity Agent Watchdog");
     expect(install).not.toContain("ZeroTierOneService\") { Set-Service");
-    expect(install).toContain("Detecting Tailscale, ZeroTier, IPv6, and Lab LAN...");
-    expect(install).toContain("[1] ZeroTier headless, joined to network 2873fd00f2a7b6d9");
-    expect(install).toContain("[2] Tailscale, joined to the tailnet");
+    expect(install).toContain("Checking existing routes to Lab...");
+    expect(install).toContain("[1] ZeroTier");
+    expect(install).toContain("[2] Tailscale");
   });
 
   it("uninstall stops the service and removes files and keys", async () => {

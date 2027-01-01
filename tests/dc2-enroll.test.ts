@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import request from "supertest";
+import { utils } from "ssh2";
 import { beforeEach, describe, expect, it } from "vitest";
 import { extractPayload } from "../server/src/dc2/bat.js";
 import { resetEnrollmentRateLimitForTest } from "../server/src/dc2/enroll.js";
@@ -75,18 +76,29 @@ describe("generic connectivity enrollment", () => {
     expect(enrolled.status).toBe(200);
     expect(enrolled.body.updated).toBe(false);
     expect(enrolled.body.agent.privateKey).toBeUndefined();
+    expect(enrolled.body.agent.ddnsEnabled).toBe(false);
+    const savedHosts = JSON.parse(await fs.readFile(env.configPath, "utf8")).hosts;
+    const sshKeyPath = savedHosts.find((host: { id: string }) => host.id === enrolled.body.hostId).sshKeyPath;
+    const privateKey = utils.parseKey(await fs.readFile(sshKeyPath));
+    if (privateKey instanceof Error || Array.isArray(privateKey)) throw new Error("Expected one access key");
+    expect(enrolled.body.labClientPublicKey).toBe(privateKey.type + " " + privateKey.getPublicSSH().toString("base64"));
     const hosts = await request(app).get("/api/hosts");
     expect(hosts.body.hosts.some((host: { hostname: string }) => host.hostname === "IVAN-PC")).toBe(true);
     expect(hosts.body.hosts.some((host: { name: string }) => host.name === "Mainframe")).toBe(true);
 
-    const again = await request(app).post("/api/connectivity/enroll").send({
+    const retry = {
       token: install.enrollmentToken,
       machineId: "machine-ivan",
       hostname: "IVAN-PC",
       windowsUsername: "ivan",
       publicKey: PUB_A,
       zerotierIp: "10.241.0.45",
-    });
+    };
+    const [again, fallback] = await Promise.all([0, 1].map(() => request(app).post("/api/connectivity/enroll").send(retry)));
+    expect(fallback.status).toBe(200);
+    expect(fallback.body.hostId).toBe(enrolled.body.hostId);
+    expect(fallback.body.reverseSshPort).toBe(enrolled.body.reverseSshPort);
+    expect(again.body.labClientPublicKey).toBe(enrolled.body.labClientPublicKey);
     expect(again.status).toBe(200);
     expect(again.body.updated).toBe(true);
     expect(again.body.hostId).toBe(enrolled.body.hostId);

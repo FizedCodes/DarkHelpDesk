@@ -1,6 +1,6 @@
 # DHD Connectivity Agent
 
-The DHD Connectivity Agent keeps Lab able to reach the owner's own Windows PCs when the DarkHelpDesk dashboard is closed. Mesh (Tailscale and/or ZeroTier) stays the preferred path. A warm IPv6 reverse-SSH tunnel and a warm IPv4 DDNS reverse-SSH tunnel to Lab stay up in parallel.
+The DHD Connectivity Agent keeps Lab able to reach the owner's own Windows PCs when the DarkHelpDesk dashboard is closed. Mesh (Tailscale and/or ZeroTier) stays the preferred path. An IPv6 reverse-SSH tunnel stays warm alongside mesh. Lab can also enable a separate IPv4 DDNS tunnel.
 
 This is for the owner's machines. The IPv4 leg uses `ho44746.glddns.com`. A VPS relay is future work: the installer writes a disabled `relay` config slot and the agent refuses to enable it.
 
@@ -33,7 +33,7 @@ That cross-compiles windows/amd64 and writes `tools/connectivity/dhd-connectivit
 
 Mesh and IPv6 run in parallel. The agent health-checks mesh and reports status. It never restarts ZeroTier or Tailscale on its own.
 
-The IPv6 and IPv4 tunnels are kept up continuously, each as its own ssh process:
+The IPv6 tunnel and any enabled IPv4 DDNS tunnel are kept up continuously, each as its own ssh process:
 
 ```text
 ssh -N -R 127.0.0.1:<ipv6ReversePort>:127.0.0.1:<hostSshPort> -p 47822 dhd-dc2@[Lab IPv6]
@@ -80,12 +80,9 @@ Fleet cards show mesh up/down, IPv6 tunnel up/down/unavailable, last seen, and w
 
 **Add PC** downloads one generic `Install-DHD-Connectivity-Agent.bat`. The bat embeds the service binary, scripts, Lab host-key pins, Lab endpoints, an enrollment token, and the restricted `dhd-enroll` SSH key. The PC still generates its own host key and keeps that private key locally. Enrollment order is Tailscale HTTPS `https://lab.mouse-rudd.ts.net/api/connectivity/enroll`, then LAN or ZeroTier on port 3845, then IPv6 SSH to port 47822 as `dhd-enroll`. The dashboard itself stays on `127.0.0.1:3844`. Run `scripts/lab/Enable-Enrollment.ps1` on Lab before LAN, ZeroTier, or IPv6 enrollment. `scripts/lab/Disable-Enrollment.ps1` reverses it. Both scripts accept `-DryRun`.
 
-The installer detects Tailscale, ZeroTier, IPv6, and Lab LAN, then chooses the legs:
+The installer checks reachability to Lab over LAN, Tailscale, ZeroTier, and IPv6. It keeps the available paths and enrolls once over the first successful path. If none can reach Lab, it asks which single mesh provider to set up.
 
-- Lab on the LAN: install and join Tailscale and ZeroTier, plus the IPv6 reverse tunnel if IPv6 works.
-- Lab remote and IPv6 works: set up the IPv6 reverse SSH link only. **Finish onboarding (add mesh leg)** later pushes Tailscale and ZeroTier over that link.
-- Lab remote, IPv6 off, mesh already installed: use the mesh already on the PC.
-- Lab remote, IPv6 off, no mesh: the installer asks for ZeroTier or Tailscale.
+All routes share one PC enrollment identity. The installer uses the SSH access public key returned by Lab for that PC. The additional IPv4 DDNS WAN tunnel is opt-in via connectivity settings.
 
 Tailscale join uses a one-time pre-authorized auth key, or a Tailscale API token that mints one key per bat. ZeroTier auto-authorizes when a Central API token is saved in `config/connectivity.json`; otherwise the fleet shows **ZeroTier pending approval**. Those secrets stay in `config/connectivity.json` and are redacted in API responses and logs.
 

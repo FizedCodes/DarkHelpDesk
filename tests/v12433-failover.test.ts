@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { Server, utils } from "ssh2";
 import { authorizedKeyLine } from "../server/src/dc2/keys.js";
 import { nextHealthyPath, orderedPathTargets, pathKey } from "../server/src/dc2/paths.js";
@@ -23,11 +23,11 @@ const host: FriendHost = {
   autoFailover: true,
 };
 
-describe("v1.24.33 DDNS leg and Lab failover", () => {
-  it("defaults the IPv4 DDNS leg on", () => {
+describe("v1.24.34 DDNS leg and Lab failover", () => {
+  it("keeps the additional IPv4 DDNS leg opt-in", () => {
     expect(DEFAULT_CONNECTIVITY.ddnsHost).toBe("ho44746.glddns.com");
     expect(DEFAULT_CONNECTIVITY.ddnsPort).toBe(47822);
-    expect(DEFAULT_CONNECTIVITY.ddnsEnabled).toBe(true);
+    expect(DEFAULT_CONNECTIVITY.ddnsEnabled).toBe(false);
   });
 
   it("keeps IPv4 and IPv6 reverse tunnels on separate ports and both live", () => {
@@ -84,9 +84,8 @@ describe("v1.24.33 DDNS leg and Lab failover", () => {
     expect(afterZeroTier?.leg).toBe("ipv4-tunnel");
   });
 
-  it("reconnects a dropped session on the next healthy path", async () => {
+  it("reconnects over IPv4 when the IPv6 SSH path drops", async () => {
     const cleanups: Array<() => void | Promise<void>> = [];
-    afterEach(() => undefined);
     const hostKey = utils.generateKeyPairSync("ed25519").private;
     const userKey = utils.generateKeyPairSync("ed25519");
     const start = (label: string) =>
@@ -123,16 +122,19 @@ describe("v1.24.33 DDNS leg and Lab failover", () => {
     const backup = await start("backup");
     cleanups.push(primary.close, backup.close);
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "dhd-failover-"));
+    cleanups.push(() => fs.rm(dir, { recursive: true, force: true }));
     const keyPath = path.join(dir, "id_ed25519");
     await fs.writeFile(keyPath, userKey.private);
     const dashboard = new DashboardStore(path.join(dir, "dashboard.json"));
     await dashboard.load();
     const gateway = new SshGateway(dashboard, 400, 4000, 5_000);
     gateway.setDc2Lookup(async () => ({
-      reverseSshPort: backup.port,
+      reverseSshPort: primary.port,
       ipv4ReverseSshPort: backup.port,
     }));
     cleanups.push(() => gateway.closePool());
+    const connectedPaths: Array<string | undefined> = [];
+    gateway.setOnPath((_host, attempt) => connectedPaths.push(attempt.via));
     const friend: FriendHost = {
       ...host,
       id: "failover-host",
@@ -164,8 +166,9 @@ describe("v1.24.33 DDNS leg and Lab failover", () => {
       primary.close();
       await new Promise((resolve) => setTimeout(resolve, 200));
       expect(await read()).toBe("backup");
+      expect(connectedPaths).toEqual(["ipv6-tunnel", "ipv4-tunnel"]);
     } finally {
-      for (const close of cleanups) await close();
+      for (const close of cleanups.reverse()) await close();
     }
   });
 });

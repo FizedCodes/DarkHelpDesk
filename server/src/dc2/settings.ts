@@ -1,6 +1,11 @@
+import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { promisify } from "node:util";
 import { z } from "zod";
+
+const run = promisify(execFile);
 
 export interface ConnectivitySettings {
   labIpv6Host: string;
@@ -50,10 +55,10 @@ const settingsSchema = z.object({
   enrollListenerEnabled: z.boolean().default(false),
   enrollListenerPort: z.coerce.number().int().min(1).max(65535).default(3845),
   enrollLanAddress: z.string().trim().max(64).default("192.168.5.110"),
-  enrollZeroTierAddress: z.string().trim().max(64).default("10.241.72.0"),
+  enrollZeroTierAddress: z.string().trim().max(64).default(""),
   ddnsHost: z.string().trim().min(1).max(253).default("ho44746.glddns.com"),
   ddnsPort: z.coerce.number().int().min(1).max(65535).default(47822),
-  ddnsEnabled: z.boolean().default(true),
+  ddnsEnabled: z.boolean().default(false),
 });
 
 export const DEFAULT_CONNECTIVITY: ConnectivitySettings = {
@@ -77,10 +82,10 @@ export const DEFAULT_CONNECTIVITY: ConnectivitySettings = {
   enrollListenerEnabled: false,
   enrollListenerPort: 3845,
   enrollLanAddress: "192.168.5.110",
-  enrollZeroTierAddress: "10.241.72.0",
+  enrollZeroTierAddress: "",
   ddnsHost: "ho44746.glddns.com",
   ddnsPort: 47822,
-  ddnsEnabled: true,
+  ddnsEnabled: false,
 };
 
 export function redactConnectivity(settings: ConnectivitySettings) {
@@ -168,30 +173,34 @@ export class ConnectivityStore {
     }
   }
 
-  async set(input: Partial<ConnectivitySettings>): Promise<ConnectivitySettings> {
-    const next = settingsSchema.parse({ ...this.settings, ...input });
-    this.settings = next;
-    await this.save(next);
-    return next;
+  set(input: Partial<ConnectivitySettings>): Promise<ConnectivitySettings> {
+    const update = this.writeChain.then(async () => {
+      const next = settingsSchema.parse({ ...this.settings, ...input });
+      await this.save(next);
+      this.settings = next;
+      return next;
+    });
+    this.writeChain = update.then(() => undefined, () => undefined);
+    return update;
   }
 
   private async save(settings: ConnectivitySettings): Promise<void> {
-    this.writeChain = this.writeChain.then(async () => {
-      await fs.mkdir(path.dirname(this.settingsPath), { recursive: true });
-      const tmp = `${this.settingsPath}.${process.pid}.tmp`;
-      await fs.writeFile(tmp, `${JSON.stringify(settings, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
-      await fs.rename(tmp, this.settingsPath);
+    await fs.mkdir(path.dirname(this.settingsPath), { recursive: true });
+    const tmp = this.settingsPath + "." + randomUUID() + ".tmp";
+    try {
+      await fs.writeFile(tmp, "", { flag: "wx", mode: 0o600 });
       if (process.platform === "win32") {
-        const { execFile } = await import("node:child_process");
-        const { promisify } = await import("node:util");
-        try {
-          await promisify(execFile)("icacls", [this.settingsPath, "/inheritance:r", "/grant:r", "SYSTEM:F", "Administrators:F"]);
-        } catch {
-          // Keep the file even if ACL tightening is unavailable in this environment.
-        }
+        const { stdout } = await run("whoami.exe", ["/user", "/fo", "csv", "/nh"]);
+        const sid = stdout.match(/"(S-1-(?:\d+-)*\d+)"/)?.[1];
+        if (!sid) throw new Error("Could not identify the Windows account running DarkHelpDesk");
+        const allowed = new Set(["S-1-5-18", "S-1-5-32-544", sid]);
+        await run("icacls.exe", [tmp, "/inheritance:r", "/grant:r", ...Array.from(allowed, (id) => "*" + id + ":F")]);
       }
-    });
-    await this.writeChain;
+      await fs.writeFile(tmp, JSON.stringify(settings, null, 2) + "\n", "utf8");
+      await fs.rename(tmp, this.settingsPath);
+    } finally {
+      await fs.rm(tmp, { force: true });
+    }
   }
 }
 

@@ -16,6 +16,8 @@ export interface Dc2BundleSettings {
   labTailscaleHost: string;
   labZeroTierIp: string;
   labProbePort: number;
+  enrollLanAddress?: string;
+  enrollZeroTierAddress?: string;
   tailscaleAuthKey?: string;
   zerotierApiToken?: string;
   ddnsHost?: string;
@@ -37,7 +39,7 @@ export function companionConfigJson(host: FriendHost, record: Dc2HostRecord, set
       hostSshPort: host.sshPort,
       labDdnsHost: settings.ddnsHost || "ho44746.glddns.com",
       labDdnsPort: settings.ddnsPort ?? 47822,
-      ddnsEnabled: settings.ddnsEnabled !== false,
+      ddnsEnabled: settings.ddnsEnabled === true,
       labTailscaleHost: settings.labTailscaleHost,
       labZeroTierIp: settings.labZeroTierIp,
       labProbePort: settings.labProbePort,
@@ -52,29 +54,28 @@ export function companionConfigJson(host: FriendHost, record: Dc2HostRecord, set
 
 export function installConfigJson(settings: Dc2BundleSettings & {
   enrollmentToken?: string;
-  labClientPublicKey?: string;
   enrollSshPort?: number;
   enrollListenerPort?: number;
 }): string {
   const tailscaleHost = settings.labTailscaleHost || "lab.mouse-rudd.ts.net";
-  const zeroTierIp = settings.labZeroTierIp || "10.241.72.0";
+  const zeroTierIp = settings.enrollZeroTierAddress || settings.labZeroTierIp || "10.241.72.0";
+  const lanIp = settings.enrollLanAddress || LAB_LAN_IP;
   const enrollPort = settings.enrollListenerPort ?? 3845;
   return `${JSON.stringify(
     {
       labIpv6Host: settings.labIpv6Host,
       labIpv6Port: settings.labIpv6Port,
-      labLanIp: LAB_LAN_IP,
+      labLanIp: lanIp,
       labTailscaleHost: tailscaleHost,
       labZeroTierIp: zeroTierIp,
       enrollListenerPort: enrollPort,
       enrollTailscaleUrl: `https://${tailscaleHost}/api/connectivity/enroll`,
-      enrollLanUrl: `http://${LAB_LAN_IP}:${enrollPort}/api/connectivity/enroll`,
+      enrollLanUrl: `http://${lanIp}:${enrollPort}/api/connectivity/enroll`,
       enrollZeroTierUrl: `http://${zeroTierIp}:${enrollPort}/api/connectivity/enroll`,
       zerotierNetworkId: ZEROTIER_NETWORK_ID,
       tailscaleAuthKey: settings.tailscaleAuthKey ?? "",
       zerotierApiToken: settings.zerotierApiToken ?? "",
       enrollmentToken: settings.enrollmentToken ?? "",
-      labClientPublicKey: settings.labClientPublicKey ?? "",
       enrollSshPort: settings.enrollSshPort ?? settings.labIpv6Port ?? 47822,
       enrollSshUser: "dhd-enroll",
       sshUser: settings.sshUser,
@@ -87,7 +88,6 @@ export function installConfigJson(settings: Dc2BundleSettings & {
 export async function buildInstallerBat(opts: {
   settings: Dc2BundleSettings & {
     enrollmentToken: string;
-    labClientPublicKey?: string;
     enrollPrivateKey?: string;
     enrollSshPort?: number;
     enrollListenerPort?: number;
@@ -114,7 +114,7 @@ export async function buildInstallerBat(opts: {
     );
   }
   const hostKeys = opts.settings.labHostKeys?.length ? opts.settings.labHostKeys : [opts.settings.labHostKey];
-  const extra = opts.settings.ddnsEnabled === false ? [] : [{ host: opts.settings.ddnsHost || "ho44746.glddns.com", port: opts.settings.ddnsPort ?? 47822 }];
+  const extra = opts.settings.ddnsEnabled === true ? [{ host: opts.settings.ddnsHost || "ho44746.glddns.com", port: opts.settings.ddnsPort ?? 47822 }] : [];
   const known = knownHostsFile(opts.settings.labIpv6Host, opts.settings.labIpv6Port, hostKeys, extra);
   const entries = [
     { name: "Install-Agent.ps1", data: await fs.readFile(path.join(opts.scriptsDir, "connectivity", "Install-Agent.ps1")) },

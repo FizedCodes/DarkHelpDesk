@@ -7,10 +7,10 @@ import { DEFAULT_ZOOM_BINDINGS, zoomActionForKeyboard } from "../client/src/view
 
 const read = (path: string) => readFileSync(path, "utf8");
 
-describe("v1.24.33 enrollment, encoder wording, zoom mode, and mic sync", () => {
-  it("pins 1.24.33", () => {
-    expect(APP_VERSION).toBe("1.24.33");
-    expect(read("streamer/internal/version/version.go")).toContain('Number = "1.24.33"');
+describe("v1.24.34 enrollment, encoder wording, zoom mode, and mic sync", () => {
+  it("pins 1.24.34", () => {
+    expect(APP_VERSION).toBe("1.24.34");
+    expect(read("streamer/internal/version/version.go")).toContain('Number = "1.24.34"');
   });
 
   it("shows a friendly Quick Sync fallback and a real failure only on software", () => {

@@ -244,7 +244,8 @@ export class ProbeService {
   }
 
   async probeHost(host: FriendHost): Promise<HostStatus> {
-    const previous = this.getStatus(host.id);
+    const recorded = this.statuses.get(host.id);
+    const previous = recorded ?? this.getStatus(host.id);
     const now = new Date().toISOString();
     let plan;
     try {
@@ -286,7 +287,7 @@ export class ProbeService {
 
     const errors: string[] = [];
     const dc2 = this.dc2Lookup ? await this.dc2Lookup(host.id) : null;
-    const ordered = orderedPathTargets(host, dc2);
+    const ordered = dc2 ? orderedPathTargets(host, dc2) : [];
     const socks5 = this.dashboard.getSocks5();
     const attempts: RouteAttempt[] = ordered.length
       ? ordered.map((item) => ({
@@ -298,11 +299,14 @@ export class ProbeService {
       : plan.attempts;
     for (const attempt of attempts) {
       const tunnel = attempt.via === "ipv6-tunnel" || attempt.via === "ipv4-tunnel";
-      const result = tunnel
-        ? await sshBannerProbe(attempt.endpoint.host, attempt.endpoint.port, this.timeoutMs)
+      const result = tunnel || dc2
+        ? await sshBannerProbe(attempt.endpoint.host, attempt.endpoint.port, this.timeoutMs, attempt.socks5)
         : attempt.socks5?.enabled
           ? await probeSocksAfterIcmp(attempt.endpoint.host, attempt.endpoint.port, this.timeoutMs, attempt.socks5, this.ping)
           : await reachabilityProbe(attempt.endpoint.host, attempt.endpoint.port, this.timeoutMs, this.ping);
+      // An SSH session or a newer probe may have updated status while this probe was pending.
+      const current = this.statuses.get(host.id);
+      if (current && current !== recorded) return current;
       if (result.online) {
         this.failStreak.set(host.id, 0);
         const pathKind: HostPathKind = attempt.via === "ipv6-tunnel" || attempt.via === "ipv4-tunnel" ? attempt.via : "mesh";

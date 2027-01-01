@@ -22,11 +22,6 @@ export function authorizedKeyBlob(line: string): string {
   return parseAuthorizedKeyLine(line)?.blob ?? "";
 }
 
-function fileHasBlob(current: string, blob: string): boolean {
-  if (!blob) return false;
-  return current.split(/\r?\n/).some((line) => authorizedKeyBlob(line) === blob);
-}
-
 export async function appendAuthorizedKeyLine(
   filePath: string,
   line: string,
@@ -46,16 +41,13 @@ export async function appendAuthorizedKeyLine(
   }
   const blob = authorizedKeyBlob(trimmed);
   if (!blob) return "unavailable";
-  if (fileHasBlob(current, blob)) {
-    const lines = current.split(/\r?\n/);
-    const existing = lines.find((line) => authorizedKeyBlob(line) === blob) ?? "";
-    if (existing.trim() === trimmed) return "exists";
-    const next = lines
-      .map((line) => (authorizedKeyBlob(line) === blob ? trimmed : line))
-      .filter((line, index, all) => line.trim() || index < all.length - 1)
-      .join("\n")
-      .replace(/\s*$/, "\n");
-    await fs.writeFile(filePath, next.endsWith("\n") ? next : `${next}\n`, { encoding: "utf8", mode: 0o600 });
+  const lines = current.split(/\r?\n/);
+  const first = lines.findIndex((existing) => authorizedKeyBlob(existing) === blob);
+  if (first >= 0) {
+    const unique = lines.filter((existing, index) => index === first || authorizedKeyBlob(existing) !== blob);
+    if (unique.length === lines.length && lines[first]?.trim() === trimmed) return "exists";
+    unique[first] = trimmed;
+    await fs.writeFile(filePath, unique.join("\n").trimEnd() + "\n", { encoding: "utf8", mode: 0o600 });
     return "appended";
   }
   const next = `${current.replace(/\s*$/, "")}${current.trim() ? "\n" : ""}${trimmed}\n`;

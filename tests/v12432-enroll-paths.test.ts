@@ -13,7 +13,7 @@ Match LocalPort 47822
     PasswordAuthentication no
 `;
 
-describe("v1.24.33 enrollment paths", () => {
+describe("v1.24.34 enrollment paths", () => {
   it("pins the Tailscale, LAN, ZeroTier, and IPv6 client endpoints", async () => {
     const installer = await fs.readFile(path.join(process.cwd(), "scripts/connectivity/Install-Agent.ps1"), "utf8");
     expect(installer).toContain("https://lab.mouse-rudd.ts.net/api/connectivity/enroll");
@@ -24,10 +24,13 @@ describe("v1.24.33 enrollment paths", () => {
     expect(installer).toContain('via " + $enrollPath');
     expect(installer).not.toContain("47823");
     expect(installer).not.toContain(":3844/api/connectivity/enroll");
-    const tailscaleAt = installer.indexOf("enrollTailscaleUrl");
-    const lanAt = installer.indexOf("enrollLanUrl");
-    const ztAt = installer.indexOf("enrollZeroTierUrl");
+    const tailscaleAt = installer.indexOf("Invoke-HttpEnroll -Url $enrollTailscaleUrl");
+    const lanAt = installer.indexOf("Invoke-HttpEnroll -Url $enrollLanUrl");
+    const ztAt = installer.indexOf("Invoke-HttpEnroll -Url $enrollZeroTierUrl");
     const sshAt = installer.indexOf("IPv6 SSH 47822");
+    expect(installer).toContain("UTF8Encoding($false)");
+    expect(installer).toContain("$enrolled.labClientPublicKey");
+    expect(installer).toContain("if (-not $enrolled -and $routes.ipv6)");
     expect(tailscaleAt).toBeGreaterThan(0);
     expect(lanAt).toBeGreaterThan(tailscaleAt);
     expect(ztAt).toBeGreaterThan(lanAt);

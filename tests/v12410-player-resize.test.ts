@@ -8,7 +8,7 @@ import { hostViewerPrefsSchema } from "../server/src/viewerPrefs.js";
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 async function readPage(): Promise<string> {
-  return readFile(path.join(root, "client/src/pages/DesktopPage.tsx"), "utf8");
+  return (await readFile(path.join(root, "client/src/pages/DesktopPage.tsx"), "utf8")).replaceAll("\r\n", "\n");
 }
 
 function handlerSource(page: string): string {

@@ -75,7 +75,7 @@ async function main(): Promise<void> {
         registryDir: path.dirname(env.dc2RegistryPath),
       });
     };
-    for (const address of [enrollSettings.enrollLanAddress, enrollSettings.enrollZeroTierAddress]) {
+    for (const address of [enrollSettings.enrollLanAddress, enrollSettings.enrollZeroTierAddress || enrollSettings.labZeroTierIp || "10.241.72.0"]) {
       if (!address) continue;
       try {
         const listener = await listenEnrollOnly({ address, port: enrollSettings.enrollListenerPort, enroll });

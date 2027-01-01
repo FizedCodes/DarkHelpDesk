@@ -10,6 +10,7 @@ import type { Dc2Registry } from "./registry.js";
 import type { ConnectivitySettings, ConnectivityStore } from "./settings.js";
 import { appendAuthorizedKeyLine, LAB_AUTHORIZED_KEYS, removeAuthorizedKeyLine } from "./authorized.js";
 import { companionConfigJson, type Dc2BundleSettings } from "./bundle.js";
+import { utils } from "ssh2";
 import { z } from "zod";
 
 export const ENROLL_SSH_PORT = 47822;
@@ -55,6 +56,7 @@ export interface EnrollmentResult {
   updated: boolean;
   pendingApproval: boolean;
   agent: Record<string, unknown>;
+  labClientPublicKey?: string;
 }
 
 const attempts = new Map<string, number[]>();
@@ -142,7 +144,7 @@ export async function logEnrollment(logPath: string, entry: Record<string, unkno
   await fs.appendFile(logPath, `${JSON.stringify({ at: new Date().toISOString(), ...entry })}\n`, "utf8");
 }
 
-export async function enrollHost(opts: {
+type EnrollOptions = {
   body: EnrollmentRequest;
   ip: string;
   hosts: HostStore;
@@ -152,7 +154,45 @@ export async function enrollHost(opts: {
   logPath: string;
   authorizedKeysPath?: string;
   registryDir: string;
-}): Promise<EnrollmentResult> {
+};
+
+const enrollments = new WeakMap<HostStore, Promise<unknown>>();
+
+export function enrollHost(opts: EnrollOptions): Promise<EnrollmentResult> {
+  // A fallback request can arrive while the first request is still committing.
+  const prior = enrollments.get(opts.hosts) ?? Promise.resolve();
+  const enrollment = prior.then(() => enrollOnce(opts));
+  enrollments.set(opts.hosts, enrollment.catch(() => undefined));
+  return enrollment;
+}
+
+async function labClientIdentity(registryDir: string, existingKey?: string) {
+  const publicKeyFor = (key: Buffer) => {
+    const parsed = utils.parseKey(key);
+    if (parsed instanceof Error || Array.isArray(parsed) || !parsed.isPrivateKey()) {
+      throw new Error("Lab SSH identity must be a readable, unencrypted private key");
+    }
+    return parsed.type + " " + parsed.getPublicSSH().toString("base64");
+  };
+  if (existingKey) {
+    try {
+      return { keyPath: existingKey, publicKey: publicKeyFor(await fs.readFile(existingKey)) };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+  }
+  const keyPath = path.join(registryDir, "dc2-keys", "dhd-host-access-ed25519");
+  await fs.mkdir(path.dirname(keyPath), { recursive: true });
+  try {
+    const { private: privateKey } = utils.generateKeyPairSync("ed25519");
+    await fs.writeFile(keyPath, privateKey, { flag: "wx", mode: 0o600 });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  }
+  return { keyPath, publicKey: publicKeyFor(await fs.readFile(keyPath)) };
+}
+
+async function enrollOnce(opts: EnrollOptions): Promise<EnrollmentResult> {
   const settings = opts.connectivity.get();
   if (!noteEnrollmentAttempt(opts.ip)) {
     await logEnrollment(opts.logPath, { ok: false, reason: "rate-limited", ip: opts.ip });
@@ -177,7 +217,11 @@ export async function enrollHost(opts: {
   const username = safeUsername(String(opts.body.windowsUsername ?? ""));
   const picked = pickEnrollAddress(opts.body);
   const existing = (await opts.hosts.findByMachineId(machineId)) ?? undefined;
-  const sshKeyPath = existing?.sshKeyPath || (await opts.hosts.list())[0]?.sshKeyPath || "C:\\Lab\\keys\\darktech_ed25519";
+  const identity = await labClientIdentity(opts.registryDir, existing?.sshKeyPath);
+  const normalizedKey = publicKey.split(/\s+/).slice(0, 2).join(" ");
+  if ((await opts.registry.list()).some((record) => record.hostId !== existing?.id && record.publicKeyOpenSsh === normalizedKey)) {
+    throw Object.assign(new Error("This enrollment key is already registered to a different PC"), { status: 409 });
+  }
   const pending = Boolean(settings.enrollmentRequireApproval) && !existing;
   let host: FriendHost;
   if (existing) {
@@ -187,7 +231,7 @@ export async function enrollHost(opts: {
       zerotierIp: picked.address,
       sshUsername: username,
       sshPort: existing.sshPort,
-      sshKeyPath: existing.sshKeyPath,
+      sshKeyPath: identity.keyPath,
       notes: existing.notes,
       connectionMode: picked.mode,
       machineId,
@@ -209,7 +253,7 @@ export async function enrollHost(opts: {
       zerotierIp: picked.address,
       sshUsername: username,
       sshPort: 22,
-      sshKeyPath,
+      sshKeyPath: identity.keyPath,
       notes: "Enrolled by the DHD Connectivity Agent installer",
       connectionMode: picked.mode,
       machineId,
@@ -224,7 +268,7 @@ export async function enrollHost(opts: {
   const record = await opts.registry.enrollPublicKey({
     hostId: host.id,
     hostname,
-    publicKeyOpenSsh: publicKey.split(/\s+/).slice(0, 2).join(" "),
+    publicKeyOpenSsh: normalizedKey,
     machineId,
     enrollmentPending: pending || Boolean(previous?.enrollmentPending && settings.enrollmentRequireApproval),
     lanIp: String(opts.body.lanIp ?? "").trim(),
@@ -257,5 +301,6 @@ export async function enrollHost(opts: {
     updated: Boolean(existing),
     pendingApproval: Boolean(record.enrollmentPending),
     agent,
+    labClientPublicKey: identity.publicKey,
   };
 }
