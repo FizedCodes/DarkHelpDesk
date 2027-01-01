@@ -1,5 +1,11 @@
+import { execFile } from "node:child_process";
 import crypto from "node:crypto";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
 
+const execFileAsync = promisify(execFile);
 const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
 
 export interface Dc2KeyPair {
@@ -7,13 +13,23 @@ export interface Dc2KeyPair {
   publicKeyOpenSsh: string;
 }
 
-export function generateDc2KeyPair(comment: string): Dc2KeyPair {
-  const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
-  const privateKeyPem = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
-  return {
-    privateKeyPem,
-    publicKeyOpenSsh: `${openSshPublicKey(publicKey)} ${comment}`.trim(),
-  };
+export async function generateDc2KeyPair(comment: string): Promise<Dc2KeyPair> {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "dhd-dc2-key-"));
+  const keyPath = path.join(dir, "dc2_ed25519");
+  try {
+    await execFileAsync("ssh-keygen", ["-t", "ed25519", "-f", keyPath, "-N", "", "-C", comment, "-q"]);
+    const privateKeyPem = await fs.readFile(keyPath, "utf8");
+    const publicKeyOpenSsh = (await fs.readFile(`${keyPath}.pub`, "utf8")).trim();
+    return { privateKeyPem, publicKeyOpenSsh };
+  } catch {
+    const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
+    return {
+      privateKeyPem: privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+      publicKeyOpenSsh: `${openSshPublicKey(publicKey)} ${comment}`.trim(),
+    };
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
 }
 
 export function openSshPublicKey(publicKey: crypto.KeyObject): string {
@@ -52,11 +68,11 @@ export function authorizedKeyLine(opts: {
   comment: string;
 }): string {
   const key = opts.publicKeyOpenSsh.trim().split(/\s+/).slice(0, 2).join(" ");
-  const listens = [opts.reverseSshPort, opts.reverseWebrtcPort, opts.reverseVncPort]
+  const listens = [opts.reverseSshPort]
     .filter((port) => Number.isInteger(port) && port > 0)
     .map((port) => `permitlisten="127.0.0.1:${port}"`)
     .join(",");
-  return `restrict,port-forwarding,${listens},command="echo DarkHelpDesk DC2 reverse tunnel only" ${key} ${opts.comment}`;
+  return `restrict,port-forwarding,no-pty,${listens},permitopen="127.0.0.1:1" ${key} ${opts.comment}`;
 }
 
 export { ED25519_SPKI_PREFIX };

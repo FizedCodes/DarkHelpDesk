@@ -2,7 +2,8 @@
 setlocal EnableExtensions
 title Uninstall DarkHelpDesk Companion (DC2)
 echo Uninstall DarkHelpDesk Companion (DC2)
-echo This removes the DHDCompanionDC2 service, watchdog task, keys, and files.
+echo This removes the scheduled task, keys, known_hosts pin, and config.
+echo Existing ZeroTier and OpenSSH server settings are left unchanged.
 echo.
 
 net session >nul 2>&1
@@ -12,16 +13,12 @@ if errorlevel 1 (
   exit /b
 )
 
-set "EXE=%ProgramFiles%\DarkHelpDesk Companion DC2\dhd-dc2.exe"
-if exist "%~dp0dhd-dc2.exe" set "EXE=%~dp0dhd-dc2.exe"
-if exist "%EXE%" (
-  "%EXE%" uninstall
+set "PS1=%~dp0DC2-Uninstall.ps1"
+if not exist "%PS1%" set "PS1=%ProgramData%\DarkHelpDesk-DC2\DC2-Uninstall.ps1"
+if exist "%~dp0DC2-Uninstall.ps1" (
+  powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0DC2-Uninstall.ps1"
 ) else (
-  echo Companion executable not found. Removing service and task if they remain.
-  sc.exe stop DHDCompanionDC2 >nul 2>&1
-  sc.exe delete DHDCompanionDC2 >nul 2>&1
-  schtasks.exe /Delete /F /TN "DarkHelpDesk Companion DC2 Watchdog" >nul 2>&1
-  rmdir /S /Q "%ProgramFiles%\DarkHelpDesk Companion DC2" >nul 2>&1
+  powershell -NoProfile -ExecutionPolicy Bypass -File "%PS1%"
 )
 echo Uninstall finished.
 pause

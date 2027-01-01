@@ -1,24 +1,32 @@
 # DarkHelpDesk Companion (DC2) and DDNS failover
 
-DC2 is a persistent companion on each friend PC. It keeps Lab able to reach that PC when the DarkHelpDesk dashboard app is closed, and when Tailscale or ZeroTier is down.
+DC2 keeps Lab able to reach a friend PC when the DarkHelpDesk dashboard is closed, and when Tailscale or ZeroTier is down.
+
+The friend PC is behind NAT, so inbound sshd on that PC is not enough. DC2 uses the **built-in OpenSSH client** to dial **out** to Lab and hold a reverse tunnel. There is no extra companion binary and no Windows service.
 
 ## Failover design
 
-The companion checks Lab every **2 minutes**:
+A visible Scheduled Task named **DarkHelpDesk Companion (DC2)** runs `DC2-Watch.ps1` at boot and every **2 minutes**. Each run is one health check. If the task is stopped, the next interval starts it again.
 
 1. TCP probe `lab.mouse-rudd.ts.net` (Tailscale), default port `3844`
 2. TCP probe Lab's ZeroTier IP
-3. If Lab blocks inbound ZeroTier (the existing `DarkHelpDesk-Block-ZeroTier-Inbound` rule), a listed ZeroTier peer for Lab still counts as mesh-up
+3. If Lab blocks inbound ZeroTier, a listed ZeroTier peer for Lab still counts as mesh-up
 
 If the mesh is up, **no reverse tunnel is opened**.
 
-If the mesh misses **two consecutive** checks, the companion opens an **outbound** reverse-SSH tunnel to Lab through the DDNS endpoint. Lab then reaches the friend PC at `127.0.0.1:<per-host reverse SSH port>`.
+If the mesh misses **two consecutive** checks, the watcher starts:
 
-When the mesh succeeds for two consecutive checks, the tunnel is **torn down**. This is the simpler design: the public SSH session exists only while the mesh is down.
+```text
+ssh -N -R 127.0.0.1:<labReversePort>:127.0.0.1:<friendSshPort> ...
+```
 
-Failed tunnel connects use exponential backoff with jitter (5 s base, 10 min cap). The agent never hammers Lab.
+against `ho44746.glddns.com` on the configured hardened port. Lab then reaches the friend PC at `127.0.0.1:<labReversePort>`.
 
-Each install has its **own** Ed25519 keypair. Keys are not shared across PCs. The agent uses key-only auth and pins Lab's SSH host key.
+When the mesh succeeds for two consecutive checks, the tunnel process is **dropped**. This is the simpler design: the public SSH session exists only while the mesh is down.
+
+SSH options: `ServerAliveInterval=30`, `ServerAliveCountMax=3`, `ExitOnForwardFailure=yes`, `-N`, key-only auth, `StrictHostKeyChecking=yes`, per-host `known_hosts` pin. Failed connects use exponential backoff with jitter.
+
+Each install has its **own** Ed25519 keypair. Keys are not shared across PCs.
 
 ## What the operator must configure
 
@@ -42,7 +50,7 @@ Default values (all configurable in Settings or `.env`):
 
 - Allow inbound **TCP 47822** to OpenSSH
 - Keep `DarkHelpDesk-Block-ZeroTier-Inbound` as it is
-- Reverse forwards bind **127.0.0.1 only**, so they do not need extra inbound rules
+- Reverse forwards bind **127.0.0.1 only**
 
 ### Lab OpenSSH
 
@@ -72,31 +80,24 @@ Match User dhd-dc2
     X11Forwarding no
     AllowAgentForwarding no
     AuthorizedKeysFile C:/ProgramData/ssh/dhd-dc2_authorized_keys
-    ForceCommand echo DarkHelpDesk DC2 reverse tunnel only
 ```
 
-4. Copy `config/dc2-authorized_keys` from the DarkHelpDesk folder to `C:\ProgramData\ssh\dhd-dc2_authorized_keys` after generating installers. Each line is one friend PC key with `permitlisten` limited to that host's reverse ports.
+4. Copy `config/dc2-authorized_keys` to `C:\ProgramData\ssh\dhd-dc2_authorized_keys` after generating installers. Each line is one friend PC key with `restrict,port-forwarding,no-pty`, `permitlisten` for that host's reverse SSH port, and a dummy `permitopen` so the key cannot open other forwards.
 5. Restart sshd.
-6. Put Lab's host public key (`C:\ProgramData\ssh\ssh_host_ed25519_key.pub`) into Settings → DC2 host key pin.
+6. Put Lab's host public key into Settings → DC2 host key pin.
 
 ### Friend PC
 
-- Existing OpenSSH, ZeroTier firewall rules, and Lab's inbound SSH keys stay unchanged
-- Double-click `Install-DarkHelpDesk-Companion-DC2.bat` as Administrator
+- Existing OpenSSH server, ZeroTier firewall rules, and Lab's inbound SSH keys stay unchanged
+- Double-click `DarkTech-Support-Setup-DC2.bat` or `Install-DarkHelpDesk-Companion-DC2.bat` as Administrator
 - Confirm the first-run dialog
 - Uninstall with `Uninstall-DarkHelpDesk-Companion-DC2.bat`
 
-The service name is `DHDCompanionDC2`. The display name is `DarkHelpDesk Companion (DC2)`. A Scheduled Task named `DarkHelpDesk Companion DC2 Watchdog` starts the service if it is stopped. Both are visible and removable.
-
-Logs: `%TEMP%\DarkHelpDesk-DC2\dc2.log`
+The Scheduled Task name is `DarkHelpDesk Companion (DC2)`. It is visible in Task Scheduler and removable. Config and keys live in `%ProgramData%\DarkHelpDesk-DC2\`. Logs: `%TEMP%\DarkHelpDesk-DC2\dc2.log`.
 
 ## Dashboard
 
-On Fleet, **Install DarkHelpDesk Companion (DC2)** downloads a per-PC zip containing:
-
-- `dhd-dc2.exe`
-- `dc2.json` (this host's DDNS host/port, reverse ports, provisioning token, private key, Lab host-key pin)
-- install and uninstall `.bat` files
+On Fleet, **Install DarkHelpDesk Companion (DC2)** downloads a per-PC zip containing the onboarding scripts, this host's `dc2.json`, private key, public key, `known_hosts` pin, and provisioning token.
 
 **Uninstall DC2** downloads the uninstaller bundle.
 
@@ -104,15 +105,15 @@ Host cards show **Mesh** or **DDNS fallback**.
 
 ## Security notes
 
-The DDNS path exposes SSH on a public high port. Mitigations in this design:
+The DDNS path exposes SSH on a public high port. Mitigations:
 
 - Key-only authentication
 - Per-host keys
 - Host-key pinning
 - Nonstandard configurable port
-- Reverse forwards limited to loopback and to that host's ports
+- Reverse forwards limited to loopback and to that host's SSH port
 - Connection backoff with jitter
-- No Tailscale or Grok Bot login on the friend PC
-- Honest service/process names; no hiding, spoofing, or anti-kill
+- Built-in OpenSSH only; no extra binary
+- Honest task name; no hiding, spoofing, or anti-kill
 
 Live reverse-tunnel testing against Lab/DDNS is pending operator setup of the router forward, Lab sshd listener, and firewall rule.

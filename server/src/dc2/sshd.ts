@@ -20,7 +20,6 @@ export function labSshdSnippet(opts: { port: number; sshUser: string; authorized
     "    X11Forwarding no",
     "    AllowAgentForwarding no",
     `    AuthorizedKeysFile ${opts.authorizedKeysPath}`,
-    '    ForceCommand echo DarkHelpDesk DC2 reverse tunnel only',
     "",
   ].join("\n");
 }

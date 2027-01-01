@@ -296,7 +296,7 @@ export function FleetPage() {
                 void confirm({
                   title: `Uninstall DarkHelpDesk Companion (DC2) from ${active.name}?`,
                   message:
-                    "This downloads the uninstaller bundle. Run Uninstall-DarkHelpDesk-Companion-DC2.bat on the selected PC to remove the visible DHDCompanionDC2 service, watchdog task, keys, and files.",
+                    "This downloads the uninstaller bundle. Run Uninstall-DarkHelpDesk-Companion-DC2.bat on the selected PC to remove the visible DarkHelpDesk Companion (DC2) scheduled task, keys, known_hosts pin, and config.",
                   target: `${active.name} · ${active.hostname}`,
                   confirmLabel: "Download DC2 Uninstaller",
                 }).then((ok) => {

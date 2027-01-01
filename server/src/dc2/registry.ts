@@ -39,7 +39,7 @@ export class Dc2Registry {
   }
 
   async ensureHost(hostId: string, hostname: string): Promise<Dc2HostRecord> {
-    return this.mutate((hosts) => {
+    return this.mutate(async (hosts) => {
       const existing = hosts.find((host) => host.hostId === hostId);
       if (existing) return existing;
       const used = new Set(hosts.flatMap((host) => [host.reverseSshPort, host.reverseWebrtcPort, host.reverseVncPort]));
@@ -48,7 +48,7 @@ export class Dc2Registry {
       const reverseWebrtcPort = nextFreePort(reverseSshPort + 1, used);
       used.add(reverseWebrtcPort);
       const reverseVncPort = nextFreePort(reverseWebrtcPort + 1, used);
-      const keys = generateDc2KeyPair(`dc2-${hostname || hostId}`);
+      const keys = await generateDc2KeyPair(`dc2-${hostname || hostId}`);
       const record: Dc2HostRecord = {
         hostId,
         publicKeyOpenSsh: keys.publicKeyOpenSsh,
@@ -104,11 +104,11 @@ export class Dc2Registry {
     }
   }
 
-  private async mutate<T>(fn: (hosts: Dc2HostRecord[]) => T): Promise<T> {
+  private async mutate<T>(fn: (hosts: Dc2HostRecord[]) => T | Promise<T>): Promise<T> {
     let result!: T;
     this.writeChain = this.writeChain.then(async () => {
       const current = await this.read();
-      result = fn(current.hosts);
+      result = await fn(current.hosts);
       await fs.mkdir(path.dirname(this.registryPath), { recursive: true });
       const tmp = `${this.registryPath}.${process.pid}.tmp`;
       await fs.writeFile(tmp, `${JSON.stringify({ hosts: current.hosts }, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });

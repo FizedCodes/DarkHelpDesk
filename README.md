@@ -14,7 +14,7 @@ This is a local code-only application. Do not publish it to a public web host.
 - Live tail of `live-session.log` and a file browser for per-friend session archives
 - Optional dashboard PIN, localhost bind by default, and Windows helper scripts
 - Direct native Windows ZeroTier SSH to `10.241.x.x:22` by default, with optional custom SOCKS5
-- DarkHelpDesk Companion (DC2) on friend PCs: a visible boot service that keeps Lab reachable over a DDNS reverse-SSH tunnel when Tailscale and ZeroTier are down
+- DarkHelpDesk Companion (DC2) on friend PCs: a visible Scheduled Task that keeps Lab reachable over a DDNS reverse-SSH tunnel when Tailscale and ZeroTier are down
 - On-demand Remote Desktop with WebRTC (default, video + audio mixer) and SSH-tunneled VNC/`noVNC` fallback
 - SFTP file browser plus a one-level TreeSize Lite scanner and Quick Bloat Check
 - Processes tab: silent live process table (CPU, RAM, GPU, disk impact, executable path), Show in Files, and guarded Kill
@@ -127,15 +127,9 @@ Windows OpenSSH runs every command through `cmd.exe /c`, which rejects command l
 
 ## DarkHelpDesk Companion (DC2)
 
-DC2 is a visible Windows service on each friend PC (`DHDCompanionDC2` / **DarkHelpDesk Companion (DC2)**). It starts at boot, survives closing the dashboard app, and checks Lab every 2 minutes. If Tailscale and ZeroTier cannot reach Lab, it opens an outbound reverse-SSH tunnel to the DDNS endpoint and tears that tunnel down after the mesh recovers.
+DC2 is a visible Scheduled Task on each friend PC named **DarkHelpDesk Companion (DC2)**. It starts at boot, survives closing the dashboard app, and checks Lab every 2 minutes. If Tailscale and ZeroTier cannot reach Lab, the built-in OpenSSH client opens an outbound reverse tunnel (`ssh -R`) to the DDNS endpoint and drops that tunnel after the mesh recovers. No extra companion binary is installed.
 
-Build the companion on Lab:
-
-```bash
-./scripts/build-dc2-companion.sh
-```
-
-Then use **Install DarkHelpDesk Companion (DC2)** on a Fleet card. Copy the zip to the friend PC and double-click `Install-DarkHelpDesk-Companion-DC2.bat`. A confirmation dialog appears first. **Uninstall DC2** downloads the matching uninstaller.
+Use **Install DarkHelpDesk Companion (DC2)** on a Fleet card. Copy the zip to the friend PC and double-click `DarkTech-Support-Setup-DC2.bat`. A confirmation dialog appears first. **Uninstall DC2** downloads the matching uninstaller.
 
 Operator router, Lab sshd, and firewall settings are in `docs/DC2-DDNS-FAILOVER.md`. Live reverse-tunnel testing against Lab/DDNS needs that operator setup.
 
@@ -245,4 +239,4 @@ You can also run custom PowerShell. The remote window prints each step and close
 npm test
 ```
 
-The suite covers host config CRUD/validation, live-log formatting and archiving, archive path-traversal protection and cleanup, Lab SOCKS5 route planning, SSH-banner probes with TCP RTT latency, Low-Data Mode defaults, the main API endpoints, SFTP path validation, physical monitor sorting, log colorizer parsing, SSH KEX exclusion, SOCKS5 socket handoff, target PC firewall setup, network verdicts, tunnel lifecycle/cleanup, Remote Desktop / Files / Network / LAN Tunnel routes, the tunnel reverse proxy, the SOCKS5 dialer, scan/VNC progress, ZeroTier discovery, and DC2 installer/registry plus mesh-to-DDNS probe failover. Companion health-state, installer-plan, and host-key pin tests live in `companion/` (`go test ./...`).
+The suite covers host config CRUD/validation, live-log formatting and archiving, archive path-traversal protection and cleanup, Lab SOCKS5 route planning, SSH-banner probes with TCP RTT latency, Low-Data Mode defaults, the main API endpoints, SFTP path validation, physical monitor sorting, log colorizer parsing, SSH KEX exclusion, SOCKS5 socket handoff, target PC firewall setup, network verdicts, tunnel lifecycle/cleanup, Remote Desktop / Files / Network / LAN Tunnel routes, the tunnel reverse proxy, the SOCKS5 dialer, scan/VNC progress, ZeroTier discovery, DC2 installer/uninstaller scripts, watcher mesh-up/mesh-down/flapping logic, and mesh-to-DDNS probe failover.

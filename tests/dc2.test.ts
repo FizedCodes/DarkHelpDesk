@@ -8,6 +8,7 @@ import { authorizedKeyLine, generateDc2KeyPair, looksLikeOpenSshPublicKey } from
 import { Dc2Registry, nextFreePort } from "../server/src/dc2/registry.js";
 import { companionConfigJson } from "../server/src/dc2/bundle.js";
 import { labSshdSnippet, operatorChecklist } from "../server/src/dc2/sshd.js";
+import { backoffMs, emptyWatchState, knownHostsLine, sshReverseArgs, stepWatch } from "../server/src/dc2/watch.js";
 import { ProbeService } from "../server/src/hosts/probe.js";
 import { parseHostInput } from "../server/src/hosts/schema.js";
 import { DashboardStore } from "../server/src/dashboard/store.js";
@@ -30,11 +31,12 @@ async function listenBanner(banner: string | null): Promise<{ port: number; clos
 }
 
 describe("DC2 keys, registry, and installer helpers", () => {
-  it("generates unique OpenSSH keys and restricted authorized_keys lines", () => {
-    const a = generateDc2KeyPair("dc2-a");
-    const b = generateDc2KeyPair("dc2-b");
+  it("generates unique OpenSSH keys and restricted authorized_keys lines", async () => {
+    const a = await generateDc2KeyPair("dc2-a");
+    const b = await generateDc2KeyPair("dc2-b");
     expect(a.publicKeyOpenSsh).not.toBe(b.publicKeyOpenSsh);
     expect(looksLikeOpenSshPublicKey(a.publicKeyOpenSsh)).toBe(true);
+    expect(a.privateKeyPem).toMatch(/BEGIN (OPENSSH PRIVATE KEY|PRIVATE KEY)/);
     const line = authorizedKeyLine({
       publicKeyOpenSsh: a.publicKeyOpenSsh,
       reverseSshPort: 23000,
@@ -42,8 +44,10 @@ describe("DC2 keys, registry, and installer helpers", () => {
       reverseVncPort: 23002,
       comment: "dc2-a",
     });
-    expect(line).toContain("permitlisten=\"127.0.0.1:23000\"");
+    expect(line).toContain('permitlisten="127.0.0.1:23000"');
     expect(line).toContain("restrict,port-forwarding");
+    expect(line).toContain("no-pty");
+    expect(line).toContain("permitopen=");
     expect(line).not.toContain(a.privateKeyPem);
   });
 
@@ -62,13 +66,13 @@ describe("DC2 keys, registry, and installer helpers", () => {
     expect(keys).toContain("dc2-host-b");
   });
 
-  it("builds a store zip and companion config without sharing keys", () => {
+  it("builds a store zip and companion config without sharing keys", async () => {
     const zip = buildZip([
       { name: "dc2.json", data: Buffer.from("{}", "utf8") },
       { name: "README.txt", data: Buffer.from("ok", "utf8") },
     ]);
     expect(zip.subarray(0, 2).toString()).toBe("PK");
-    const keys = generateDc2KeyPair("dc2-host");
+    const keys = await generateDc2KeyPair("dc2-host");
     const json = companionConfigJson(
       { id: "h1", ...sampleHost, routes: { lab: { host: sampleHost.zerotierIp, port: 22 }, grokbot: null }, routeOverride: "inherit", primaryRoute: "lab", autoFailover: true },
       {
@@ -93,8 +97,8 @@ describe("DC2 keys, registry, and installer helpers", () => {
       },
     );
     expect(json).toContain("ho44746.glddns.com");
-    expect(json).toContain("privateKeyPem");
     expect(json).toContain("abc12345");
+    expect(json).not.toContain("privateKeyPem");
   });
 
   it("documents sshd and router settings", () => {
@@ -117,6 +121,91 @@ describe("DC2 keys, registry, and installer helpers", () => {
   });
 });
 
+describe("DC2 watcher mesh/failover core", () => {
+  it("does not open a tunnel while the mesh stays up", () => {
+    let state = emptyWatchState();
+    for (let i = 0; i < 4; i += 1) {
+      const stepped = stepWatch(state, true);
+      state = stepped.state;
+      expect(stepped.decision.wantTunnel).toBe(false);
+      expect(stepped.decision.tearDownTunnel).toBe(false);
+    }
+  });
+
+  it("opens the tunnel only after two consecutive mesh misses", () => {
+    let state = emptyWatchState();
+    const first = stepWatch(state, false);
+    expect(first.decision.wantTunnel).toBe(false);
+    const second = stepWatch(first.state, false);
+    expect(second.decision.wantTunnel).toBe(true);
+  });
+
+  it("debounces flapping before opening or dropping the tunnel", () => {
+    let state = emptyWatchState();
+    state = stepWatch(state, false).state;
+    const recovered = stepWatch(state, true);
+    expect(recovered.decision.wantTunnel).toBe(false);
+    state = stepWatch(recovered.state, false).state;
+    state = stepWatch(state, false).state;
+    expect(state.tunnelWanted).toBe(true);
+    const hold = stepWatch(state, true);
+    expect(hold.decision.tearDownTunnel).toBe(false);
+    expect(hold.decision.wantTunnel).toBe(true);
+    const drop = stepWatch(hold.state, true);
+    expect(drop.decision.tearDownTunnel).toBe(true);
+    expect(drop.decision.wantTunnel).toBe(false);
+  });
+
+  it("builds pinned ssh -R arguments and backoff bounds", () => {
+    const args = sshReverseArgs({
+      keyPath: "C:\\ProgramData\\DarkHelpDesk-DC2\\dc2_ed25519",
+      knownHostsPath: "C:\\ProgramData\\DarkHelpDesk-DC2\\known_hosts",
+      ddnsHost: "ho44746.glddns.com",
+      ddnsPort: 47822,
+      sshUser: "dhd-dc2",
+      reverseSshPort: 23000,
+      friendSshPort: 22,
+    });
+    expect(args).toContain("-N");
+    expect(args).toContain("ExitOnForwardFailure=yes");
+    expect(args).toContain("ServerAliveInterval=30");
+    expect(args).toContain("StrictHostKeyChecking=yes");
+    expect(args.join(" ")).toContain("127.0.0.1:23000:127.0.0.1:22");
+    expect(knownHostsLine("ho44746.glddns.com", 47822, "ssh-ed25519 AAAATEST lab")).toBe(
+      "[ho44746.glddns.com]:47822 ssh-ed25519 AAAATEST",
+    );
+    const delay = backoffMs(3, () => 0.5);
+    expect(delay).toBeGreaterThanOrEqual(2500);
+    expect(delay).toBeLessThanOrEqual(600_000);
+  });
+});
+
+describe("DC2 installer and uninstaller scripts", () => {
+  it("registers a visible scheduled task and does not impersonate svchost", async () => {
+    const install = await fs.readFile(path.join(process.cwd(), "scripts", "dc2", "DC2-Install.ps1"), "utf8");
+    const watch = await fs.readFile(path.join(process.cwd(), "scripts", "dc2", "DC2-Watch.ps1"), "utf8");
+    const core = await fs.readFile(path.join(process.cwd(), "scripts", "dc2", "DC2-WatchCore.ps1"), "utf8");
+    const bat = await fs.readFile(path.join(process.cwd(), "scripts", "Install-DarkHelpDesk-Companion-DC2.bat"), "utf8");
+    expect(install).toContain("DarkHelpDesk Companion (DC2)");
+    expect(install).toContain("OpenSSH.Client");
+    expect(install).toContain("OpenSSH.Server");
+    expect(install).toContain("Register-ScheduledTask");
+    expect(install.toLowerCase()).not.toContain("svchost");
+    expect(core).toContain("ExitOnForwardFailure=yes");
+    expect(core).toContain("ServerAliveInterval=30");
+    expect(watch).toContain("health check");
+    expect(bat).toContain("Setup-Target-PC.ps1");
+  });
+
+  it("uninstall removes the task, keys, known_hosts, and config", async () => {
+    const uninstall = await fs.readFile(path.join(process.cwd(), "scripts", "dc2", "DC2-Uninstall.ps1"), "utf8");
+    expect(uninstall).toContain("Unregister-ScheduledTask");
+    expect(uninstall).toContain("DarkHelpDesk Companion (DC2)");
+    expect(uninstall).toContain("DarkHelpDesk-DC2");
+    expect(uninstall).toContain("ZeroTier and OpenSSH server settings stay in place");
+  });
+});
+
 describe("DC2 dashboard API and mesh vs DDNS probe", () => {
   it("saves DC2 settings and lists registry state", async () => {
     const { app } = await makeTempEnv();
@@ -134,19 +223,8 @@ describe("DC2 dashboard API and mesh vs DDNS probe", () => {
     expect(listed.body.settings.labHostKey).toBeUndefined();
   });
 
-  it("refuses an installer when the companion binary is missing", async () => {
+  it("builds an installer zip from the OpenSSH scripts without a companion binary", async () => {
     const { app } = await makeTempEnv();
-    const created = await request(app).post("/api/hosts").send(sampleHost);
-    const id = created.body.host.id as string;
-    const res = await request(app).post(`/api/hosts/${id}/dc2/installer`);
-    expect(res.status).toBe(400);
-    expect(res.body.error).toMatch(/companion binary is missing/i);
-  });
-
-  it("builds an installer zip when the companion binary is present", async () => {
-    const { app, env } = await makeTempEnv();
-    await fs.mkdir(env.dc2ToolsDir, { recursive: true });
-    await fs.writeFile(path.join(env.dc2ToolsDir, "dhd-dc2.exe"), Buffer.from("MZ-fake-dc2"));
     const created = await request(app).post("/api/hosts").send(sampleHost);
     const id = created.body.host.id as string;
     const res = await request(app)
@@ -159,7 +237,10 @@ describe("DC2 dashboard API and mesh vs DDNS probe", () => {
       });
     expect(res.status).toBe(200);
     expect(res.headers["content-type"]).toMatch(/zip/);
-    expect(Buffer.from(res.body).subarray(0, 2).toString()).toBe("PK");
+    const zip = Buffer.from(res.body);
+    expect(zip.subarray(0, 2).toString()).toBe("PK");
+    expect(zip.includes(Buffer.from("DC2-Watch.ps1"))).toBe(true);
+    expect(zip.includes(Buffer.from("dhd-dc2.exe"))).toBe(false);
     const listed = await request(app).get("/api/hosts");
     expect(listed.body.hosts[0].dc2.provisioned).toBe(true);
     expect(listed.body.hosts[0].dc2.reverseSshPort).toBe(23000);

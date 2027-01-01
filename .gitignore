@@ -15,10 +15,7 @@ tools/vnc/*
 !tools/vnc/README.md
 tools/webrtc/*
 !tools/webrtc/README.md
-tools/dc2/*
-!tools/dc2/README.md
 streamer/dhd-webrtc.exe
-companion/dhd-dc2.exe
 config/dc2-registry.json
 config/dc2-authorized_keys
 config/dc2-keys/

@@ -241,7 +241,7 @@ export function createApp(ctx: AppContext): express.Express {
         webrtcToolsDir: ctx.env.webrtcToolsDir,
         webrtcToolsReady: webrtcTools.ready,
         dc2ToolsDir: ctx.env.dc2ToolsDir,
-        dc2ToolsReady: fs.existsSync(path.join(ctx.env.dc2ToolsDir, "dhd-dc2.exe")),
+        dc2ToolsReady: fs.existsSync(path.join(projectRoot(), "scripts", "dc2", "DC2-Watch.ps1")),
         dc2DdnsHost: ctx.dashboard.getDc2().ddnsHost,
         dc2DdnsPort: ctx.dashboard.getDc2().ddnsPort,
         dc2LabZeroTierIp: ctx.dashboard.getDc2().labZeroTierIp,
@@ -869,7 +869,7 @@ export function createApp(ctx: AppContext): express.Express {
           labLanIp: "192.168.5.110",
           sshUser: settings.sshUser,
         }),
-        toolsReady: fs.existsSync(path.join(ctx.env.dc2ToolsDir, "dhd-dc2.exe")),
+        toolsReady: fs.existsSync(path.join(projectRoot(), "scripts", "dc2", "DC2-Watch.ps1")),
       });
     } catch (err) {
       next(err);
@@ -882,14 +882,12 @@ export function createApp(ctx: AppContext): express.Express {
       const settings = ctx.dashboard.getDc2();
       const labHostKey = settings.labHostKey || (await readLabHostPublicKey(ctx.env.dc2LabHostKey));
       const record = await ctx.dc2.ensureHost(host.id, host.hostname);
-      const paths = resolveDc2Paths(projectRoot(), ctx.env.dc2ToolsDir);
+      const paths = resolveDc2Paths(projectRoot());
       const bundle = await buildInstallerBundle({
         host,
         record,
         settings: { ...settings, labHostKey },
-        exePath: paths.exePath,
-        installBatPath: paths.installBatPath,
-        uninstallBatPath: paths.uninstallBatPath,
+        scriptsDir: paths.scriptsDir,
       });
       await ctx.dc2.markBundled(host.id);
       const authorizedKeys = await ctx.dc2.authorizedKeysFile();
@@ -909,10 +907,9 @@ export function createApp(ctx: AppContext): express.Express {
   app.post("/api/hosts/:id/dc2/uninstaller", async (req, res, next) => {
     try {
       const host = await requireHost(ctx, req.params.id);
-      const paths = resolveDc2Paths(projectRoot(), ctx.env.dc2ToolsDir);
+      const paths = resolveDc2Paths(projectRoot());
       const bundle = await buildUninstallBundle({
-        exePath: paths.exePath,
-        uninstallBatPath: paths.uninstallBatPath,
+        scriptsDir: paths.scriptsDir,
         hostname: host.hostname,
       });
       res.setHeader("Content-Type", "application/zip");

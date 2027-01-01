@@ -245,7 +245,7 @@ export function SettingsPage({ onSettingsSaved }: { onSettingsSaved?: () => void
           </label>
         </div>
         <p className="mt-2 text-sm text-[var(--muted)]">
-          Companion binary: {settings.dc2ToolsReady ? "Ready" : "Missing — build tools/dc2/dhd-dc2.exe"}
+          Companion scripts: {settings.dc2ToolsReady ? "Ready" : "Missing — scripts/dc2/DC2-Watch.ps1"}
         </p>
         <button className="btn btn-accent mt-3" onClick={() => void saveDc2()}>
           Save DC2 settings

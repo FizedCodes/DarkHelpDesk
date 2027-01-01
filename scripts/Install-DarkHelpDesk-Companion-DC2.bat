@@ -2,8 +2,8 @@
 setlocal EnableExtensions
 title DarkHelpDesk Companion (DC2) Setup
 echo DarkHelpDesk Companion (DC2)
-echo This installs a visible Windows service so Lab can still reach this PC
-echo if the DarkHelpDesk app is closed and Tailscale/ZeroTier are down.
+echo This keeps Lab reachable if the dashboard is closed and Tailscale/ZeroTier are down.
+echo It uses the built-in OpenSSH client and a visible Scheduled Task.
 echo.
 
 net session >nul 2>&1
@@ -14,18 +14,18 @@ if errorlevel 1 (
 )
 
 set "SRC=%~dp0"
-if not exist "%SRC%dhd-dc2.exe" (
-  echo dhd-dc2.exe was not found next to this script.
-  pause
-  exit /b 1
+if exist "%SRC%Setup-Target-PC.ps1" (
+  echo Ensuring existing DarkHelpDesk OpenSSH and ZeroTier setup...
+  powershell -NoProfile -ExecutionPolicy Bypass -File "%SRC%Setup-Target-PC.ps1"
 )
-if not exist "%SRC%dc2.json" (
-  echo dc2.json was not found next to this script.
+
+if not exist "%SRC%DC2-Install.ps1" (
+  echo DC2-Install.ps1 was not found next to this script.
   pause
   exit /b 1
 )
 
-"%SRC%dhd-dc2.exe" install
+powershell -NoProfile -ExecutionPolicy Bypass -File "%SRC%DC2-Install.ps1"
 set "ERR=%ERRORLEVEL%"
 echo.
 if not "%ERR%"=="0" (
@@ -33,6 +33,6 @@ if not "%ERR%"=="0" (
   pause
   exit /b %ERR%
 )
-echo Install finished. The service DHDCompanionDC2 is visible in Services and Task Manager.
+echo Install finished. The task DarkHelpDesk Companion (DC2) is visible in Task Scheduler.
 pause
 exit /b 0
