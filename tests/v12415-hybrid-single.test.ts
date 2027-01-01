@@ -13,9 +13,9 @@ async function readText(relative: string): Promise<string> {
 
 describe("v1.24.18 hybrid encode, single capture, and dual layout", () => {
   it("bumps the app and streamer to 1.24.18", async () => {
-    expect(APP_VERSION).toBe("1.24.20");
+    expect(APP_VERSION).toBe("1.24.21");
     const version = await readText("streamer/internal/version/version.go");
-    expect(version).toContain('Number = "1.24.20"');
+    expect(version).toContain('Number = "1.24.21"');
   });
 
   it("fills the normal dual stage with exact 16:9 tiles", () => {

@@ -37,14 +37,10 @@ describe("v1.24.11 Remote Desktop layout", () => {
       'label="Disconnect"',
       'label="Refresh"',
       'label="Zoom mode"',
-      'label="Zoom in"',
-      'label="Zoom out"',
       'label="Theater"',
       'label="Fullscreen"',
       'aria-label="FPS"',
       'aria-label="Display"',
-      'label="Single"',
-      'label="Dual"',
       'label="Audio Mixer"',
       'label="More"',
     ]);
@@ -56,7 +52,7 @@ describe("v1.24.11 Remote Desktop layout", () => {
       "formatHotkey(hotkey)",
       'label="Click to track"',
       'label="Mic"',
-      'label="Speaker mute"',
+      'label="Desktop audio"',
       'label="View-Only"',
     ]);
     expect((topBar.match(/setMixerOpen\(true\)/g) ?? []).length).toBe(1);
@@ -162,8 +158,8 @@ describe("v1.24.11 Remote Desktop layout", () => {
   });
 
   it("bumps the app and streamer to 1.24.18", async () => {
-    expect(APP_VERSION).toBe("1.24.20");
+    expect(APP_VERSION).toBe("1.24.21");
     const version = await readFile(path.join(root, "streamer/internal/version/version.go"), "utf8");
-    expect(version).toContain('Number = "1.24.20"');
+    expect(version).toContain('Number = "1.24.21"');
   });
 });

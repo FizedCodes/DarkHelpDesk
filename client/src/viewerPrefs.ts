@@ -37,6 +37,7 @@ export interface HostViewerPrefs {
   theaterPlayer?: boolean;
   playerWidth?: number;
   dualWidth?: number;
+  desktopAudio?: boolean;
 }
 
 export const DEFAULT_MIXER_PREFS: MixerPrefs = {
@@ -202,7 +203,7 @@ export function writeLocalViewerPrefs(
 export async function loadViewerPrefs(hostId: string): Promise<HostViewerPrefs> {
   try {
     const data = await api<{ prefs: HostViewerPrefs }>(`/api/hosts/${encodeURIComponent(hostId)}/viewer-prefs`);
-    if (data.prefs && (data.prefs.mixer || data.prefs.splitRatio != null || data.prefs.fitMode || data.prefs.bottomMargin != null || data.prefs.playerWidth != null || data.prefs.dualWidth != null || data.prefs.theaterPlayer != null)) {
+    if (data.prefs && (data.prefs.mixer || data.prefs.splitRatio != null || data.prefs.fitMode || data.prefs.bottomMargin != null || data.prefs.playerWidth != null || data.prefs.dualWidth != null || data.prefs.theaterPlayer != null || data.prefs.desktopAudio != null)) {
       writeLocalViewerPrefs(hostId, data.prefs);
       return data.prefs;
     }

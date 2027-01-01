@@ -97,6 +97,7 @@ type Server struct {
 	sentBytesWin       map[int]int
 	statsAt            time.Time
 	lastVerdict        string
+	pipelineHold       PipelineHold
 	lastHostLoad       hoststats.Load
 	lastHostAt         time.Time
 	lastCaptureNs      int64
@@ -2393,6 +2394,8 @@ func (s *Server) attachDiag(msg *protocol.Message) {
 		viewerFPS = sentFPS
 	}
 	snaps := make([]StageWindow, 0, len(diagMap))
+	tileSnaps := map[int]StageWindow{}
+	tileCaps := map[int]int{}
 	for key, raw := range diagMap {
 		snap, ok := raw.(StageWindow)
 		if !ok {
@@ -2402,11 +2405,17 @@ func (s *Server) attachDiag(msg *protocol.Message) {
 			snap.Idle = true
 		}
 		snaps = append(snaps, snap)
+		if index, ok := parseMonitorKey(key); ok {
+			tileSnaps[index] = snap
+			tileCaps[index] = s.fpsCap[index]
+		}
 	}
+	priority := s.currentActiveMonitorLocked()
 	rttMs := s.viewerRTTMs
 	networkRTT := s.networkRTTMs
 	decodeMs := s.viewerDecodeMs
 	dropped := s.viewerDropped
+	sessionFPS := s.opt.FPS
 	s.mu.Unlock()
 	streamerMs := 0.0
 	activeStages := 0
@@ -2420,6 +2429,17 @@ func (s *Server) attachDiag(msg *protocol.Message) {
 	if activeStages > 0 {
 		streamerMs /= float64(activeStages)
 	}
+	tileFPS, tileCap, tileOK := PriorityTileRate(tileSnaps, tileCaps, priority, sessionFPS)
+	if tileOK {
+		viewerFPS = tileFPS
+	} else {
+		tileFPS = viewerFPS
+		tileCap = float64(sessionFPS)
+	}
+	targetFPS := float64(sessionFPS)
+	if tileCap > 0 {
+		targetFPS = tileCap
+	}
 	verdict := VerdictForMonitors(snaps, SlowedByInput{
 		RTTMs:          networkRTT,
 		NetworkRTTMs:   networkRTT,
@@ -2427,12 +2447,13 @@ func (s *Server) attachDiag(msg *protocol.Message) {
 		HostCPU:        cpu,
 		HostGPU:        gpu,
 		ViewerFPS:      viewerFPS,
-		TargetFPS:      float64(s.opt.FPS),
+		TargetFPS:      targetFPS,
 		SoftwareEncode: software,
 		StreamerMs:     streamerMs,
 		ViewerDecodeMs: decodeMs,
 		ViewerDropped:  dropped,
 	})
+	verdict = s.pipelineHold.Apply(time.Now(), verdict, tileFPS, tileCap)
 	if flags.Current().MonitorStats {
 		msg.MonitorStats = stats
 		msg.Idle = s.idleMap()

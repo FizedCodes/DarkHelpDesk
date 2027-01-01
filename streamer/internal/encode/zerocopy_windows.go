@@ -196,6 +196,12 @@ func (e *mfEncoder) encodeZeroCopy(width, height int, texture, device uintptr, q
 	if err := e.bindCaptureDevice(device); err != nil {
 		return Encoded{}, err
 	}
+	if e.qsvMatched() {
+		if reason, skipped := QSVSessionSkipped(e.captureLUID); skipped {
+			diag.Printf("encoder path captureLUID=%#x selected=QSV result=session-skip reason=%s fallback=other-adapter NVENC CPU copy", e.captureLUID, reason)
+			return Encoded{}, fmt.Errorf("%s", QSVSkipError())
+		}
+	}
 	fresh := e.transform == 0 || e.width != width || e.height != height || e.qualityVsSpeed != qualityVsSpeed || e.configuredFPS != e.frameRate()
 	if fresh {
 		if err := e.configure(width, height, bitrate, qualityVsSpeed); err != nil {
@@ -333,7 +339,8 @@ func (e *mfEncoder) encodeNV12Texture(nv12 uintptr, width, height int, key bool)
 	}
 	defer release(sample)
 	if e.async {
-		if err := e.waitAsyncEvent(meTransformNeedInput, 250*time.Millisecond); err != nil {
+		if err := e.waitAsyncEvent(meTransformNeedInput, e.needInputWait()); err != nil {
+			e.noteQSVTimeout(err.Error())
 			return nil, err
 		}
 	}
@@ -342,7 +349,7 @@ func (e *mfEncoder) encodeNV12Texture(nv12 uintptr, width, height int, key bool)
 		return nil, fmt.Errorf("ProcessInput 0x%x", hr)
 	}
 	if e.async {
-		if err := e.waitAsyncEvent(meTransformHaveOutput, 250*time.Millisecond); err != nil {
+		if err := e.waitAsyncEvent(meTransformHaveOutput, e.needInputWait()); err != nil {
 			if err == errNeedMoreInput {
 				return nil, errNeedMoreInput
 			}

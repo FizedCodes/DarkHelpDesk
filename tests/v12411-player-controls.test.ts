@@ -53,7 +53,8 @@ describe("v1.24.11 player controls", () => {
     expect(page).toContain('aria-label="Display"');
     expect(page).toContain("{monitorButtonLabel(item, index)}");
     expect(page).toContain('<option value="side">Side-by-side</option>');
-    expect(page).toContain("setLayout(\"side\");");
+    expect(page).toContain("applyDisplayChoice(event.target.value)");
+    expect(page).toContain('<option value="native">Native layout</option>');
     const css = await readFile(path.join(root, "client/src/index.css"), "utf8");
     expect(css).toMatch(/\.rd-chip\.rd-chip-static:hover \{[^}]*cursor:\s*default/s);
     const names = await readFile(path.join(root, "client/src/desktopUi.ts"), "utf8");

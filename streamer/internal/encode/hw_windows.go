@@ -368,6 +368,12 @@ func (e *mfEncoder) Encode(width, height int, bgra []byte, quality int) (Encoded
 	}
 	bitrate := BitrateForQualityScaled(slider, e.lowData, width, scale)
 	qualityVsSpeed := QualityVsSpeed(slider)
+	if e.qsvMatched() {
+		if reason, skipped := QSVSessionSkipped(e.captureLUID); skipped {
+			diag.Printf("encoder path captureLUID=%#x selected=QSV result=session-skip reason=%s fallback=other-adapter NVENC CPU copy", e.captureLUID, reason)
+			return Encoded{}, fmt.Errorf("%s", QSVSkipError())
+		}
+	}
 	if e.transform == 0 || e.width != width || e.height != height || e.qualityVsSpeed != qualityVsSpeed || e.configuredFPS != e.frameRate() {
 		if err := e.configure(width, height, bitrate, qualityVsSpeed); err != nil {
 			return Encoded{}, err
@@ -590,6 +596,10 @@ func (e *mfEncoder) configure(width, height, bitrate, qualityVsSpeed int) error 
 	_ = codecSetBool(e.transform, guidAVEncCommonLowLatency, true)
 	e.bitrateReadback = applyRateControl(e.transform, bitrate)
 	applyLowLatencyCodecAPI(e.transform, qualityVsSpeed)
+	if e.async {
+		// Subscribe before START_OF_STREAM so the first METransformNeedInput is not missed.
+		_ = e.eventGenerator()
+	}
 	if hr := comCall(e.transform, 23, mftMessageNotifyBeginStreaming, 0); hr != 0 {
 		diag.Errorf("%s", diag.HRESULT("NOTIFY_BEGIN_STREAMING", hr))
 	}
@@ -599,9 +609,18 @@ func (e *mfEncoder) configure(width, height, bitrate, qualityVsSpeed int) error 
 	if e.async {
 		e.needInputCount = 0
 		e.haveOutputCount = 0
-		_ = e.eventGenerator()
-		if err := e.collectAsyncEvents(3*time.Second, func() bool { return e.needInputCount > 0 }); err != nil {
-			diag.Errorf("async MFT did not emit METransformNeedInput after START_OF_STREAM: %v", err)
+		wait := 3 * time.Second
+		if e.qsvMatched() {
+			wait = QSVConfigureNeedInputTimeout
+		}
+		if err := e.collectAsyncEvents(wait, func() bool { return e.needInputCount > 0 }); err != nil {
+			diag.Errorf("async MFT did not emit METransformNeedInput after START_OF_STREAM: %v d3d=%v input=NV12 %dx%d", err, e.d3dAttached, width, height)
+			if e.qsvMatched() {
+				e.noteQSVTimeout("configure missed METransformNeedInput")
+				return fmt.Errorf("timed out waiting for MFT event %d", meTransformNeedInput)
+			}
+		} else if e.qsvMatched() {
+			diag.Printf("encoder path captureLUID=%#x selected=QSV result=needinput d3d=%v input=NV12 %dx%d", e.captureLUID, e.d3dAttached, width, height)
 		}
 	}
 	e.fps = int(fps)
@@ -688,6 +707,25 @@ func isNeedInputTimeout(err error) bool {
 	return err != nil && (err.Error() == "timed out waiting for MFT event 601" || err.Error() == "h264 encode failed: timed out waiting for MFT event 601")
 }
 
+func (e *mfEncoder) qsvMatched() bool {
+	return e.hardware && !e.allowOtherHW && EncoderVendor(e.hwName) == encoderVendorQSV
+}
+
+func (e *mfEncoder) needInputWait() time.Duration {
+	if e.qsvMatched() {
+		return QSVNeedInputTimeout
+	}
+	return 250 * time.Millisecond
+}
+
+func (e *mfEncoder) noteQSVTimeout(reason string) {
+	if !e.qsvMatched() {
+		return
+	}
+	RememberQSVTimeout(e.captureLUID, reason)
+	diag.Printf("encoder path captureLUID=%#x selected=QSV result=timeout reason=%s d3d=%v fallback=other-adapter NVENC CPU copy", e.captureLUID, reason, e.d3dAttached)
+}
+
 func (e *mfEncoder) switchToSoftware(width, height, bitrate, qualityVsSpeed int) error {
 	diag.Errorf("encoder=sw-h264 falling back from hardware H.264 to software H.264")
 	e.hwFailed = true
@@ -724,7 +762,8 @@ func (e *mfEncoder) encodeNV12(nv12 []byte, key bool) ([]byte, error) {
 	}
 	defer release(sample)
 	if e.async {
-		if err := e.waitAsyncEvent(meTransformNeedInput, 250*time.Millisecond); err != nil {
+		if err := e.waitAsyncEvent(meTransformNeedInput, e.needInputWait()); err != nil {
+			e.noteQSVTimeout(err.Error())
 			return nil, err
 		}
 	}
@@ -733,7 +772,7 @@ func (e *mfEncoder) encodeNV12(nv12 []byte, key bool) ([]byte, error) {
 		return nil, fmt.Errorf("ProcessInput 0x%x", hr)
 	}
 	if e.async {
-		if err := e.waitAsyncEvent(meTransformHaveOutput, 250*time.Millisecond); err != nil {
+		if err := e.waitAsyncEvent(meTransformHaveOutput, e.needInputWait()); err != nil {
 			if err == errNeedMoreInput {
 				return nil, errNeedMoreInput
 			}
@@ -843,6 +882,11 @@ func (e *mfEncoder) activateHardwareH264() (uintptr, error) {
 		reason = "refusing capture vendor for other-adapter hardware"
 	}
 	if e.captureLUID != 0 && !e.allowOtherHW {
+		if reason, skipped := QSVSessionSkipped(e.captureLUID); skipped {
+			releaseHeld()
+			diag.Printf("encoder path captureLUID=%#x selected=QSV result=session-skip reason=%s fallback=other-adapter", e.captureLUID, reason)
+			return 0, fmt.Errorf("%s", QSVSkipError())
+		}
 		chosen, reason, ok = SelectHardwareEncoder(cands, e.captureLUID, e.captureVendor)
 	}
 	if e.captureLUID == 0 && e.captureVendor == 0 && !e.allowOtherHW {

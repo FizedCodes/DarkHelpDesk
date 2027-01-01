@@ -32,6 +32,7 @@ export const hostViewerPrefsSchema = z.object({
   theaterPlayer: z.boolean().optional(),
   playerWidth: z.coerce.number().int().min(0).max(8000).optional(),
   dualWidth: z.coerce.number().int().min(0).max(8000).optional(),
+  desktopAudio: z.boolean().optional(),
 });
 
 export const viewerPrefsFileSchema = z.object({

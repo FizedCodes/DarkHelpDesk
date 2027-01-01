@@ -74,6 +74,14 @@ import {
 } from "../viewerPrefs";
 import { combinedMonitorAspect, resolveSelectedMonitor, shouldAcceptMonitorList } from "../desktopMonitors";
 import { isDesktopViewerRoute, sessionViewOnly, shouldEnterMiniPlayer } from "../desktopViewOnly";
+import {
+  applyDisplayChoice,
+  displayDropdownValue,
+  restoreDesktopView,
+  snapshotDesktopView,
+  viewerZoomShortcut,
+  type DesktopViewSnapshot,
+} from "../desktopViewRestore";
 
 interface MonitorBounds {
   id: string;
@@ -212,9 +220,19 @@ export function DesktopPage({
   const [labStreamerHash, setLabStreamerHash] = useState<string | null>(null);
   const [audioSuspended, setAudioSuspended] = useState(false);
   const [localMuted, setLocalMuted] = useState(false);
+  const setDesktopAudioOn = (on: boolean) => {
+    const muted = !on;
+    setLocalMuted(muted);
+    webrtcRef.current?.setLocalMuted(muted);
+    if (selected?.id) void saveViewerPrefs(selected.id, { desktopAudio: on });
+  };
   const [clipboardOpen, setClipboardOpen] = useState(false);
   const savedMonitorRef = useRef("all");
+  const savedViewRef = useRef<DesktopViewSnapshot | null>(null);
   const miniPlayerActiveRef = useRef(false);
+  const layoutRef = useRef<"native" | "side">("side");
+  const priorityModeRef = useRef<PriorityMode>("follow");
+  const pinIndexRef = useRef<number | null>(null);
   const liveRef = useRef(false);
   const reconnectRef = useRef<ReconnectController | null>(null);
   const sessionIdRef = useRef<string | null>(null);
@@ -339,6 +357,9 @@ export function DesktopPage({
   qualityRef.current = quality;
   fpsRef.current = fps;
   monitorRef.current = monitor;
+  layoutRef.current = layout;
+  priorityModeRef.current = priorityMode;
+  pinIndexRef.current = pinIndex;
   mixerRef.current = mixer;
   sessionIdRef.current = sessionId;
   monitorsRef.current = monitors;
@@ -546,6 +567,10 @@ export function DesktopPage({
       if (prefs.fitMode === "width" || prefs.fitMode === "window") setFitMode(prefs.fitMode);
       if (typeof prefs.theaterPlayer === "boolean") setTheaterPlayerMode(prefs.theaterPlayer);
       if (prefs.bottomMargin != null) setBottomMargin(clampBottomMargin(prefs.bottomMargin));
+      if (typeof prefs.desktopAudio === "boolean") {
+        setLocalMuted(!prefs.desktopAudio);
+        webrtcRef.current?.setLocalMuted(!prefs.desktopAudio);
+      }
       prefsReadyRef.current = true;
     });
     prefsLoadRef.current = load.then(() => undefined);
@@ -1280,29 +1305,45 @@ export function DesktopPage({
 
   useEffect(() => {
     if (!persist || mobile) return;
-    if (featureFlags().keepSession) {
-      miniPlayerActiveRef.current = false;
-      return;
-    }
-    if (shouldEnterMiniPlayer({ persist, mobile, onDesktopRoute, status })) {
+    const awayFromDesktop = !onDesktopRoute && (status === "Live" || status === "Stalled");
+    if (awayFromDesktop) {
       if (!miniPlayerActiveRef.current) {
-        savedMonitorRef.current = monitorRef.current;
-        savedViewOnlyRef.current = viewOnlyRef.current;
+        savedViewRef.current = snapshotDesktopView({
+          monitor: monitorRef.current,
+          layout: layoutRef.current,
+          priorityMode: priorityModeRef.current,
+          pinIndex: pinIndexRef.current,
+          pinMonitorId: pinMonitorIdRef.current,
+          viewOnly: viewOnlyRef.current,
+        });
+        savedMonitorRef.current = savedViewRef.current.monitor;
+        savedViewOnlyRef.current = savedViewRef.current.viewOnly;
         miniPlayerActiveRef.current = true;
         const primary = primaryMonitorId(monitors);
         if (primary) setMonitor(primary);
-        setViewOnly(true);
+        if (!featureFlags().keepSession) setViewOnly(true);
       }
-      webrtcRef.current?.setViewOnly(true);
-      if (rfbRef.current) rfbRef.current.viewOnly = true;
+      if (!featureFlags().keepSession || shouldEnterMiniPlayer({ persist, mobile, onDesktopRoute, status })) {
+        if (!featureFlags().keepSession) {
+          webrtcRef.current?.setViewOnly(true);
+          if (rfbRef.current) rfbRef.current.viewOnly = true;
+        }
+      }
       return;
     }
     if (onDesktopRoute && miniPlayerActiveRef.current) {
       miniPlayerActiveRef.current = false;
-      setMonitor(savedMonitorRef.current || "all");
-      setViewOnly(savedViewOnlyRef.current);
-      webrtcRef.current?.setViewOnly(savedViewOnlyRef.current);
-      if (rfbRef.current) rfbRef.current.viewOnly = savedViewOnlyRef.current;
+      const restored = restoreDesktopView(savedViewRef.current);
+      setMonitor(restored.monitor || savedMonitorRef.current || "all");
+      setLayout(restored.layout);
+      setPriorityMode(restored.priorityMode);
+      setPinIndex(restored.pinIndex);
+      pinMonitorIdRef.current = restored.pinMonitorId;
+      if (!featureFlags().keepSession) {
+        setViewOnly(restored.viewOnly);
+        webrtcRef.current?.setViewOnly(restored.viewOnly);
+        if (rfbRef.current) rfbRef.current.viewOnly = restored.viewOnly;
+      }
     }
   }, [persist, mobile, onDesktopRoute, status, monitors]);
 
@@ -1435,9 +1476,15 @@ export function DesktopPage({
     const pinned = (outlineMonitor != null ? captureMonitors()[outlineMonitor] : undefined) ?? orderedMonitors[0];
     return pinned?.id ?? "";
   };
+  const zoomTargetTileId = () => {
+    if (monitor !== "all" || orderedMonitors.length < 2) return "";
+    const hovered = hoverIndexRef.current != null ? captureMonitors()[hoverIndexRef.current] : undefined;
+    if (hovered?.id) return hovered.id;
+    return showSideBySideZoomTarget();
+  };
   const bumpViewerZoom = (direction: 1 | -1) => {
     holdVisibleFrame();
-    const tileId = showSideBySideZoomTarget();
+    const tileId = zoomTargetTileId();
     if (tileId) {
       setTileZoom((prev) => {
         const next = clampZoom((prev[tileId] ?? 1) + direction * 0.25);
@@ -1451,6 +1498,38 @@ export function DesktopPage({
     setViewerZoom((prev) => clampZoom(prev + direction * 0.25));
     requestZoomKeyframe(selectedMonitorIndex);
   };
+  const resetViewerZoomTarget = () => {
+    holdVisibleFrame();
+    const tileId = zoomTargetTileId();
+    if (tileId) {
+      tileZoomRef.current[tileId] = 1;
+      setTileZoom((prev) => ({ ...prev, [tileId]: 1 }));
+      setViewZoomed(Object.values(tileZoomRef.current).some((value) => value > 1));
+      requestZoomKeyframe(captureIndexOf(tileId));
+      return;
+    }
+    setViewerZoom(1);
+    setViewZoomed(false);
+    requestZoomKeyframe(selectedMonitorIndex);
+  };
+  const bumpViewerZoomRef = useRef(bumpViewerZoom);
+  const resetViewerZoomRef = useRef(resetViewerZoomTarget);
+  bumpViewerZoomRef.current = bumpViewerZoom;
+  resetViewerZoomRef.current = resetViewerZoomTarget;
+  useEffect(() => {
+    const onZoomKey = (event: KeyboardEvent) => {
+      if (isTypingTarget(event.target) || isConsoleInputTarget(event.target) || isConsoleInputTarget(document.activeElement)) return;
+      const action = viewerZoomShortcut(event, !viewOnlyRef.current);
+      if (!action) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (action === "in") bumpViewerZoomRef.current(1);
+      else if (action === "out") bumpViewerZoomRef.current(-1);
+      else resetViewerZoomRef.current();
+    };
+    window.addEventListener("keydown", onZoomKey, true);
+    return () => window.removeEventListener("keydown", onZoomKey, true);
+  }, []);
   const monitorButtonLabel = (item: MonitorBounds, index: number) =>
     formatMonitorDisplayName({
       index,
@@ -1893,12 +1972,10 @@ export function DesktopPage({
             <button
               className="btn"
               onClick={() => {
-                const next = !localMuted;
-                setLocalMuted(next);
-                webrtcRef.current?.setLocalMuted(next);
+                setDesktopAudioOn(localMuted);
               }}
             >
-              {localMuted ? "Unmute" : "Mute"}
+              {localMuted ? "Desktop audio off" : "Desktop audio on"}
             </button>
           )}
           <button className="btn" onClick={() => setMixerOpen(true)}>
@@ -2007,8 +2084,6 @@ export function DesktopPage({
           title={`On: plain wheel zooms the player. Off: the wheel scrolls the page. ${zoomWheelModifierLabel(zoomWheelModifier)}+wheel also zooms when not in view-only.`}
           onClick={() => setZoomMode((prev) => !prev)}
         />
-        <RdChip icon="zoomIn" label="Zoom in" onClick={() => bumpViewerZoom(1)} />
-        <RdChip icon="zoomOut" label="Zoom out" onClick={() => bumpViewerZoom(-1)} />
         <RdChip
           icon="fit"
           label="Theater"
@@ -2045,14 +2120,11 @@ export function DesktopPage({
             <select
               className="input"
               aria-label="Display"
-              value={monitor === "all" ? (layout === "native" ? "native" : "side") : monitor}
+              value={displayDropdownValue(monitor, layout)}
               onChange={(event) => {
-                if (event.target.value === "side") {
-                  setLayout("side");
-                  setMonitor("all");
-                  return;
-                }
-                setMonitor(event.target.value);
+                const next = applyDisplayChoice(event.target.value);
+                if (next.layout) setLayout(next.layout);
+                setMonitor(next.monitor);
               }}
             >
               {monitorBoxes.map((item, index) => (
@@ -2061,7 +2133,7 @@ export function DesktopPage({
                 </option>
               ))}
               <option value="side">Side-by-side</option>
-              {monitor === "all" && layout === "native" ? <option value="native" disabled>Native layout</option> : null}
+              <option value="native">Native layout</option>
             </select>
           </label>
         ) : null}
@@ -2073,18 +2145,6 @@ export function DesktopPage({
                 ? "Detecting displays…"
                 : "Displays load when the PC is online"}
           </span>
-        ) : null}
-        {monitors.length > 1 ? (
-          <>
-            <RdChip icon="single" label="Single" pressed={monitor !== "all"} title="Show one display" onClick={() => setMonitor(primaryMonitorId(orderedMonitors))} />
-            <RdChip icon="dual" label="Dual" pressed={monitor === "all"} title="Show every display" onClick={() => setMonitor("all")} />
-          </>
-        ) : null}
-        {monitors.length > 1 && monitor === "all" ? (
-          <>
-            <RdChip label="Side-by-side" pressed={layout === "side"} onClick={() => setLayout("side")} />
-            <RdChip label="Native layout" pressed={layout === "native"} onClick={() => setLayout("native")} />
-          </>
         ) : null}
         <RdChip icon="mixer" label="Audio Mixer" onClick={() => setMixerOpen(true)} />
         <div ref={moreRef} className="rd-more">
@@ -2829,13 +2889,10 @@ export function DesktopPage({
         <RdChip icon="mic" label="Mic" pressed={mixer.captureMic} title="Capture the microphone" onClick={() => applyMixer({ ...mixer, captureMic: !mixer.captureMic })} />
         <RdChip
           icon="speaker"
-          label="Speaker mute"
-          pressed={localMuted}
-          onClick={() => {
-            const next = !localMuted;
-            setLocalMuted(next);
-            webrtcRef.current?.setLocalMuted(next);
-          }}
+          label="Desktop audio"
+          pressed={!localMuted}
+          title={!localMuted ? "Remote desktop audio on" : "Remote desktop audio off"}
+          onClick={() => setDesktopAudioOn(localMuted)}
         />
         <RdChip icon="eye" label="View-Only" pressed={viewOnly} onClick={() => setViewOnly((prev) => !prev)} />
       </div>

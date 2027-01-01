@@ -3,6 +3,18 @@ import { Terminal } from "@xterm/xterm";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import {
+  applyProcessSnapshot,
+  completionReplaceSequence,
+  emptyConsoleCompleteState,
+  ghostErase,
+  ghostPaint,
+  handleConsoleKey,
+  visibleGhost,
+  noteRemoteData,
+  type ConsoleCompleteState,
+} from "../consoleComplete";
+import type { ProcessSnapshot } from "../types";
+import {
   consumeConsoleDrag,
   createConsoleScrollState,
   noteConsoleDragSample,
@@ -48,6 +60,9 @@ export function TerminalPane({
   const scrollStateRef = useRef(createConsoleScrollState());
   const momentumRef = useRef<number | null>(null);
   const suppressClickRef = useRef(false);
+  const completeRef = useRef<ConsoleCompleteState>(emptyConsoleCompleteState());
+  const ghostRef = useRef("");
+  const fetchingProcessesRef = useRef(false);
   const [status, setStatus] = useState("Disconnected");
   const [routeLabel, setRouteLabel] = useState<string | null>(host.status?.activeRouteLabel ?? null);
   const [mirror, setMirror] = useState(false);
@@ -92,6 +107,8 @@ export function TerminalPane({
     const term = termRef.current;
     if (!term) return;
     term.reset();
+    completeRef.current = emptyConsoleCompleteState(completeRef.current.history);
+    ghostRef.current = "";
     const proto = window.location.protocol === "https:" ? "wss" : "ws";
     const url = `${proto}://${window.location.host}/ws/console?hostId=${encodeURIComponent(host.id)}${mirror ? "&mirror=1" : ""}`;
     const socket = new WebSocket(url);
@@ -115,7 +132,13 @@ export function TerminalPane({
         total?: number;
         percent?: number;
       };
-      if (msg.type === "data" && msg.data) term.write(msg.data);
+      if (msg.type === "data" && msg.data) {
+        if (ghostRef.current) term.write(ghostErase(ghostRef.current));
+        term.write(msg.data);
+        completeRef.current = noteRemoteData(completeRef.current, msg.data);
+        ghostRef.current = visibleGhost(completeRef.current);
+        if (ghostRef.current) term.write(ghostPaint(ghostRef.current));
+      }
       if (msg.type === "status" && msg.message) setStatus(msg.message);
       if (msg.type === "route" && msg.label) setRouteLabel(msg.label);
       if (msg.type === "progress" && msg.stage && msg.label) {
@@ -154,10 +177,56 @@ export function TerminalPane({
     termRef.current = term;
     fitRef.current = fit;
     fitTerminal();
-    term.onData((data) => {
+    const paintGhost = () => {
+      const termNow = termRef.current;
+      if (!termNow) return;
+      if (ghostRef.current) termNow.write(ghostErase(ghostRef.current));
+      ghostRef.current = visibleGhost(completeRef.current);
+      if (ghostRef.current) termNow.write(ghostPaint(ghostRef.current));
+    };
+    const sendRaw = (data: string) => {
       if (socketRef.current?.readyState === WebSocket.OPEN) {
         socketRef.current.send(JSON.stringify({ type: "data", data }));
       }
+    };
+    const fetchProcesses = async () => {
+      if (fetchingProcessesRef.current) return;
+      fetchingProcessesRef.current = true;
+      try {
+        const snapshot = await api<ProcessSnapshot>(`/api/hosts/${host.id}/processes`);
+        completeRef.current = applyProcessSnapshot(
+          completeRef.current,
+          (snapshot.processes ?? []).map((row) => ({ pid: row.pid, name: row.name })),
+        );
+      } catch {
+        // Keep typing if the silent tasklist fetch fails.
+      } finally {
+        fetchingProcessesRef.current = false;
+      }
+    };
+    term.onData((data) => {
+      if (ghostRef.current) term.write(ghostErase(ghostRef.current));
+      ghostRef.current = "";
+      const result = handleConsoleKey(completeRef.current, data);
+      completeRef.current = result.state;
+      if (result.needProcesses) {
+        void fetchProcesses().then(() => {
+          const again = handleConsoleKey(completeRef.current, "\t");
+          completeRef.current = again.state;
+          if (again.replaceWith) sendRaw(completionReplaceSequence(again.replaceFrom, again.replaceWith));
+          else if (again.send) sendRaw(again.send);
+          paintGhost();
+        });
+        return;
+      }
+      if (result.replaceWith || result.replaceFrom > 0) {
+        sendRaw(completionReplaceSequence(result.replaceFrom, result.replaceWith));
+      } else if (!result.preventRemote && result.send) {
+        sendRaw(result.send);
+      } else if (result.preventRemote && result.send) {
+        sendRaw(result.send);
+      }
+      paintGhost();
     });
     term.onScroll(() => {
       const buffer = term.buffer.active;

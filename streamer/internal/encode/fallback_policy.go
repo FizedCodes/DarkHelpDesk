@@ -132,7 +132,7 @@ func isPersistentMFTError(why string) bool {
 // ImmediateFallbackError is true for encoder faults that must leave the current
 // rung on the same frame: ProcessOutput failure, async MFT timeout, E_UNEXPECTED.
 func ImmediateFallbackError(why string) bool {
-	return isPersistentMFTError(why) || containsAny(why, "timed out waiting for MFT event", "MFT event 601")
+	return isPersistentMFTError(why) || containsAny(why, "timed out waiting for MFT event", "MFT event 601", "QSV skipped for this session")
 }
 
 func containsAny(s string, parts ...string) bool {

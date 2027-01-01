@@ -41,7 +41,7 @@ describe("v1.24.8 viewer layout, scroll room, and zoom hold", () => {
     expect(layout).toContain('onDesktop && !compactChrome ? "relative" : "sticky top-0"');
     expect(layout).toContain("rd-page-scroll overflow-y-auto");
     expect(layout).toContain('onDesktop && !compactChrome ? "overflow-visible"');
-    expect(page).toContain("Zoom in");
+    expect(page).toContain("Zoom mode");
     expect(page).not.toContain("friend PC");
   });
 
@@ -281,9 +281,9 @@ describe("v1.24.8 viewer layout, scroll room, and zoom hold", () => {
   });
 
   it("bumps the viewer to 1.24.18", async () => {
-    expect(APP_VERSION).toBe("1.24.20");
+    expect(APP_VERSION).toBe("1.24.21");
     const version = await readFile(path.join(root, "streamer/internal/version/version.go"), "utf8");
-    expect(version).toContain('Number = "1.24.20"');
+    expect(version).toContain('Number = "1.24.21"');
   });
 
   it("keeps the player under the viewport minus the bottom margin and the controls in two bars", async () => {
@@ -294,11 +294,15 @@ describe("v1.24.8 viewer layout, scroll room, and zoom hold", () => {
     expect(capped.height).toBeLessThanOrEqual(710);
     expect(capped.height).toBeGreaterThan(600);
     const topBar = page.slice(page.indexOf("className=\"rd-top-bar"), page.indexOf("{mobile && controlsOpen"));
-    for (const label of ["Refresh", "Zoom out", "Zoom in", "Zoom mode", "Fullscreen", "FPS", "Audio Mixer", "Theater", "Single", "Dual"]) {
+    for (const label of ["Refresh", "Zoom mode", "Fullscreen", "FPS", "Audio Mixer", "Theater"]) {
       expect(topBar).toContain(label);
     }
+    expect(topBar).not.toContain("Zoom in");
+    expect(topBar).not.toContain("Zoom out");
+    expect(topBar).not.toContain('label="Single"');
+    expect(topBar).not.toContain('label="Dual"');
     const remoteBar = page.slice(page.indexOf('className="rd-remote-bar'), page.indexOf("{sideBySide && !mobile && !theaterLayout"));
-    for (const label of ["Grab Screenshot", "Quality", "Clipboard", "Ctrl+Alt+Del", "Click to track", "Mic", "Speaker mute", "View-Only"]) {
+    for (const label of ["Grab Screenshot", "Quality", "Clipboard", "Ctrl+Alt+Del", "Click to track", "Mic", "Desktop audio", "View-Only"]) {
       expect(remoteBar).toContain(label);
     }
     expect(remoteBar).not.toContain("Audio Mixer");

@@ -27,7 +27,9 @@ func TestNvidiaAsyncMFTEventSlotsAndStartupOrder(t *testing.T) {
 		"SET_D3D_MANAGER before SetOutputType",
 		"NOTIFY_BEGIN_STREAMING",
 		"NOTIFY_START_OF_STREAM",
-		"collectAsyncEvents(3*time.Second",
+		"wait := 3 * time.Second",
+		"collectAsyncEvents(wait",
+		"QSVConfigureNeedInputTimeout",
 		"MfNoEventsAvailable(rawHR)",
 	} {
 		if !strings.Contains(text, want) {
