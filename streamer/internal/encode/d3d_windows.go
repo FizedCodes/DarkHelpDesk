@@ -117,10 +117,15 @@ func createD3D11DeviceOnAdapter(luid uint64) (uintptr, uintptr, error) {
 	}
 	defer release(adapter)
 	device, context, err := d3d11CreateDeviceWithAdapter(adapter, d3d11CreateDeviceBgraSupport|d3d11CreateDeviceVideoSupport)
-	if err == nil {
-		return device, context, nil
+	if err != nil {
+		return 0, 0, fmt.Errorf("D3D11 device with video support on adapter %#x: %w", luid, err)
 	}
-	return d3d11CreateDeviceWithAdapter(adapter, d3d11CreateDeviceBgraSupport)
+	if got := deviceAdapterLUID(device); got != 0 && got != luid {
+		release(context)
+		release(device)
+		return 0, 0, fmt.Errorf("D3D11 device LUID %#x does not match capture adapter %#x", got, luid)
+	}
+	return device, context, nil
 }
 
 func d3d11CreateDeviceWithAdapter(adapter uintptr, flags uint32) (uintptr, uintptr, error) {

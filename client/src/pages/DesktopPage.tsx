@@ -46,7 +46,7 @@ import {
   saveViewOnlyHotkey,
   type HotkeyBinding,
 } from "../hotkey";
-import { screenshotCacheUrl, sortMonitorsByPhysical } from "../monitorLayout";
+import { monitorStatRow, screenshotCacheUrl, sortMonitorsByPhysical, streamerMonitorIndex } from "../monitorLayout";
 import type { CachedCapture, DeviceIdentity, JobRecord, MonitorLayout } from "../types";
 import {
   readAdvStatistics,
@@ -303,6 +303,7 @@ export function DesktopPage({
   const connectingLockRef = useRef(false);
   const detectingLockRef = useRef(false);
   const monitorsRef = useRef<MonitorBounds[]>([]);
+  const streamerMonitorsRef = useRef<MonitorBounds[]>([]);
   const savedViewOnlyRef = useRef(true);
   const [clipboard, setClipboard] = useState("");
   const [connecting, setConnecting] = useState(false);
@@ -407,10 +408,18 @@ export function DesktopPage({
   const applyMonitorList = (next: MonitorBounds[], options: { live?: boolean; fromStreamer?: boolean } = {}) => {
     const sorted = sortMonitorsByPhysical(next);
     if (!shouldAcceptMonitorList(monitorsRef.current, sorted, options)) return;
+    // Keep the streamer's capture order for packet, keyframe, and stats indexes.
+    // The tile grid still uses the physical sort.
+    streamerMonitorsRef.current = next;
     monitorsRef.current = sorted;
     setMonitors(sorted);
     setMonitor((prev) => resolveSelectedMonitor(prev, sorted));
   };
+  const captureIndexOf = (id: string) => {
+    const index = streamerMonitorIndex(streamerMonitorsRef.current, id);
+    return index >= 0 ? index : monitors.findIndex((row) => row.id === id);
+  };
+  const captureMonitors = () => (streamerMonitorsRef.current.length > 0 ? streamerMonitorsRef.current : monitors);
 
   const detectMonitors = async () => {
     if (!selected) return;
@@ -468,6 +477,7 @@ export function DesktopPage({
     connectingLockRef.current = false;
     detectingLockRef.current = false;
     monitorsRef.current = [];
+    streamerMonitorsRef.current = [];
     setDevice(null);
     setStreamerLocked(null);
     setCaptureWarning(null);
@@ -716,7 +726,7 @@ export function DesktopPage({
       stage: stageRef.current,
       viewOnly: sessionViewOnly({ viewOnly: viewOnlyRef.current, miniPlayerActive: miniPlayerActiveRef.current }),
       clickToTrack: clickToTrackRef.current,
-      monitors: monitors,
+      monitors: captureMonitors(),
       layout,
       onReplaced: () => {
         if (!reconnectRef.current?.isCurrent(generation)) return;
@@ -1182,7 +1192,7 @@ export function DesktopPage({
   }, [clickToTrack]);
 
   useEffect(() => {
-    webrtcRef.current?.setInputContext({ monitors, monitor, layout });
+    webrtcRef.current?.setInputContext({ monitors: captureMonitors(), monitor, layout });
   }, [monitors, monitor, layout]);
 
   useEffect(() => {
@@ -1386,7 +1396,7 @@ export function DesktopPage({
   const canDisconnect = Boolean(sessionId) || connecting || status === "Live" || status === "Stalled";
   const frozen = status === "Disconnected";
   const live = status === "Live";
-  const selectedMonitorIndex = monitor === "all" ? null : monitors.findIndex((row) => row.id === monitor);
+  const selectedMonitorIndex = monitor === "all" ? null : captureIndexOf(monitor);
   const holdVisibleFrame = () => {
     const source = canvasRef.current;
     const hold = holdFrameRef.current;
@@ -1417,7 +1427,7 @@ export function DesktopPage({
 
   const showSideBySideZoomTarget = () => {
     if (monitor !== "all" || orderedMonitors.length < 2) return "";
-    const pinned = (outlineMonitor != null ? monitors[outlineMonitor] : undefined) ?? orderedMonitors[0];
+    const pinned = (outlineMonitor != null ? captureMonitors()[outlineMonitor] : undefined) ?? orderedMonitors[0];
     return pinned?.id ?? "";
   };
   const bumpViewerZoom = (direction: 1 | -1) => {
@@ -1430,7 +1440,7 @@ export function DesktopPage({
         setViewZoomed(next > 1 || Object.entries(tileZoomRef.current).some(([id, value]) => id !== tileId && value > 1));
         return { ...prev, [tileId]: next };
       });
-      requestZoomKeyframe(monitors.findIndex((row) => row.id === tileId));
+      requestZoomKeyframe(captureIndexOf(tileId));
       return;
     }
     setViewerZoom((prev) => clampZoom(prev + direction * 0.25));
@@ -2376,8 +2386,8 @@ export function DesktopPage({
               return (
                 <div
                   key={item.id}
-                  data-priority-tile={monitors.findIndex((row) => row.id === item.id)}
-                  className={`desktop-stage-surface absolute overflow-hidden ${activeMonitorTileClass({ allView: monitor === "all", tileId: item.id, monitors, activeIndex: outlineMonitor })}`}
+                  data-priority-tile={captureIndexOf(item.id)}
+                  className={`desktop-stage-surface absolute overflow-hidden ${activeMonitorTileClass({ allView: monitor === "all", tileId: item.id, monitors: captureMonitors(), activeIndex: outlineMonitor })}`}
                   style={{
                     left: `${((item.x - virtual.minX) / width) * 100}%`,
                     top: `${((item.y - virtual.minY) / height) * 100}%`,
@@ -2385,14 +2395,14 @@ export function DesktopPage({
                     height: `${(item.height / height) * 100}%`,
                   }}
                   onPointerEnter={() => {
-                    hoverIndexRef.current = monitors.findIndex((row) => row.id === item.id);
+                    hoverIndexRef.current = captureIndexOf(item.id);
                   }}
                   onPointerLeave={() => {
-                    const tileIndex = monitors.findIndex((row) => row.id === item.id);
+                    const tileIndex = captureIndexOf(item.id);
                     if (hoverIndexRef.current === tileIndex) hoverIndexRef.current = null;
                   }}
                   onPointerDown={() => {
-                    const tileIndex = monitors.findIndex((row) => row.id === item.id);
+                    const tileIndex = captureIndexOf(item.id);
                     if (priorityMode === "follow") {
                       dwellRef.current = dwellClick(dwellRef.current, tileIndex, Date.now());
                       setFollowIndex(tileIndex);
@@ -2403,7 +2413,7 @@ export function DesktopPage({
                     {monitorButtonLabel(item, monitors.findIndex((row) => row.id === item.id))}
                     {problemPills.length > 0 ? <span className="desktop-monitor-tile-problem" title={problemPills.map((pill) => pill.title).join(" ")}>{problemPills[0]?.label}</span> : null}
                   </div>
-                  {featureFlags().viewerPriority && outlineMonitor === monitors.findIndex((row) => row.id === item.id) ? (
+                  {featureFlags().viewerPriority && outlineMonitor === captureIndexOf(item.id) ? (
                     <div className="absolute bottom-2 right-2 z-10 rounded bg-black/60 px-2 py-0.5 text-[10px] text-[#86efac]">priority</div>
                   ) : null}
                   {featureFlags().viewerPriority ? (
@@ -2414,10 +2424,10 @@ export function DesktopPage({
                         event.preventDefault();
                         event.stopPropagation();
                         setPriorityMode("pin");
-                        setPinIndex(monitors.findIndex((row) => row.id === item.id));
+                        setPinIndex(captureIndexOf(item.id));
                       }}
                     >
-                      {priorityMode === "pin" && pinIndex === monitors.findIndex((row) => row.id === item.id) ? "Pinned" : "Pin"}
+                      {priorityMode === "pin" && pinIndex === captureIndexOf(item.id) ? "Pinned" : "Pin"}
                     </button>
                   ) : null}
                   <ZoomViewport
@@ -2432,7 +2442,7 @@ export function DesktopPage({
                       tileZoomRef.current[item.id] = zoom;
                       setTileZoom((prev) => (prev[item.id] === zoom ? prev : { ...prev, [item.id]: zoom }));
                       setViewZoomed(Object.values(tileZoomRef.current).some((value) => value > 1));
-                      requestZoomKeyframe(monitors.findIndex((row) => row.id === item.id));
+                      requestZoomKeyframe(captureIndexOf(item.id));
                     }}
                   >
                     <MonitorTile source={screenRef} canvas={canvasRef} engine={engine} monitor={item} virtual={virtual} />
@@ -2530,18 +2540,18 @@ export function DesktopPage({
                   </div>
                 ) : null}
                 <div
-                  data-priority-tile={monitors.findIndex((row) => row.id === item.id)}
-                  className={`desktop-sideby-side-tile-frame ${activeMonitorTileClass({ allView: monitor === "all", tileId: item.id, monitors, activeIndex: outlineMonitor })}`}
+                  data-priority-tile={captureIndexOf(item.id)}
+                  className={`desktop-sideby-side-tile-frame ${activeMonitorTileClass({ allView: monitor === "all", tileId: item.id, monitors: captureMonitors(), activeIndex: outlineMonitor })}`}
                   style={{ width: tile.width, height: tile.height }}
                   onPointerEnter={() => {
-                    hoverIndexRef.current = monitors.findIndex((row) => row.id === item.id);
+                    hoverIndexRef.current = captureIndexOf(item.id);
                   }}
                   onPointerLeave={() => {
-                    const tileIndex = monitors.findIndex((row) => row.id === item.id);
+                    const tileIndex = captureIndexOf(item.id);
                     if (hoverIndexRef.current === tileIndex) hoverIndexRef.current = null;
                   }}
                   onPointerDown={() => {
-                    const tileIndex = monitors.findIndex((row) => row.id === item.id);
+                    const tileIndex = captureIndexOf(item.id);
                     if (priorityMode === "follow") {
                       dwellRef.current = dwellClick(dwellRef.current, tileIndex, Date.now());
                       setFollowIndex(tileIndex);
@@ -2557,38 +2567,38 @@ export function DesktopPage({
                     <div
                       className="desktop-monitor-tile-stats desktop-tile-adv-control absolute right-2 top-2 z-10 rounded bg-black/60 px-2 py-0.5 text-[10px]"
                       title={formatMonitorTileTooltip({
-                        encoder: liveStats?.monitorStats?.[String(monitors.findIndex((row) => row.id === item.id))]?.encoder
-                          ?? liveStats?.monitorPaths?.[String(monitors.findIndex((row) => row.id === item.id))],
-                        convertPath: liveStats?.monitorStats?.[String(monitors.findIndex((row) => row.id === item.id))]?.convertPath,
-                        fallbackReason: liveStats?.monitorStats?.[String(monitors.findIndex((row) => row.id === item.id))]?.fallbackReason,
+                        encoder: monitorStatRow(liveStats?.monitorStats, item.id, captureIndexOf(item.id))?.encoder
+                          ?? monitorStatRow(liveStats?.monitorPaths, item.id, captureIndexOf(item.id)),
+                        convertPath: monitorStatRow(liveStats?.monitorStats, item.id, captureIndexOf(item.id))?.convertPath,
+                        fallbackReason: monitorStatRow(liveStats?.monitorStats, item.id, captureIndexOf(item.id))?.fallbackReason,
                       })}
                     >
                       {formatMonitorTileLabel({
                         index: monitors.findIndex((row) => row.id === item.id),
                         fps: (() => {
-                          const index = monitors.findIndex((row) => row.id === item.id);
-                          const reported = liveStats?.monitorStats?.[String(index)]?.fps;
+                          const index = captureIndexOf(item.id);
+                          const reported = monitorStatRow(liveStats?.monitorStats, item.id, index)?.fps;
                           const decoded = liveStats?.fpsByMonitor?.[index];
                           if ((reported == null || reported <= 0) && decoded != null && decoded > 0) return decoded;
                           return reported ?? decoded;
                         })(),
-                        cap: liveStats?.fpsCap?.[String(monitors.findIndex((row) => row.id === item.id))],
-                        idle: liveStats?.idle?.[String(monitors.findIndex((row) => row.id === item.id))],
-                        active: outlineMonitor === monitors.findIndex((row) => row.id === item.id),
-                        bitrateKbps: liveStats?.monitorStats?.[String(monitors.findIndex((row) => row.id === item.id))]?.bitrateKbps,
-                        encoder: liveStats?.monitorStats?.[String(monitors.findIndex((row) => row.id === item.id))]?.encoder
-                          ?? liveStats?.monitorPaths?.[String(monitors.findIndex((row) => row.id === item.id))],
-                        convertPath: liveStats?.monitorStats?.[String(monitors.findIndex((row) => row.id === item.id))]?.convertPath,
-                        fallbackReason: liveStats?.monitorStats?.[String(monitors.findIndex((row) => row.id === item.id))]?.fallbackReason,
+                        cap: monitorStatRow(liveStats?.fpsCap, item.id, captureIndexOf(item.id)),
+                        idle: monitorStatRow(liveStats?.idle, item.id, captureIndexOf(item.id)),
+                        active: outlineMonitor === captureIndexOf(item.id),
+                        bitrateKbps: monitorStatRow(liveStats?.monitorStats, item.id, captureIndexOf(item.id))?.bitrateKbps,
+                        encoder: monitorStatRow(liveStats?.monitorStats, item.id, captureIndexOf(item.id))?.encoder
+                          ?? monitorStatRow(liveStats?.monitorPaths, item.id, captureIndexOf(item.id)),
+                        convertPath: monitorStatRow(liveStats?.monitorStats, item.id, captureIndexOf(item.id))?.convertPath,
+                        fallbackReason: monitorStatRow(liveStats?.monitorStats, item.id, captureIndexOf(item.id))?.fallbackReason,
                         adapter: (() => {
-                          const vendor = liveStats?.monitorStats?.[String(monitors.findIndex((row) => row.id === item.id))]?.adapterVendor || item.adapterVendor;
+                          const vendor = monitorStatRow(liveStats?.monitorStats, item.id, captureIndexOf(item.id))?.adapterVendor || item.adapterVendor;
                           return vendor === 0x10de ? "NVIDIA" : vendor === 0x8086 ? "Intel" : vendor === 0x1002 ? "AMD" : undefined;
                         })(),
                       })}
                       <TileEncodeUpscaleHint monitorId={item.id} />
                     </div>
                   ) : null}
-                  {advStatistics && featureFlags().viewerPriority && outlineMonitor === monitors.findIndex((row) => row.id === item.id) ? (
+                  {advStatistics && featureFlags().viewerPriority && outlineMonitor === captureIndexOf(item.id) ? (
                     <div className="desktop-tile-adv-control absolute bottom-2 right-2 z-10 rounded bg-black/60 px-2 py-0.5 text-[10px] text-[#86efac]">priority</div>
                   ) : null}
                   {featureFlags().viewerPriority ? (
@@ -2599,10 +2609,10 @@ export function DesktopPage({
                         event.preventDefault();
                         event.stopPropagation();
                         setPriorityMode("pin");
-                        setPinIndex(monitors.findIndex((row) => row.id === item.id));
+                        setPinIndex(captureIndexOf(item.id));
                       }}
                     >
-                      {priorityMode === "pin" && pinIndex === monitors.findIndex((row) => row.id === item.id) ? "Pinned" : "Pin"}
+                      {priorityMode === "pin" && pinIndex === captureIndexOf(item.id) ? "Pinned" : "Pin"}
                     </button>
                   ) : null}
                   <ZoomViewport
@@ -2617,7 +2627,7 @@ export function DesktopPage({
                       tileZoomRef.current[item.id] = zoom;
                       setTileZoom((prev) => (prev[item.id] === zoom ? prev : { ...prev, [item.id]: zoom }));
                       setViewZoomed(Object.values(tileZoomRef.current).some((value) => value > 1));
-                      requestZoomKeyframe(monitors.findIndex((row) => row.id === item.id));
+                      requestZoomKeyframe(captureIndexOf(item.id));
                     }}
                   >
                     <MonitorTile source={screenRef} canvas={canvasRef} engine={engine} monitor={item} virtual={virtual} />

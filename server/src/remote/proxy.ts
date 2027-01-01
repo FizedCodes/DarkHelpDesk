@@ -1,8 +1,10 @@
 import http from "node:http";
 import net from "node:net";
 import tls from "node:tls";
+import zlib from "node:zlib";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { Duplex } from "node:stream";
+import { promisify } from "node:util";
 import type { ClientChannel } from "ssh2";
 import { openForward, SshError } from "../ssh/client.js";
 import type { LiveTunnel, TunnelManager } from "./tunnels.js";
@@ -134,9 +136,16 @@ export async function proxyRootHttp(
     // Keep the SSH/TLS write side open until the router response finishes.
     // Ending the ClientRequest must not send CHANNEL_EOF or TLS close-notify.
     const held = holdUpstreamOpen(socket);
+    let accepted = true;
+    let answered = false;
 
     await new Promise<void>((resolve, reject) => {
-      const headers = filterRequestHeaders(req.headers, live, mode === "preview");
+      const headers = filterRequestHeaders(req.headers, live, false);
+      if (mode === "preview" && headers["accept-encoding"] == null && headers["Accept-Encoding"] == null) {
+        // GL.iNet and similar routers 302 script requests that omit Accept-Encoding.
+        // HTML is decompressed before rewrite; other responses keep Content-Encoding.
+        headers["accept-encoding"] = "gzip, deflate, br";
+      }
       // Node 22 ignores options.createConnection when agent is false and dials
       // host:port from this NIC. Pin a one-shot Agent to the held-open SSH
       // forward so HTTP is written there without half-closing the channel.
@@ -174,6 +183,7 @@ export async function proxyRootHttp(
           agent,
         },
         (upstreamRes) => {
+          answered = true;
           clearReqTimer();
           const status = upstreamRes.statusCode ?? 502;
           logTunnel(tunnelId, "first-byte", `status=${status} ms=${Date.now() - startedAt}`);
@@ -187,12 +197,23 @@ export async function proxyRootHttp(
             const chunks: Buffer[] = [];
             upstreamRes.on("data", (chunk: Buffer) => chunks.push(chunk));
             upstreamRes.on("end", () => {
-              const html = rewritePreviewHtml(Buffer.concat(chunks).toString("utf8"), live.id);
-              delete outHeaders["content-length"];
-              delete outHeaders["content-encoding"];
-              res.writeHead(status, outHeaders);
-              res.end(html);
-              done();
+              void (async () => {
+                try {
+                  const raw = Buffer.concat(chunks);
+                  const decoded = await decodePreviewBody(raw, String(upstreamRes.headers["content-encoding"] ?? ""));
+                  const html = rewritePreviewHtml(decoded.toString("utf8"), live.id);
+                  delete outHeaders["content-encoding"];
+                  delete outHeaders["etag"];
+                  delete outHeaders["Content-Encoding"];
+                  delete outHeaders["ETag"];
+                  outHeaders["content-length"] = Buffer.byteLength(html);
+                  res.writeHead(status, outHeaders);
+                  res.end(html);
+                  done();
+                } catch (err) {
+                  fail(err instanceof Error ? err : new Error(String(err)));
+                }
+              })();
             });
             upstreamRes.on("error", (err) => fail(err));
             return;
@@ -206,7 +227,8 @@ export async function proxyRootHttp(
       // ssh2 ClientChannel is a Duplex without socket.setTimeout(). Node's
       // ClientRequest.setTimeout() forwards to that method and crashes preview.
       reqTimer = setTimeout(() => {
-        upstream.destroy(new Error("Upstream tunnel request timed out"));
+        const message = accepted && !answered ? ROUTER_NO_RESPONSE_MESSAGE : "Upstream tunnel request timed out";
+        upstream.destroy(new Error(message));
       }, 30_000);
       reqTimer.unref?.();
       upstream.on("error", (err) => fail(err));
@@ -233,12 +255,44 @@ export async function proxyRootHttp(
       });
     }).catch(() => undefined);
   } catch (err) {
-    const message = err instanceof Error ? err.message : "Tunnel forward failed";
+    const message = tunnelConnectFailureMessage(err, useTls);
     logTunnel(tunnelId, "error", `${message} ms=${Date.now() - startedAt}`);
     sendTunnelError(res, message);
   } finally {
     cleanup();
   }
+}
+
+export const ROUTER_NO_RESPONSE_MESSAGE =
+  "The router accepted the connection but never answered. Its web interface may be hung; restart the router.";
+
+export function tunnelConnectFailureMessage(err: unknown, tlsAttempted: boolean): string {
+  const detail = err instanceof Error ? err.message : String(err || "Tunnel forward failed");
+  if (detail === ROUTER_NO_RESPONSE_MESSAGE) return detail;
+  if (tlsAttempted || /tls|ssl|handshake|certificate/i.test(detail)) {
+    return `TLS connection to the router failed: ${detail}`;
+  }
+  return `Could not connect to the router: ${detail}`;
+}
+
+const gunzip = promisify(zlib.gunzip);
+const inflate = promisify(zlib.inflate);
+const inflateRaw = promisify(zlib.inflateRaw);
+const brotliDecompress = promisify(zlib.brotliDecompress);
+
+export async function decodePreviewBody(body: Buffer, encoding: string): Promise<Buffer> {
+  const enc = encoding.trim().toLowerCase();
+  if (!enc || enc === "identity") return body;
+  if (enc === "gzip" || enc === "x-gzip") return gunzip(body);
+  if (enc === "deflate") {
+    try {
+      return await inflate(body);
+    } catch {
+      return inflateRaw(body);
+    }
+  }
+  if (enc === "br") return brotliDecompress(body);
+  return body;
 }
 
 function withTimeout<T>(work: Promise<T>, timeoutMs: number, message: string): Promise<T> {
@@ -408,6 +462,8 @@ export function filterRequestHeaders(
     const lower = key.toLowerCase();
     if (HOP_BY_HOP.has(lower)) continue;
     if (dropEncoding && lower === "accept-encoding") continue;
+    // Preview keeps Accept-Encoding. Callers pass dropEncoding false so JS/CSS
+    // responses can stay compressed and routers that require the header still answer.
     if (lower === "authorization") continue;
     if (lower === "cookie") {
       const kept = stripDashboardCookies(Array.isArray(value) ? value.join("; ") : String(value));

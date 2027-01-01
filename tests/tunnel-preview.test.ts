@@ -4,7 +4,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AddressInfo } from "node:net";
 import type { TunnelManager } from "../server/src/remote/tunnels.js";
 import { previewPathFromFrameLocation } from "../client/src/pages/TunnelPage.js";
+import zlib from "node:zlib";
 import {
+  ROUTER_NO_RESPONSE_MESSAGE,
+  decodePreviewBody,
   filterRequestHeaders,
   injectBaseHref,
   proxyPreviewHttp,
@@ -15,6 +18,7 @@ import {
   stripFrameAncestors,
   stripFrameHeaders,
   tlsServerName,
+  tunnelConnectFailureMessage,
   tunnelHostHeader,
 } from "../server/src/remote/proxy.js";
 import { Duplex } from "node:stream";
@@ -146,6 +150,8 @@ describe("LAN tunnel TLS and same-origin preview rewrites", () => {
     expect(headers.authorization).toBeUndefined();
     expect(String(headers.cookie)).not.toContain("dashboard-secret");
     expect(headers.host).toBe("10.0.0.1");
+    const kept = filterRequestHeaders({ "accept-encoding": "gzip, deflate, br" }, live, false);
+    expect(kept["accept-encoding"]).toBe("gzip, deflate, br");
     expect(tunnelHostHeader("10.0.0.1", 80)).toBe("10.0.0.1");
     expect(tunnelHostHeader("10.0.0.1", 443)).toBe("10.0.0.1");
     expect(tunnelHostHeader("10.0.0.1", 8080)).toBe("10.0.0.1:8080");
@@ -317,6 +323,99 @@ describe("LAN tunnel TLS and same-origin preview rewrites", () => {
     expect(response.headers.get("content-type") ?? "").toMatch(/text\/html/);
     expect(body).toContain("Tunnel preview unavailable");
     expect(body).not.toContain("dashboard-secret");
+  });
+
+  it("keeps Accept-Encoding so a router that 302s bare script requests still serves JS", async () => {
+    const seen: string[] = [];
+    const router = http.createServer((req, res) => {
+      const encoding = String(req.headers["accept-encoding"] ?? "");
+      seen.push(`${req.url} ${encoding}`);
+      if (req.url === "/js/app.js" && !encoding) {
+        res.writeHead(302, { Location: "/" });
+        res.end();
+        return;
+      }
+      if (req.url === "/js/app.js") {
+        const body = "console.log('router-js')";
+        res.writeHead(200, { "Content-Type": "application/javascript", "Content-Length": body.length });
+        res.end(body);
+        return;
+      }
+      const html = "<html><head></head><body><script src=\"/js/app.js\"></script></body></html>";
+      res.writeHead(200, { "Content-Type": "text/html", "Content-Length": Buffer.byteLength(html) });
+      res.end(html);
+    });
+    const routerPort = await listen(router);
+    vi.mocked(openForward).mockImplementation(async () => {
+      const socket = net.connect({ host: "127.0.0.1", port: routerPort });
+      sockets.push(socket);
+      await new Promise<void>((resolve, reject) => {
+        socket.once("connect", () => resolve());
+        socket.once("error", reject);
+      });
+      return socket as never;
+    });
+    const tunnels = previewTunnels("tun-gzip-js");
+    const preview = http.createServer((req, res) => {
+      (req as typeof req & { originalUrl?: string }).originalUrl = req.url ?? "/";
+      void proxyPreviewHttp(tunnels, "tun-gzip-js", req, res);
+    });
+    const previewPort = await listen(preview);
+    const page = await fetch(`http://127.0.0.1:${previewPort}/api/tunnels/tun-gzip-js/preview/`);
+    expect(page.status).toBe(200);
+    const script = await fetch(`http://127.0.0.1:${previewPort}/api/tunnels/tun-gzip-js/preview/js/app.js`);
+    expect(script.status).toBe(200);
+    expect(await script.text()).toContain("router-js");
+    expect(seen.some((row) => row.startsWith("/js/app.js ") && row.includes("gzip"))).toBe(true);
+  });
+
+  it("decompresses gzip HTML before rewriting preview links and drops stale encoding headers", async () => {
+    const html = "<html><head></head><body><a href=\"/login.php\">login</a></body></html>";
+    const gz = zlib.gzipSync(html);
+    const router = http.createServer((req, res) => {
+      expect(String(req.headers["accept-encoding"] ?? "")).toMatch(/gzip/);
+      res.writeHead(200, {
+        "Content-Type": "text/html",
+        "Content-Encoding": "gzip",
+        "Content-Length": gz.length,
+        ETag: "\"stale\"",
+      });
+      res.end(gz);
+    });
+    const routerPort = await listen(router);
+    vi.mocked(openForward).mockImplementation(async () => {
+      const socket = net.connect({ host: "127.0.0.1", port: routerPort });
+      sockets.push(socket);
+      await new Promise<void>((resolve, reject) => {
+        socket.once("connect", () => resolve());
+        socket.once("error", reject);
+      });
+      return socket as never;
+    });
+    const tunnels = previewTunnels("tun-gzip-html");
+    const preview = http.createServer((req, res) => {
+      (req as typeof req & { originalUrl?: string }).originalUrl = req.url ?? "/";
+      void proxyPreviewHttp(tunnels, "tun-gzip-html", req, res);
+    });
+    const previewPort = await listen(preview);
+    const response = await fetch(`http://127.0.0.1:${previewPort}/api/tunnels/tun-gzip-html/preview/`);
+    const body = await response.text();
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-encoding")).toBeNull();
+    expect(response.headers.get("etag")).toBeNull();
+    expect(body).toContain('href="/api/tunnels/tun-gzip-html/preview/login.php"');
+    expect(body).toContain('<base href="/api/tunnels/tun-gzip-html/preview/">');
+    const decoded = await decodePreviewBody(gz, "gzip");
+    expect(decoded.toString("utf8")).toBe(html);
+  });
+
+  it("names a hung router separately from connect and TLS failures", () => {
+    expect(ROUTER_NO_RESPONSE_MESSAGE).toBe(
+      "The router accepted the connection but never answered. Its web interface may be hung; restart the router.",
+    );
+    expect(tunnelConnectFailureMessage(new Error("connect ECONNREFUSED"), false)).toMatch(/^Could not connect to the router:/);
+    expect(tunnelConnectFailureMessage(new Error("handshake failure"), true)).toMatch(/^TLS connection to the router failed:/);
+    expect(tunnelConnectFailureMessage(new Error(ROUTER_NO_RESPONSE_MESSAGE), false)).toBe(ROUTER_NO_RESPONSE_MESSAGE);
   });
 });
 

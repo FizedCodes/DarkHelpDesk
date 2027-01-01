@@ -70,6 +70,29 @@ func TestOtherAdapterLevelPicksDifferentLUID(t *testing.T) {
 	}
 }
 
+func TestSelectHardwareEncoderUsesLUIDWhenVendorOrderDisagrees(t *testing.T) {
+	// Fake two-adapter enumeration lists NVENC first. Capture LUIDs disagree
+	// with that vendor order, so selection must follow the adapter LUID.
+	const intel = 0x137e0
+	const nvidia = 0x14729
+	enumerated := []HWEncoderCandidate{
+		{Name: "NVIDIA H.264 Encoder MFT", AdapterLUID: AssignMFTAdapterLUID(0, nvidia), VendorID: 0x10DE},
+		{Name: "Intel Quick Sync Video H.264 Encoder MFT", AdapterLUID: AssignMFTAdapterLUID(0, intel), VendorID: 0x8086},
+	}
+	got, reason, ok := SelectHardwareEncoder(enumerated, intel, 0x8086)
+	if !ok || got.AdapterLUID != intel || EncoderVendor(got.Name) != encoderVendorQSV {
+		t.Fatalf("Intel capture 0x%x must select QSV, got %+v ok=%v reason=%s", intel, got, ok, reason)
+	}
+	got, reason, ok = SelectHardwareEncoder(enumerated, nvidia, 0x10DE)
+	if !ok || got.AdapterLUID != nvidia || EncoderVendor(got.Name) != encoderVendorNVENC {
+		t.Fatalf("NVIDIA capture 0x%x must select NVENC, got %+v ok=%v reason=%s", nvidia, got, ok, reason)
+	}
+	other, found := OtherHardwareEncoderOnCapture(enumerated, intel, 0x8086, HWEncoderCandidate{})
+	if !found || other.AdapterLUID != nvidia {
+		t.Fatalf("cross-adapter rung must stay later and pick the other LUID, got %+v found=%v", other, found)
+	}
+}
+
 func TestAdapterLUIDPacksHighAndLow(t *testing.T) {
 	if AdapterLUID(0x11, 0x22) != 0x2200000011 {
 		t.Fatalf("packed LUID = %#x", AdapterLUID(0x11, 0x22))

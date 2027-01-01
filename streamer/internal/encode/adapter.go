@@ -157,6 +157,15 @@ func HasOtherAdapterHardware(cands []HWEncoderCandidate, captureLUID uint64) boo
 	return ok
 }
 
+// AssignMFTAdapterLUID prefers the LUID published on the MFT activate object.
+// When that attribute is missing, the adapter used for MFTEnum2 is the match key.
+func AssignMFTAdapterLUID(attrLUID, enumLUID uint64) uint64 {
+	if attrLUID != 0 {
+		return attrLUID
+	}
+	return enumLUID
+}
+
 // AdapterLUID packs a Windows LUID into a uint64.
 func AdapterLUID(low uint32, high int32) uint64 {
 	return uint64(low) | uint64(uint32(high))<<32

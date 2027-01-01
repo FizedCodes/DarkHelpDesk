@@ -1610,21 +1610,39 @@ func (s *Server) activeMonitorPtr() *int {
 }
 
 func (s *Server) fpsCapMap() map[string]int {
+	var monitors []protocol.Monitor
+	if s.cap != nil {
+		monitors = s.cap.Monitors()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := map[string]int{}
 	for index, cap := range s.fpsCap {
 		out[itoa(index)] = cap
 	}
+	for index, mon := range monitors {
+		if cap, ok := s.fpsCap[index]; ok && mon.ID != "" {
+			out[mon.ID] = cap
+		}
+	}
 	return out
 }
 
 func (s *Server) idleMap() map[string]bool {
+	var monitors []protocol.Monitor
+	if s.cap != nil {
+		monitors = s.cap.Monitors()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := map[string]bool{}
 	for index, idle := range s.idleMon {
 		out[itoa(index)] = idle
+	}
+	for index, mon := range monitors {
+		if idle, ok := s.idleMon[index]; ok && mon.ID != "" {
+			out[mon.ID] = idle
+		}
 	}
 	return out
 }
@@ -2021,6 +2039,10 @@ func (s *Server) EncodePath() string {
 }
 
 func (s *Server) monitorPathMap() map[string]string {
+	var monitors []protocol.Monitor
+	if s.cap != nil {
+		monitors = s.cap.Monitors()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := map[string]string{}
@@ -2046,6 +2068,11 @@ func (s *Server) monitorPathMap() map[string]string {
 			path = encode.PendingPath
 		}
 		out[itoa(index)] = path
+	}
+	for index, mon := range monitors {
+		if path, ok := out[itoa(index)]; ok && mon.ID != "" {
+			out[mon.ID] = path
+		}
 	}
 	return out
 }
@@ -2273,6 +2300,10 @@ func (s *Server) attachDiag(msg *protocol.Message) {
 		return
 	}
 	msg.CapturePath = s.CapturePath()
+	var monitors []protocol.Monitor
+	if s.cap != nil {
+		monitors = s.cap.Monitors()
+	}
 	now := time.Now()
 	s.mu.Lock()
 	elapsed := now.Sub(s.statsAt)
@@ -2303,11 +2334,15 @@ func (s *Server) attachDiag(msg *protocol.Message) {
 			}
 		}
 		key := itoa(index)
-		stats[key] = map[string]any{
+		row := map[string]any{
 			"fps": snap.FPS, "bitrateKbps": snap.BitrateKbps, "idle": snap.Idle,
 			"encoder": snap.Encoder, "convertPath": snap.ConvertPath,
 			"fallbackReason": s.fallbackReason[index], "shareMs": snap.ShareMs,
 			"adapterVendor": s.monitorVendor[index],
+		}
+		stats[key] = row
+		if index >= 0 && index < len(monitors) && monitors[index].ID != "" {
+			stats[monitors[index].ID] = row
 		}
 		diagMap[key] = snap
 		sentFPS += snap.FPS

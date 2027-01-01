@@ -802,47 +802,9 @@ func (e *mfEncoder) encodeNV12(nv12 []byte, key bool) ([]byte, error) {
 }
 
 func (e *mfEncoder) activateHardwareH264() (uintptr, error) {
-	mfplat := windows.NewLazySystemDLL("mfplat.dll")
-	enum := mfplat.NewProc("MFTEnumEx")
-	if err := enum.Find(); err != nil {
+	heldActs, cands, err := enumerateHardwareH264()
+	if err != nil {
 		return 0, err
-	}
-	category := guidMFTCategoryVideoEncoder
-	outInfo := mftRegisterTypeInfo{Major: guidMFMediaTypeVideo, Sub: guidMFVideoFormatH264}
-	var activates uintptr
-	var count uint32
-	hr, _, _ := enum.Call(
-		uintptr(unsafe.Pointer(&category)),
-		mftEnumFlagHardware|mftEnumFlagSortAndFilter,
-		0,
-		uintptr(unsafe.Pointer(&outInfo)),
-		uintptr(unsafe.Pointer(&activates)),
-		uintptr(unsafe.Pointer(&count)),
-	)
-	if hr != 0 || count == 0 || activates == 0 {
-		return 0, fmt.Errorf("no hardware H.264 MFT")
-	}
-	defer coTaskMemFree(activates)
-	ptrs := unsafe.Slice((*uintptr)(winptr.FromUintptr(activates)), count)
-	type held struct {
-		act  uintptr
-		cand HWEncoderCandidate
-	}
-	heldActs := make([]held, 0, count)
-	cands := make([]HWEncoderCandidate, 0, count)
-	for i := uint32(0); i < count; i++ {
-		act := ptrs[i]
-		if act == 0 {
-			continue
-		}
-		luid := activateAdapterLUID(act)
-		cand := HWEncoderCandidate{Name: activateFriendlyName(act), AdapterLUID: luid, CLSID: activateCLSID(act), Driver: adapterDriverVersion(luid)}
-		heldActs = append(heldActs, held{act: act, cand: cand})
-		if Blacklisted(cand.AdapterLUID, cand.CLSID, cand.Driver) {
-			diag.Printf("encoder skip blacklisted MFT name=%q luid=%#x clsid=%s", cand.Name, cand.AdapterLUID, cand.CLSID)
-			continue
-		}
-		cands = append(cands, cand)
 	}
 	releaseHeld := func() {
 		for _, item := range heldActs {
@@ -887,9 +849,6 @@ func (e *mfEncoder) activateHardwareH264() (uintptr, error) {
 		releaseHeld()
 		return 0, fmt.Errorf("capture adapter not bound")
 	}
-	if ok {
-		diag.Printf("encoder select name=%q captureLUID=%#x mftLUID=%#x vendor=%#x reason=%s", chosen.Name, e.captureLUID, chosen.AdapterLUID, wantVendor, reason)
-	}
 	tryActivate := func(act uintptr, name string, luid uint64) (uintptr, bool) {
 		var transform uintptr
 		hr := comCall(act, 33, uintptr(unsafe.Pointer(&iidIMFTransform)), uintptr(unsafe.Pointer(&transform)))
@@ -916,6 +875,11 @@ func (e *mfEncoder) activateHardwareH264() (uintptr, error) {
 		}
 		e.mftCLSID = activateCLSID(act)
 		e.driverVersion = adapterDriverVersion(e.encoderLUID)
+		deviceLUID := uint64(0)
+		if e.d3dDevice != 0 {
+			deviceLUID = deviceAdapterLUID(e.d3dDevice)
+		}
+		diag.Printf("encoder select name=%q captureLUID=%#x mftLUID=%#x deviceLUID=%#x vendor=%#x reason=%s", name, e.captureLUID, e.encoderLUID, deviceLUID, wantVendor, reason)
 		return transform, true
 	}
 	if ok {
@@ -950,6 +914,196 @@ func (e *mfEncoder) activateHardwareH264() (uintptr, error) {
 	}
 	releaseHeld()
 	return 0, fmt.Errorf("hardware H.264 activate failed")
+}
+
+type heldHardwareMFT struct {
+	act  uintptr
+	cand HWEncoderCandidate
+}
+
+func enumerateHardwareH264() ([]heldHardwareMFT, []HWEncoderCandidate, error) {
+	heldActs := make([]heldHardwareMFT, 0, 4)
+	cands := make([]HWEncoderCandidate, 0, 4)
+	seen := map[string]bool{}
+	add := func(act uintptr, enumLUID uint64, vendor uint32) {
+		if act == 0 {
+			return
+		}
+		name := activateFriendlyName(act)
+		attr := activateAdapterLUID(act)
+		luid := AssignMFTAdapterLUID(attr, enumLUID)
+		if attr == 0 && enumLUID != 0 && vendor != 0 {
+			want := vendorFromAdapter(vendor)
+			got := EncoderVendor(name)
+			if want != encoderVendorOther && got != encoderVendorOther && got != want {
+				// MFTEnum2 ignored the adapter filter. Do not stamp this MFT
+				// with an adapter it does not belong to.
+				release(act)
+				return
+			}
+		}
+		key := name + "|" + activateCLSID(act) + "|" + formatLUID(luid)
+		if seen[key] {
+			release(act)
+			return
+		}
+		seen[key] = true
+		if vendor == 0 {
+			switch EncoderVendor(name) {
+			case encoderVendorNVENC:
+				vendor = 0x10DE
+			case encoderVendorAMF:
+				vendor = 0x1002
+			case encoderVendorQSV:
+				vendor = 0x8086
+			}
+		}
+		cand := HWEncoderCandidate{Name: name, AdapterLUID: luid, VendorID: vendor, CLSID: activateCLSID(act), Driver: adapterDriverVersion(luid)}
+		heldActs = append(heldActs, heldHardwareMFT{act: act, cand: cand})
+		if Blacklisted(cand.AdapterLUID, cand.CLSID, cand.Driver) {
+			diag.Printf("encoder skip blacklisted MFT name=%q luid=%#x clsid=%s", cand.Name, cand.AdapterLUID, cand.CLSID)
+			return
+		}
+		cands = append(cands, cand)
+	}
+
+	adapters := listDXGIAdapters()
+	enumerated := false
+	for _, adapter := range adapters {
+		if adapter.LUID == 0 || adapter.Software || adapter.Virtual {
+			continue
+		}
+		acts, err := enumHardwareH264OnAdapter(adapter.LUID)
+		if err != nil {
+			continue
+		}
+		enumerated = true
+		for _, act := range acts {
+			add(act, adapter.LUID, adapter.Vendor)
+		}
+	}
+	if !enumerated || len(heldActs) == 0 {
+		acts, err := enumHardwareH264OnAdapter(0)
+		if err != nil && len(heldActs) == 0 {
+			return nil, nil, err
+		}
+		for _, act := range acts {
+			add(act, 0, 0)
+		}
+	}
+	if len(heldActs) == 0 {
+		return nil, nil, fmt.Errorf("no hardware H.264 MFT")
+	}
+	fillMissingMFTLUIDs(heldActs, cands, adapters)
+	return heldActs, cands, nil
+}
+
+func fillMissingMFTLUIDs(held []heldHardwareMFT, cands []HWEncoderCandidate, adapters []PhysicalAdapter) {
+	unique := map[uint32]uint64{}
+	count := map[uint32]int{}
+	for _, adapter := range adapters {
+		if adapter.LUID == 0 || adapter.Software || adapter.Virtual || adapter.Vendor == 0 {
+			continue
+		}
+		count[adapter.Vendor]++
+		unique[adapter.Vendor] = adapter.LUID
+	}
+	assign := func(cand *HWEncoderCandidate) {
+		if cand.AdapterLUID != 0 {
+			return
+		}
+		vendor := cand.VendorID
+		if vendor == 0 {
+			switch EncoderVendor(cand.Name) {
+			case encoderVendorNVENC:
+				vendor = 0x10DE
+			case encoderVendorQSV:
+				vendor = 0x8086
+			case encoderVendorAMF:
+				vendor = 0x1002
+			}
+		}
+		if count[vendor] == 1 {
+			cand.AdapterLUID = unique[vendor]
+			cand.VendorID = vendor
+			cand.Driver = adapterDriverVersion(cand.AdapterLUID)
+		}
+	}
+	for i := range held {
+		assign(&held[i].cand)
+	}
+	for i := range cands {
+		assign(&cands[i])
+	}
+}
+
+func formatLUID(luid uint64) string {
+	return fmt.Sprintf("%x", luid)
+}
+
+func enumHardwareH264OnAdapter(adapterLUID uint64) ([]uintptr, error) {
+	mfplat := windows.NewLazySystemDLL("mfplat.dll")
+	category := guidMFTCategoryVideoEncoder
+	outInfo := mftRegisterTypeInfo{Major: guidMFMediaTypeVideo, Sub: guidMFVideoFormatH264}
+	var attrs uintptr
+	if adapterLUID != 0 {
+		if err := mfCreateAttributes(&attrs); err != nil {
+			return nil, err
+		}
+		defer release(attrs)
+		setUINT64(attrs, guidMFTEnumAdapterLUID, adapterLUID)
+	}
+	var activates uintptr
+	var count uint32
+	var hr uintptr
+	if enum2 := mfplat.NewProc("MFTEnum2"); enum2.Find() == nil {
+		hr, _, _ = enum2.Call(
+			uintptr(unsafe.Pointer(&category)),
+			mftEnumFlagHardware|mftEnumFlagSortAndFilter,
+			0,
+			uintptr(unsafe.Pointer(&outInfo)),
+			attrs,
+			uintptr(unsafe.Pointer(&activates)),
+			uintptr(unsafe.Pointer(&count)),
+		)
+	} else {
+		enum := mfplat.NewProc("MFTEnumEx")
+		if err := enum.Find(); err != nil {
+			return nil, err
+		}
+		hr, _, _ = enum.Call(
+			uintptr(unsafe.Pointer(&category)),
+			mftEnumFlagHardware|mftEnumFlagSortAndFilter,
+			0,
+			uintptr(unsafe.Pointer(&outInfo)),
+			uintptr(unsafe.Pointer(&activates)),
+			uintptr(unsafe.Pointer(&count)),
+		)
+	}
+	if hr != 0 || count == 0 || activates == 0 {
+		return nil, fmt.Errorf("no hardware H.264 MFT")
+	}
+	defer coTaskMemFree(activates)
+	ptrs := unsafe.Slice((*uintptr)(winptr.FromUintptr(activates)), count)
+	out := make([]uintptr, 0, count)
+	for i := uint32(0); i < count; i++ {
+		if ptrs[i] != 0 {
+			out = append(out, ptrs[i])
+		}
+	}
+	return out, nil
+}
+
+func mfCreateAttributes(out *uintptr) error {
+	proc := windows.NewLazySystemDLL("mfplat.dll").NewProc("MFCreateAttributes")
+	if err := proc.Find(); err != nil {
+		return err
+	}
+	hr, _, _ := proc.Call(uintptr(unsafe.Pointer(out)), 1)
+	if hr != 0 || out == nil || *out == 0 {
+		return fmt.Errorf("MFCreateAttributes 0x%x", hr)
+	}
+	return nil
 }
 
 func activateAdapterLUID(act uintptr) uint64 {
