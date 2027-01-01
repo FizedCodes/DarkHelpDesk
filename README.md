@@ -14,6 +14,7 @@ This is a local code-only application. Do not publish it to a public web host.
 - Live tail of `live-session.log` and a file browser for per-friend session archives
 - Optional dashboard PIN, localhost bind by default, and Windows helper scripts
 - Direct native Windows ZeroTier SSH to `10.241.x.x:22` by default, with optional custom SOCKS5
+- DarkHelpDesk Companion (DC2) on friend PCs: a visible boot service that keeps Lab reachable over a DDNS reverse-SSH tunnel when Tailscale and ZeroTier are down
 - On-demand Remote Desktop with WebRTC (default, video + audio mixer) and SSH-tunneled VNC/`noVNC` fallback
 - SFTP file browser plus a one-level TreeSize Lite scanner and Quick Bloat Check
 - Processes tab: silent live process table (CPU, RAM, GPU, disk impact, executable path), Show in Files, and guarded Kill
@@ -53,6 +54,11 @@ Important `.env` values:
 | `TUNNEL_PORT_START` | `18080` | First local port used by LAN tunnels. |
 | `TUNNEL_PORT_END` | `18180` | Last local port used by LAN tunnels. |
 | `TUNNEL_IDLE_MS` | `600000` | Close an idle LAN tunnel after this many milliseconds. |
+| `DC2_DDNS_HOST` | `ho44746.glddns.com` | Public DDNS name friend PCs use for the reverse-SSH fallback. |
+| `DC2_DDNS_PORT` | `47822` | Hardened Lab OpenSSH port forwarded by the router. |
+| `DC2_LAB_TAILSCALE_HOST` | `lab.mouse-rudd.ts.net` | First mesh probe target from the companion. |
+| `DC2_LAB_ZEROTIER_IP` | empty | Lab ZeroTier IP used as the second mesh probe. |
+| `DC2_LAB_HOST_KEY` | empty | Lab OpenSSH host public key pin. Required before generating DC2 installers. |
 
 `config/hosts.json` is gitignored. Each host stores a friendly name, hostname, ZeroTier IP, SSH username, SSH port, path to the private key **on Lab**, and notes.
 
@@ -118,6 +124,20 @@ On each friend PC:
 Screenshots and visible actions create a one-shot interactive scheduled task so the work runs on the logged-on desktop. The SSH account needs permission to register and delete those tasks. Silent tasks (screenshots, monitor detection) start PowerShell through a windowless host (`wscript.exe` with window style 0, or `conhost.exe --headless` when Windows Script Host is disabled), so no console flashes. After screenshots, DarkHelpDesk stops and deletes the task and `C:\Windows\Temp\dt-cap`, retrying over a fresh SSH session if the first one dropped. A visible action opens a titled CMD/PowerShell window showing each step, closes it 10 seconds after finishing, then deletes the task and `C:\Windows\Temp\dt-act` (hard limit: 60 minutes). Everything else (diagnostics, TreeSize Lite, Network Check, Processes) runs directly in the SSH session, which has no desktop, so it cannot show windows, UAC prompts, or toasts.
 
 Windows OpenSSH runs every command through `cmd.exe /c`, which rejects command lines over 8,191 characters ("The command line is too long."). So DarkHelpDesk never puts a script on the command line. Each run starts the same short `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -OutputFormat Text -EncodedCommand …` loader (under 500 characters), streams the real script as base64 over the SSH channel's stdin, then sends EOF. The loader reads stdin and runs it as one script block. This works the same whether the PC's default OpenSSH shell is `cmd.exe` or PowerShell, keeps multi-line scripts and exit codes intact, and writes no script file to the PC. Any command line longer than 8,000 characters is refused before it is sent.
+
+## DarkHelpDesk Companion (DC2)
+
+DC2 is a visible Windows service on each friend PC (`DHDCompanionDC2` / **DarkHelpDesk Companion (DC2)**). It starts at boot, survives closing the dashboard app, and checks Lab every 2 minutes. If Tailscale and ZeroTier cannot reach Lab, it opens an outbound reverse-SSH tunnel to the DDNS endpoint and tears that tunnel down after the mesh recovers.
+
+Build the companion on Lab:
+
+```bash
+./scripts/build-dc2-companion.sh
+```
+
+Then use **Install DarkHelpDesk Companion (DC2)** on a Fleet card. Copy the zip to the friend PC and double-click `Install-DarkHelpDesk-Companion-DC2.bat`. A confirmation dialog appears first. **Uninstall DC2** downloads the matching uninstaller.
+
+Operator router, Lab sshd, and firewall settings are in `docs/DC2-DDNS-FAILOVER.md`. Live reverse-tunnel testing against Lab/DDNS needs that operator setup.
 
 ## Portable WebRTC streamer for Remote Desktop
 
@@ -225,4 +245,4 @@ You can also run custom PowerShell. The remote window prints each step and close
 npm test
 ```
 
-The suite covers host config CRUD/validation, live-log formatting and archiving, archive path-traversal protection and cleanup, Lab SOCKS5 route planning, SSH-banner probes with TCP RTT latency, Low-Data Mode defaults, the main API endpoints, SFTP path validation, physical monitor sorting, log colorizer parsing, SSH KEX exclusion, SOCKS5 socket handoff, target PC firewall setup, network verdicts, tunnel lifecycle/cleanup, Remote Desktop / Files / Network / LAN Tunnel routes, the tunnel reverse proxy, the SOCKS5 dialer, scan/VNC progress, and ZeroTier discovery.
+The suite covers host config CRUD/validation, live-log formatting and archiving, archive path-traversal protection and cleanup, Lab SOCKS5 route planning, SSH-banner probes with TCP RTT latency, Low-Data Mode defaults, the main API endpoints, SFTP path validation, physical monitor sorting, log colorizer parsing, SSH KEX exclusion, SOCKS5 socket handoff, target PC firewall setup, network verdicts, tunnel lifecycle/cleanup, Remote Desktop / Files / Network / LAN Tunnel routes, the tunnel reverse proxy, the SOCKS5 dialer, scan/VNC progress, ZeroTier discovery, and DC2 installer/registry plus mesh-to-DDNS probe failover. Companion health-state, installer-plan, and host-key pin tests live in `companion/` (`go test ./...`).

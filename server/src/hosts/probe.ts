@@ -3,7 +3,11 @@ import type { DashboardStore } from "../dashboard/store.js";
 import { icmpPing, reachabilityProbe } from "../ssh/reachability.js";
 import { socks5Connect } from "../ssh/socks.js";
 import { attemptLabel, planRoutes } from "../ssh/routes.js";
-import type { FriendHost, HostStatus, Socks5Prefs } from "../types.js";
+import type { FriendHost, HostPathKind, HostStatus, Socks5Prefs } from "../types.js";
+
+export interface Dc2ProbeTarget {
+  reverseSshPort: number;
+}
 
 export function tcpProbe(host: string, port: number, timeoutMs: number): Promise<{ online: boolean; latencyMs: number | null; error: string | null }> {
   return new Promise((resolve) => {
@@ -136,7 +140,12 @@ export class ProbeService {
     private readonly dashboard: DashboardStore,
     private liveSsh: ((hostId: string) => boolean) | null = null,
     private ping: typeof icmpPing = icmpPing,
+    private dc2Lookup: ((hostId: string) => Promise<Dc2ProbeTarget | null>) | null = null,
   ) {}
+
+  setDc2Lookup(lookup: (hostId: string) => Promise<Dc2ProbeTarget | null>): void {
+    this.dc2Lookup = lookup;
+  }
 
   setLiveSshCheck(check: (hostId: string) => boolean): void {
     this.liveSsh = check;
@@ -162,6 +171,7 @@ export class ProbeService {
       routeMode: "lab",
       locked: previous.locked ?? null,
       lockStateChangedAt: previous.lockStateChangedAt,
+      pathKind: previous.pathKind ?? "mesh",
     });
   }
 
@@ -193,6 +203,7 @@ export class ProbeService {
         activeRouteLabel: null,
         routeMode: "lab",
         locked: null,
+        pathKind: null,
       }
     );
   }
@@ -226,6 +237,7 @@ export class ProbeService {
         activeRoute: null,
         activeRouteLabel: null,
         routeMode: "lab",
+        pathKind: null,
       });
       this.statuses.set(host.id, status);
       return status;
@@ -243,6 +255,7 @@ export class ProbeService {
         activeRoute: previous.activeRoute ?? "lab",
         activeRouteLabel: previous.activeRouteLabel ?? "Direct",
         routeMode: "lab",
+        pathKind: previous.pathKind ?? "mesh",
       });
       this.statuses.set(host.id, status);
       return status;
@@ -265,6 +278,7 @@ export class ProbeService {
           activeRoute: attempt.id,
           activeRouteLabel: attemptLabel(attempt),
           routeMode: "lab",
+          pathKind: "mesh",
         });
         this.statuses.set(host.id, status);
         return status;
@@ -274,6 +288,29 @@ export class ProbeService {
           ? `SOCKS5 ${attempt.socks5.host}:${attempt.socks5.port} → ${attempt.endpoint.host}:${attempt.endpoint.port}: ${result.error ?? "unreachable"}`
           : `Direct ${attempt.endpoint.host}:${attempt.endpoint.port}: ${result.error ?? "unreachable"}`,
       );
+    }
+
+    const dc2 = this.dc2Lookup ? await this.dc2Lookup(host.id) : null;
+    if (dc2?.reverseSshPort) {
+      const fallback = await sshBannerProbe("127.0.0.1", dc2.reverseSshPort, this.timeoutMs);
+      if (fallback.online) {
+        this.failStreak.set(host.id, 0);
+        const status: HostStatus = {
+          hostId: host.id,
+          online: true,
+          lastSeen: now,
+          lastChecked: now,
+          latencyMs: fallback.latencyMs,
+          error: null,
+          activeRoute: "lab",
+          activeRouteLabel: "DDNS fallback",
+          routeMode: "lab",
+          pathKind: "ddns-fallback" satisfies HostPathKind,
+        };
+        this.statuses.set(host.id, status);
+        return status;
+      }
+      errors.push(`DDNS fallback 127.0.0.1:${dc2.reverseSshPort}: ${fallback.error ?? "unreachable"}`);
     }
 
     const streak = (this.failStreak.get(host.id) ?? 0) + 1;
@@ -300,6 +337,7 @@ export class ProbeService {
       activeRoute: null,
       activeRouteLabel: null,
       routeMode: "lab",
+      pathKind: null,
     });
     this.statuses.set(host.id, status);
     return status;

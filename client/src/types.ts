@@ -9,6 +9,8 @@ export interface RouteEndpoint {
   port: number;
 }
 
+export type HostPathKind = "mesh" | "ddns-fallback";
+
 export interface HostStatus {
   hostId: string;
   online: boolean;
@@ -22,6 +24,7 @@ export interface HostStatus {
   locked?: boolean | null;
   lockStateChangedAt?: string;
   leakWarning?: { owned: number; old: number; at: string } | null;
+  pathKind?: HostPathKind | null;
 }
 
 export interface FriendHost {
@@ -45,6 +48,11 @@ export interface FriendHost {
   autoFailover: boolean;
   hidden?: boolean;
   status?: HostStatus;
+  dc2?: {
+    provisioned: boolean;
+    reverseSshPort: number | null;
+    lastBundleAt: string | null;
+  };
 }
 
 export interface HostInput {
@@ -156,6 +164,15 @@ export interface AppSettings {
   vncToolsReady: boolean;
   webrtcToolsDir: string;
   webrtcToolsReady: boolean;
+  dc2ToolsDir: string;
+  dc2ToolsReady: boolean;
+  dc2DdnsHost: string;
+  dc2DdnsPort: number;
+  dc2LabZeroTierIp: string;
+  dc2LabTailscaleHost: string;
+  dc2LabProbePort: number;
+  dc2LabHostKeyConfigured: boolean;
+  dc2SshUser: string;
   tunnelPortStart: number;
   tunnelPortEnd: number;
   socks5Enabled: boolean;

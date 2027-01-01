@@ -32,6 +32,16 @@ export async function makeTempEnv(overrides: Partial<EnvConfig> = {}): Promise<{
     serverToolsPath: path.join(dir, "server-tools.json"),
     screenshotCacheDir: path.join(dir, "logs", ".cache", "screenshots"),
     ztSocksContainer: "zerotier-socks5",
+    dc2ToolsDir: path.join(dir, "dc2"),
+    dc2RegistryPath: path.join(dir, "dc2-registry.json"),
+    dc2DdnsHost: "ho44746.glddns.com",
+    dc2DdnsPort: 47822,
+    dc2LabZeroTierIp: "10.241.0.2",
+    dc2LabTailscaleHost: "lab.mouse-rudd.ts.net",
+    dc2LabProbePort: 3844,
+    dc2LabHostKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeKeyForTestsOnly000000000000 lab",
+    dc2SshUser: "dhd-dc2",
+    dc2ReversePortStart: 23000,
     ...overrides,
   };
   const ctx = await createContext(env);

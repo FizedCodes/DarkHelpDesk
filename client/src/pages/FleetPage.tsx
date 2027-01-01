@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { api, archiveRawUrl, openEventSource } from "../api";
+import { api, archiveRawUrl, downloadPost, openEventSource } from "../api";
 import { ActionDrawer } from "../components/ActionDrawer";
 import { useConfirm } from "../components/ConfirmDialog";
 import { HostForm } from "../components/HostForm";
@@ -270,6 +270,46 @@ export function FleetPage() {
             </div>
           </div>
           <div className="flex flex-wrap gap-2">
+            <button
+              className="btn btn-accent"
+              onClick={() => {
+                void confirm({
+                  title: `Install DarkHelpDesk Companion (DC2) for ${active.name}?`,
+                  message:
+                    "This downloads a per-PC installer bundle. Copy it to the selected PC and double-click Install-DarkHelpDesk-Companion-DC2.bat. The companion stays installed if the DarkHelpDesk app is closed, and opens a DDNS reverse-SSH tunnel only when Tailscale and ZeroTier cannot reach Lab.",
+                  target: `${active.name} · ${active.hostname}`,
+                  confirmLabel: "Download DC2 Installer",
+                }).then((ok) => {
+                  if (ok) {
+                    void downloadPost(`/api/hosts/${active.id}/dc2/installer`, `DarkHelpDesk-Companion-DC2-${active.hostname}.zip`).catch((err) =>
+                      setError(err instanceof Error ? err.message : String(err)),
+                    );
+                  }
+                });
+              }}
+            >
+              Install DarkHelpDesk Companion (DC2)
+            </button>
+            <button
+              className="btn"
+              onClick={() => {
+                void confirm({
+                  title: `Uninstall DarkHelpDesk Companion (DC2) from ${active.name}?`,
+                  message:
+                    "This downloads the uninstaller bundle. Run Uninstall-DarkHelpDesk-Companion-DC2.bat on the selected PC to remove the visible DHDCompanionDC2 service, watchdog task, keys, and files.",
+                  target: `${active.name} · ${active.hostname}`,
+                  confirmLabel: "Download DC2 Uninstaller",
+                }).then((ok) => {
+                  if (ok) {
+                    void downloadPost(`/api/hosts/${active.id}/dc2/uninstaller`, `DarkHelpDesk-Companion-DC2-Uninstall-${active.hostname}.zip`).catch(
+                      (err) => setError(err instanceof Error ? err.message : String(err)),
+                    );
+                  }
+                });
+              }}
+            >
+              Uninstall DC2
+            </button>
             <button className="btn btn-accent" onClick={() => void startScan(active)}>
               Silent Scan
             </button>
@@ -389,6 +429,9 @@ export function FleetPage() {
                         </span>
                       ) : null;
                     })()}
+                    {host.status?.pathKind === "ddns-fallback" ? <span className="badge">DDNS fallback</span> : null}
+                    {host.status?.pathKind === "mesh" ? <span className="badge">Mesh</span> : null}
+                    {host.dc2?.provisioned ? <span className="badge">DC2 ready</span> : null}
                     {devices[host.id]?.lidClosed === true ? <span className="badge">Lid Closed</span> : null}
                     {devices[host.id]?.displayOff === true && devices[host.id]?.lidClosed !== true ? <span className="badge">Display Off</span> : null}
                   </div>
@@ -400,6 +443,26 @@ export function FleetPage() {
                   {host.notes ? <div>Notes: {host.notes}</div> : null}
                 </div>
                 <div className="mt-4 flex flex-wrap gap-2" onClick={(e) => e.stopPropagation()}>
+                  <button
+                    className="btn"
+                    onClick={() => {
+                      void downloadPost(`/api/hosts/${host.id}/dc2/installer`, `DarkHelpDesk-Companion-DC2-${host.hostname}.zip`).catch((err) =>
+                        setError(err instanceof Error ? err.message : String(err)),
+                      );
+                    }}
+                  >
+                    Install DarkHelpDesk Companion (DC2)
+                  </button>
+                  <button
+                    className="btn"
+                    onClick={() => {
+                      void downloadPost(`/api/hosts/${host.id}/dc2/uninstaller`, `DarkHelpDesk-Companion-DC2-Uninstall-${host.hostname}.zip`).catch(
+                        (err) => setError(err instanceof Error ? err.message : String(err)),
+                      );
+                    }}
+                  >
+                    Uninstall DC2
+                  </button>
                   <button className="btn" onClick={() => setEditing(host)}>
                     Edit
                   </button>

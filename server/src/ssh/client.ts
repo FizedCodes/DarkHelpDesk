@@ -251,6 +251,10 @@ export const SSH_POOL_IDLE_MS = 30_000;
 export const SSH_KEEPALIVE_INTERVAL_MS = 10_000;
 export const SSH_KEEPALIVE_COUNT_MAX = 6;
 
+export interface Dc2SshTarget {
+  reverseSshPort: number;
+}
+
 export class SshGateway {
   private readonly pool = new Map<string, PooledSsh[]>();
   private readonly pending = new Map<string, Promise<PooledSsh>>();
@@ -289,7 +293,12 @@ export class SshGateway {
     private readonly probeTimeoutMs: number,
     private readonly connectTimeoutMs = 15000,
     private readonly poolIdleMs = SSH_POOL_IDLE_MS,
+    private dc2Lookup: ((hostId: string) => Promise<Dc2SshTarget | null>) | null = null,
   ) {}
+
+  setDc2Lookup(lookup: (hostId: string) => Promise<Dc2SshTarget | null>): void {
+    this.dc2Lookup = lookup;
+  }
 
   plan(host: FriendHost) {
     return planRoutes(host, this.dashboard.getRoute(), this.dashboard.getSocks5());
@@ -311,6 +320,12 @@ export class SshGateway {
       const probe = await probeAttempt(attempt, this.probeTimeoutMs);
       if (probe.online) return attempt;
       errors.push(`${describeAttempt(attempt)} (${probe.error ?? "unreachable"})`);
+    }
+    const fallback = await this.dc2Attempt(host);
+    if (fallback) {
+      const probe = await probeAttempt(fallback, this.probeTimeoutMs);
+      if (probe.online) return fallback;
+      errors.push(`${describeAttempt(fallback)} (${probe.error ?? "unreachable"})`);
     }
     throw new SshError(`No SSH route reachable for ${host.name}: ${errors.join("; ")}`);
   }
@@ -342,7 +357,38 @@ export class SshGateway {
         errors.push(`${describeAttempt(attempt)} SSH failed: ${message}`);
       }
     }
+    const fallback = await this.dc2Attempt(host);
+    if (fallback) {
+      const probe = await probeAttempt(fallback, this.probeTimeoutMs);
+      if (!probe.online) {
+        errors.push(`${describeAttempt(fallback)} unreachable: ${probe.error ?? "TCP probe failed"}`);
+      } else {
+        try {
+          const conn = await connectAttempt(fallback, host.sshUsername, key, this.connectTimeoutMs, onProgress);
+          return {
+            conn,
+            route: fallback.id,
+            endpointHost: fallback.endpoint.host,
+            endpointPort: fallback.endpoint.port,
+          };
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          errors.push(`${describeAttempt(fallback)} SSH failed: ${message}`);
+        }
+      }
+    }
     throw new SshError(`Unable to open SSH session to ${host.name}: ${errors.join("; ")}`);
+  }
+
+  private async dc2Attempt(host: FriendHost): Promise<RouteAttempt | null> {
+    if (!this.dc2Lookup) return null;
+    const target = await this.dc2Lookup(host.id);
+    if (!target?.reverseSshPort) return null;
+    return {
+      id: "lab",
+      endpoint: { host: "127.0.0.1", port: target.reverseSshPort },
+      via: "ddns-fallback",
+    };
   }
 
   async withSsh<T>(host: FriendHost, fn: (conn: Client, route: SshRouteId) => Promise<T>, options: WithSshOptions = {}): Promise<T> {
@@ -1127,6 +1173,9 @@ export function describeAttempt(attempt: RouteAttempt): string {
   if (attempt.socks5?.enabled) {
     return `SOCKS5 ${attempt.socks5.host}:${attempt.socks5.port} → ${attempt.endpoint.host}:${attempt.endpoint.port}`;
   }
+  if (attempt.via === "ddns-fallback") {
+    return `DDNS fallback ${attempt.endpoint.host}:${attempt.endpoint.port}`;
+  }
   return `Direct ${attempt.endpoint.host}:${attempt.endpoint.port}`;
 }
 
@@ -1137,6 +1186,11 @@ export async function probeAttempt(
   const { reachabilityProbe } = await import("./reachability.js");
   if (attempt.socks5?.enabled) {
     return sshBannerProbe(attempt.endpoint.host, attempt.endpoint.port, timeoutMs, attempt.socks5);
+  }
+  // Reverse-tunnel endpoints live on Lab loopback. ICMP to 127.0.0.1 would
+  // succeed even when the friend's DDNS tunnel is down, so require an SSH banner.
+  if (attempt.via === "ddns-fallback") {
+    return sshBannerProbe(attempt.endpoint.host, attempt.endpoint.port, timeoutMs);
   }
   return reachabilityProbe(attempt.endpoint.host, attempt.endpoint.port, timeoutMs);
 }

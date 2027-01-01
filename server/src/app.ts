@@ -39,6 +39,13 @@ import type { EnvConfig, FriendHost, SshRouteMode } from "./types.js";
 import { discoverLan, type LanDiscoveryResult } from "./lanDiscovery.js";
 import { noteLanConnection } from "./lanExpiry.js";
 import { registerLanRoutes } from "./lanRoutes.js";
+import { projectRoot } from "./env.js";
+import { Dc2Registry } from "./dc2/registry.js";
+import { buildInstallerBundle, buildUninstallBundle, resolveDc2Paths } from "./dc2/bundle.js";
+import { readLabHostPublicKey } from "./dc2/hostkey.js";
+import { looksLikeOpenSshPublicKey } from "./dc2/keys.js";
+import { labSshdSnippet, operatorChecklist } from "./dc2/sshd.js";
+import fsPromises from "node:fs/promises";
 
 export interface AppContext {
   env: EnvConfig;
@@ -57,6 +64,7 @@ export interface AppContext {
   inflight: Map<string, Promise<unknown>>;
   discoverLan: (hosts: FriendHost[]) => Promise<LanDiscoveryResult>;
   onboardExec?: (target: { host: string; port: number; username: string }, script: string) => Promise<{ stdout: string }>;
+  dc2: Dc2Registry;
 }
 
 export async function createContext(env: EnvConfig): Promise<AppContext> {
@@ -73,11 +81,33 @@ export async function createContext(env: EnvConfig): Promise<AppContext> {
   const probes = new ProbeService(env.probeTimeoutMs, env.probeIntervalMs, () => hosts.list(), dashboard);
   const jobs = new JobStore();
   const auth = new AuthService(env.dashboardPin, env.sessionSecret);
+  const dc2 = new Dc2Registry(env.dc2RegistryPath, env.dc2ReversePortStart);
   const ssh = new SshGateway(dashboard, env.probeTimeoutMs);
   ssh.setOnConnected((host, conn) => {
     void noteLanConnection(host, conn, hosts);
   });
+  const dc2Lookup = async (hostId: string) => {
+    const record = await dc2.get(hostId);
+    return record ? { reverseSshPort: record.reverseSshPort } : null;
+  };
+  ssh.setDc2Lookup(dc2Lookup);
+  probes.setDc2Lookup(dc2Lookup);
   probes.setLiveSshCheck((hostId) => ssh.hasLiveConnection(hostId));
+  if (!dashboard.getDc2().labHostKey) {
+    const detected = await readLabHostPublicKey(env.dc2LabHostKey);
+    if (detected) await dashboard.setDc2({ labHostKey: detected });
+  }
+  if (env.dc2DdnsHost || env.dc2LabZeroTierIp) {
+    const current = dashboard.getDc2();
+    await dashboard.setDc2({
+      ddnsHost: current.ddnsHost || env.dc2DdnsHost,
+      ddnsPort: current.ddnsPort || env.dc2DdnsPort,
+      labZeroTierIp: current.labZeroTierIp || env.dc2LabZeroTierIp,
+      labTailscaleHost: current.labTailscaleHost || env.dc2LabTailscaleHost,
+      labProbePort: current.labProbePort || env.dc2LabProbePort,
+      sshUser: current.sshUser || env.dc2SshUser,
+    });
+  }
   const screenshots = new ScreenshotCache(env.screenshotCacheDir);
   await screenshots.ensure();
   const remote: RemoteServices = {
@@ -115,6 +145,7 @@ export async function createContext(env: EnvConfig): Promise<AppContext> {
     deviceCache: new Map(),
     inflight: new Map(),
     discoverLan: (known) => discoverLan(known),
+    dc2,
   };
 }
 
@@ -209,6 +240,15 @@ export function createApp(ctx: AppContext): express.Express {
         vncToolsReady: tools.ready,
         webrtcToolsDir: ctx.env.webrtcToolsDir,
         webrtcToolsReady: webrtcTools.ready,
+        dc2ToolsDir: ctx.env.dc2ToolsDir,
+        dc2ToolsReady: fs.existsSync(path.join(ctx.env.dc2ToolsDir, "dhd-dc2.exe")),
+        dc2DdnsHost: ctx.dashboard.getDc2().ddnsHost,
+        dc2DdnsPort: ctx.dashboard.getDc2().ddnsPort,
+        dc2LabZeroTierIp: ctx.dashboard.getDc2().labZeroTierIp,
+        dc2LabTailscaleHost: ctx.dashboard.getDc2().labTailscaleHost,
+        dc2LabProbePort: ctx.dashboard.getDc2().labProbePort,
+        dc2LabHostKeyConfigured: Boolean(ctx.dashboard.getDc2().labHostKey),
+        dc2SshUser: ctx.dashboard.getDc2().sshUser,
         tunnelPortStart: ctx.env.tunnelPortStart,
         tunnelPortEnd: ctx.env.tunnelPortEnd,
         socks5Enabled: ctx.dashboard.get().socks5Enabled,
@@ -340,14 +380,24 @@ export function createApp(ctx: AppContext): express.Express {
   app.get("/api/hosts", async (_req, res, next) => {
     try {
       const hosts = await ctx.hosts.list();
+      const dc2Hosts = await ctx.dc2.list();
+      const dc2ById = new Map(dc2Hosts.map((record) => [record.hostId, record]));
       res.json({
-        hosts: hosts.map((host) => ({
-          ...host,
-          status: {
-            ...ctx.probes.getStatus(host.id),
-            leakWarning: ctx.ssh.leakWarning(host.id) ?? null,
-          },
-        })),
+        hosts: hosts.map((host) => {
+          const record = dc2ById.get(host.id);
+          return {
+            ...host,
+            status: {
+              ...ctx.probes.getStatus(host.id),
+              leakWarning: ctx.ssh.leakWarning(host.id) ?? null,
+            },
+            dc2: {
+              provisioned: Boolean(record),
+              reverseSshPort: record?.reverseSshPort ?? null,
+              lastBundleAt: record?.lastBundleAt ?? null,
+            },
+          };
+        }),
       });
     } catch (err) {
       next(err);
@@ -377,6 +427,7 @@ export function createApp(ctx: AppContext): express.Express {
   app.delete("/api/hosts/:id", async (req, res, next) => {
     try {
       await ctx.hosts.remove(req.params.id);
+      await ctx.dc2.remove(req.params.id);
       res.json({ ok: true });
     } catch (err) {
       next(err);
@@ -737,6 +788,155 @@ export function createApp(ctx: AppContext): express.Express {
       res.sendFile(path.join(ctx.env.clientDist, "index.html"));
     });
   }
+
+  app.put("/api/settings/dc2", async (req, res, next) => {
+    try {
+      const body = req.body ?? {};
+      const patch: Record<string, unknown> = {};
+      if (typeof body.ddnsHost === "string" && body.ddnsHost.trim()) patch.ddnsHost = body.ddnsHost.trim();
+      if (body.ddnsPort !== undefined) {
+        const port = Number(body.ddnsPort);
+        if (!Number.isInteger(port) || port < 1 || port > 65535) {
+          res.status(400).json({ error: "ddnsPort must be between 1 and 65535" });
+          return;
+        }
+        patch.ddnsPort = port;
+      }
+      if (typeof body.labZeroTierIp === "string") patch.labZeroTierIp = body.labZeroTierIp.trim();
+      if (typeof body.labTailscaleHost === "string" && body.labTailscaleHost.trim()) {
+        patch.labTailscaleHost = body.labTailscaleHost.trim();
+      }
+      if (body.labProbePort !== undefined) {
+        const port = Number(body.labProbePort);
+        if (!Number.isInteger(port) || port < 1 || port > 65535) {
+          res.status(400).json({ error: "labProbePort must be between 1 and 65535" });
+          return;
+        }
+        patch.labProbePort = port;
+      }
+      if (typeof body.labHostKey === "string") {
+        const key = body.labHostKey.trim();
+        if (key && !looksLikeOpenSshPublicKey(key)) {
+          res.status(400).json({ error: "labHostKey must be an OpenSSH public key line" });
+          return;
+        }
+        patch.labHostKey = key;
+      }
+      if (typeof body.sshUser === "string" && body.sshUser.trim()) patch.sshUser = body.sshUser.trim();
+      const prefs = await ctx.dashboard.setDc2(patch);
+      res.json({
+        dc2DdnsHost: prefs.dc2DdnsHost,
+        dc2DdnsPort: prefs.dc2DdnsPort,
+        dc2LabZeroTierIp: prefs.dc2LabZeroTierIp,
+        dc2LabTailscaleHost: prefs.dc2LabTailscaleHost,
+        dc2LabProbePort: prefs.dc2LabProbePort,
+        dc2LabHostKeyConfigured: Boolean(prefs.dc2LabHostKey),
+        dc2SshUser: prefs.dc2SshUser,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get("/api/dc2", async (_req, res, next) => {
+    try {
+      const settings = ctx.dashboard.getDc2();
+      const records = await ctx.dc2.list();
+      const authorizedKeys = await ctx.dc2.authorizedKeysFile();
+      res.json({
+        settings: {
+          ...settings,
+          labHostKeyConfigured: Boolean(settings.labHostKey),
+          labHostKey: undefined,
+        },
+        hosts: records.map((record) => ({
+          hostId: record.hostId,
+          reverseSshPort: record.reverseSshPort,
+          reverseWebrtcPort: record.reverseWebrtcPort,
+          reverseVncPort: record.reverseVncPort,
+          publicKeyOpenSsh: record.publicKeyOpenSsh,
+          lastBundleAt: record.lastBundleAt,
+        })),
+        authorizedKeys,
+        sshdSnippet: labSshdSnippet({
+          port: settings.ddnsPort,
+          sshUser: settings.sshUser,
+          authorizedKeysPath: "C:/ProgramData/ssh/dhd-dc2_authorized_keys",
+        }),
+        operatorChecklist: operatorChecklist({
+          ddnsHost: settings.ddnsHost,
+          ddnsPort: settings.ddnsPort,
+          labLanIp: "192.168.5.110",
+          sshUser: settings.sshUser,
+        }),
+        toolsReady: fs.existsSync(path.join(ctx.env.dc2ToolsDir, "dhd-dc2.exe")),
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post("/api/hosts/:id/dc2/installer", async (req, res, next) => {
+    try {
+      const host = await requireHost(ctx, req.params.id);
+      const settings = ctx.dashboard.getDc2();
+      const labHostKey = settings.labHostKey || (await readLabHostPublicKey(ctx.env.dc2LabHostKey));
+      const record = await ctx.dc2.ensureHost(host.id, host.hostname);
+      const paths = resolveDc2Paths(projectRoot(), ctx.env.dc2ToolsDir);
+      const bundle = await buildInstallerBundle({
+        host,
+        record,
+        settings: { ...settings, labHostKey },
+        exePath: paths.exePath,
+        installBatPath: paths.installBatPath,
+        uninstallBatPath: paths.uninstallBatPath,
+      });
+      await ctx.dc2.markBundled(host.id);
+      const authorizedKeys = await ctx.dc2.authorizedKeysFile();
+      await fsPromises.mkdir(path.dirname(ctx.env.dc2RegistryPath), { recursive: true });
+      await fsPromises.writeFile(path.join(path.dirname(ctx.env.dc2RegistryPath), "dc2-authorized_keys"), authorizedKeys, {
+        encoding: "utf8",
+        mode: 0o600,
+      });
+      res.setHeader("Content-Type", "application/zip");
+      res.setHeader("Content-Disposition", `attachment; filename="${bundle.filename}"`);
+      res.send(bundle.zip);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post("/api/hosts/:id/dc2/uninstaller", async (req, res, next) => {
+    try {
+      const host = await requireHost(ctx, req.params.id);
+      const paths = resolveDc2Paths(projectRoot(), ctx.env.dc2ToolsDir);
+      const bundle = await buildUninstallBundle({
+        exePath: paths.exePath,
+        uninstallBatPath: paths.uninstallBatPath,
+        hostname: host.hostname,
+      });
+      res.setHeader("Content-Type", "application/zip");
+      res.setHeader("Content-Disposition", `attachment; filename="${bundle.filename}"`);
+      res.send(bundle.zip);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.delete("/api/hosts/:id/dc2", async (req, res, next) => {
+    try {
+      const host = await requireHost(ctx, req.params.id);
+      await ctx.dc2.remove(host.id);
+      const authorizedKeys = await ctx.dc2.authorizedKeysFile();
+      await fsPromises.writeFile(path.join(path.dirname(ctx.env.dc2RegistryPath), "dc2-authorized_keys"), authorizedKeys, {
+        encoding: "utf8",
+        mode: 0o600,
+      });
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  });
 
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
     if (err instanceof ZodError) {

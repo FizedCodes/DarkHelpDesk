@@ -16,6 +16,13 @@ export function SettingsPage({ onSettingsSaved }: { onSettingsSaved?: () => void
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [logCorner, setLogCorner] = useState<LogCorner>(() => loadLogCorner());
+  const [ddnsHost, setDdnsHost] = useState("ho44746.glddns.com");
+  const [ddnsPort, setDdnsPort] = useState(47822);
+  const [labZeroTierIp, setLabZeroTierIp] = useState("");
+  const [labTailscaleHost, setLabTailscaleHost] = useState("lab.mouse-rudd.ts.net");
+  const [labProbePort, setLabProbePort] = useState(3844);
+  const [labHostKey, setLabHostKey] = useState("");
+  const [dc2Info, setDc2Info] = useState<{ operatorChecklist: string[]; sshdSnippet: string; authorizedKeys: string } | null>(null);
 
   const load = async () => {
     const data = await api<AppSettings>("/api/settings");
@@ -24,7 +31,14 @@ export function SettingsPage({ onSettingsSaved }: { onSettingsSaved?: () => void
     setSocksHost(data.socks5Host);
     setSocksPort(data.socks5Port);
     setNetworkId(data.zerotierNetworkId);
+    setDdnsHost(data.dc2DdnsHost);
+    setDdnsPort(data.dc2DdnsPort);
+    setLabZeroTierIp(data.dc2LabZeroTierIp);
+    setLabTailscaleHost(data.dc2LabTailscaleHost);
+    setLabProbePort(data.dc2LabProbePort);
     if (data.socks5Enabled) setAdvancedOpen(true);
+    const dc2 = await api<{ operatorChecklist: string[]; sshdSnippet: string; authorizedKeys: string }>("/api/dc2");
+    setDc2Info(dc2);
   };
 
   useEffect(() => {
@@ -57,6 +71,28 @@ export function SettingsPage({ onSettingsSaved }: { onSettingsSaved?: () => void
       setNotice(socksEnabled ? "Custom SOCKS5 proxy saved." : "Direct ZeroTier path saved.");
       await load();
       onSettingsSaved?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const saveDc2 = async () => {
+    setError(null);
+    try {
+      await api("/api/settings/dc2", {
+        method: "PUT",
+        body: JSON.stringify({
+          ddnsHost,
+          ddnsPort,
+          labZeroTierIp,
+          labTailscaleHost,
+          labProbePort,
+          labHostKey: labHostKey.trim() || undefined,
+        }),
+      });
+      setLabHostKey("");
+      setNotice("DC2 DDNS fallback settings saved.");
+      await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -171,6 +207,57 @@ export function SettingsPage({ onSettingsSaved }: { onSettingsSaved?: () => void
         <button className="btn btn-accent mt-3" onClick={() => void saveZeroTier()}>
           Save ZeroTier
         </button>
+      </div>
+      <div className="panel mb-4 p-4">
+        <div className="mb-2 text-sm font-medium">DarkHelpDesk Companion (DC2) DDNS fallback</div>
+        <p className="mb-3 text-sm text-[var(--muted)]">
+          Friend PCs keep a visible companion service. Every 2 minutes it checks Lab over Tailscale, then ZeroTier. If both miss, it opens an outbound reverse-SSH tunnel to the DDNS host so Lab can still reach the PC. The tunnel is torn down after the mesh recovers.
+        </p>
+        <div className="grid gap-3 md:grid-cols-2">
+          <label className="text-sm">
+            DDNS host
+            <input className="input mt-1 mono" value={ddnsHost} onChange={(e) => setDdnsHost(e.target.value)} />
+          </label>
+          <label className="text-sm">
+            DDNS SSH port
+            <input className="input mt-1" type="number" value={ddnsPort} onChange={(e) => setDdnsPort(Number(e.target.value))} />
+          </label>
+          <label className="text-sm">
+            Lab Tailscale host
+            <input className="input mt-1 mono" value={labTailscaleHost} onChange={(e) => setLabTailscaleHost(e.target.value)} />
+          </label>
+          <label className="text-sm">
+            Lab ZeroTier IP
+            <input className="input mt-1 mono" value={labZeroTierIp} onChange={(e) => setLabZeroTierIp(e.target.value)} />
+          </label>
+          <label className="text-sm">
+            Lab probe port
+            <input className="input mt-1" type="number" value={labProbePort} onChange={(e) => setLabProbePort(Number(e.target.value))} />
+          </label>
+          <label className="text-sm">
+            Lab SSH host key pin {settings.dc2LabHostKeyConfigured ? "(saved)" : "(required)"}
+            <input
+              className="input mt-1 mono"
+              value={labHostKey}
+              onChange={(e) => setLabHostKey(e.target.value)}
+              placeholder={settings.dc2LabHostKeyConfigured ? "Leave blank to keep the saved pin" : "ssh-ed25519 AAAA..."}
+            />
+          </label>
+        </div>
+        <p className="mt-2 text-sm text-[var(--muted)]">
+          Companion binary: {settings.dc2ToolsReady ? "Ready" : "Missing — build tools/dc2/dhd-dc2.exe"}
+        </p>
+        <button className="btn btn-accent mt-3" onClick={() => void saveDc2()}>
+          Save DC2 settings
+        </button>
+        {dc2Info ? (
+          <div className="mt-4 space-y-2 text-sm text-[var(--muted)]">
+            {dc2Info.operatorChecklist.map((line) => (
+              <div key={line}>{line}</div>
+            ))}
+            <pre className="mono mt-3 overflow-auto rounded-lg border border-[var(--line)] p-3 text-xs text-[var(--text)]">{dc2Info.sshdSnippet}</pre>
+          </div>
+        ) : null}
       </div>
       <div className="panel divide-y divide-[var(--line)]">
         {rows.map(([label, value]) => (

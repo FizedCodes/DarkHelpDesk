@@ -47,6 +47,14 @@ export interface DashboardPrefs {
   zerotierApiToken: string;
   relayMode: RelayModePref;
   silentMode: boolean;
+  dc2DdnsHost: string;
+  dc2DdnsPort: number;
+  dc2LabZeroTierIp: string;
+  dc2LabTailscaleHost: string;
+  dc2LabProbePort: number;
+  dc2LabHostKey: string;
+  dc2SshUser: string;
+  dc2ReversePortStart: number;
 }
 
 export function resolveRelayMode(prefs: Pick<DashboardPrefs, "relayMode"> | { relayMode?: string | null }): boolean {
@@ -56,6 +64,8 @@ export function resolveRelayMode(prefs: Pick<DashboardPrefs, "relayMode"> | { re
 export interface HostsFile {
   hosts: FriendHost[];
 }
+
+export type HostPathKind = "mesh" | "ddns-fallback";
 
 export interface HostStatus {
   hostId: string;
@@ -70,6 +80,7 @@ export interface HostStatus {
   locked?: boolean | null;
   lockStateChangedAt?: string;
   leakWarning?: { owned: number; old: number; at: string } | null;
+  pathKind?: HostPathKind | null;
 }
 
 export type JobKind = "scan" | "screenshot" | "action" | "run-file";
@@ -121,6 +132,15 @@ export interface AppSettings {
   vncToolsReady: boolean;
   webrtcToolsDir: string;
   webrtcToolsReady: boolean;
+  dc2ToolsDir: string;
+  dc2ToolsReady: boolean;
+  dc2DdnsHost: string;
+  dc2DdnsPort: number;
+  dc2LabZeroTierIp: string;
+  dc2LabTailscaleHost: string;
+  dc2LabProbePort: number;
+  dc2LabHostKeyConfigured: boolean;
+  dc2SshUser: string;
   tunnelPortStart: number;
   tunnelPortEnd: number;
   socks5Enabled: boolean;
@@ -154,4 +174,14 @@ export interface EnvConfig {
   serverToolsPath: string;
   screenshotCacheDir: string;
   ztSocksContainer: string;
+  dc2ToolsDir: string;
+  dc2RegistryPath: string;
+  dc2DdnsHost: string;
+  dc2DdnsPort: number;
+  dc2LabZeroTierIp: string;
+  dc2LabTailscaleHost: string;
+  dc2LabProbePort: number;
+  dc2LabHostKey: string;
+  dc2SshUser: string;
+  dc2ReversePortStart: number;
 }

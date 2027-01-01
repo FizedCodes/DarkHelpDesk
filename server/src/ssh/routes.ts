@@ -4,6 +4,7 @@ export interface RouteAttempt {
   id: SshRouteId;
   endpoint: RouteEndpoint;
   socks5?: Socks5Prefs;
+  via?: "ddns-fallback";
 }
 
 export interface RoutePlan {
@@ -20,6 +21,7 @@ export function pathLabel(socks5Enabled: boolean): string {
 }
 
 export function attemptLabel(attempt: RouteAttempt): string {
+  if (attempt.via === "ddns-fallback") return "DDNS fallback";
   return pathLabel(Boolean(attempt.socks5?.enabled));
 }
 
