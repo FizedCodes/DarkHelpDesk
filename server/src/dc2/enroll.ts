@@ -10,10 +10,31 @@ import type { Dc2Registry } from "./registry.js";
 import type { ConnectivitySettings, ConnectivityStore } from "./settings.js";
 import { appendAuthorizedKeyLine, LAB_AUTHORIZED_KEYS, removeAuthorizedKeyLine } from "./authorized.js";
 import { companionConfigJson, type Dc2BundleSettings } from "./bundle.js";
+import { z } from "zod";
 
-export const ENROLL_SSH_PORT = 47823;
+export const ENROLL_SSH_PORT = 47822;
 export const ENROLL_SSH_USER = "dhd-enroll";
+export const ENROLL_LISTENER_PORT = 3845;
 export const LAB_ZEROTIER_FALLBACK = "10.241.72.0";
+export const ENROLL_BODY_LIMIT = 16 * 1024;
+
+export const enrollmentBodySchema = z
+  .object({
+    token: z.string().min(8).max(200),
+    machineId: z.string().trim().min(1).max(80),
+    hostname: z.string().trim().min(1).max(63),
+    windowsUsername: z.string().trim().min(1).max(64),
+    publicKey: z.string().trim().min(20).max(500),
+    zerotierIp: z.string().trim().max(64).optional().default(""),
+    tailscaleIp: z.string().trim().max(64).optional().default(""),
+    lanIp: z.string().trim().max(64).optional().default(""),
+    ipv6: z.string().trim().max(80).optional().default(""),
+  })
+  .strict();
+
+export function parseEnrollmentBody(input: unknown): EnrollmentRequest {
+  return enrollmentBodySchema.parse(input);
+}
 
 export interface EnrollmentRequest {
   token?: string;
@@ -137,7 +158,9 @@ export async function enrollHost(opts: {
     await logEnrollment(opts.logPath, { ok: false, reason: "rate-limited", ip: opts.ip });
     throw Object.assign(new Error("Too many enrollment attempts"), { status: 429 });
   }
-  const token = String(opts.body.token ?? "");
+  const body = parseEnrollmentBody(opts.body);
+  opts = { ...opts, body };
+  const token = String(body.token ?? "");
   if (!enrollmentTokenValid(settings, token)) {
     await logEnrollment(opts.logPath, { ok: false, reason: "token-rejected", ip: opts.ip, hostname: opts.body.hostname ?? "" });
     throw Object.assign(new Error("Enrollment token is missing, expired, or revoked"), { status: 401 });

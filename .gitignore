@@ -23,5 +23,7 @@ streamer/dhd-webrtc.exe
 config/dc2-registry.json
 config/dc2-authorized_keys
 config/dc2-keys/
+config/dhd-enroll-ssh
+config/dhd-enroll-ssh.pub
 
 

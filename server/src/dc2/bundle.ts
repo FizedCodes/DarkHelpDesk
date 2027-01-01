@@ -45,26 +45,31 @@ export function companionConfigJson(host: FriendHost, record: Dc2HostRecord, set
 
 export function installConfigJson(settings: Dc2BundleSettings & {
   enrollmentToken?: string;
-  labDashboardPort?: number;
   labClientPublicKey?: string;
-  enrollHostKey?: string;
   enrollSshPort?: number;
+  enrollListenerPort?: number;
 }): string {
+  const tailscaleHost = settings.labTailscaleHost || "lab.mouse-rudd.ts.net";
+  const zeroTierIp = settings.labZeroTierIp || "10.241.72.0";
+  const enrollPort = settings.enrollListenerPort ?? 3845;
   return `${JSON.stringify(
     {
       labIpv6Host: settings.labIpv6Host,
       labIpv6Port: settings.labIpv6Port,
       labLanIp: LAB_LAN_IP,
-      labDashboardPort: settings.labDashboardPort ?? settings.labProbePort ?? 3844,
-      labTailscaleHost: settings.labTailscaleHost,
-      labZeroTierIp: settings.labZeroTierIp || "10.241.72.0",
+      labTailscaleHost: tailscaleHost,
+      labZeroTierIp: zeroTierIp,
+      enrollListenerPort: enrollPort,
+      enrollTailscaleUrl: `https://${tailscaleHost}/api/connectivity/enroll`,
+      enrollLanUrl: `http://${LAB_LAN_IP}:${enrollPort}/api/connectivity/enroll`,
+      enrollZeroTierUrl: `http://${zeroTierIp}:${enrollPort}/api/connectivity/enroll`,
       zerotierNetworkId: ZEROTIER_NETWORK_ID,
       tailscaleAuthKey: settings.tailscaleAuthKey ?? "",
       zerotierApiToken: settings.zerotierApiToken ?? "",
       enrollmentToken: settings.enrollmentToken ?? "",
       labClientPublicKey: settings.labClientPublicKey ?? "",
-      enrollHostKey: settings.enrollHostKey ?? "",
-      enrollSshPort: settings.enrollSshPort ?? 47823,
+      enrollSshPort: settings.enrollSshPort ?? settings.labIpv6Port ?? 47822,
+      enrollSshUser: "dhd-enroll",
       sshUser: settings.sshUser,
     },
     null,
@@ -75,10 +80,10 @@ export function installConfigJson(settings: Dc2BundleSettings & {
 export async function buildInstallerBat(opts: {
   settings: Dc2BundleSettings & {
     enrollmentToken: string;
-    labDashboardPort?: number;
     labClientPublicKey?: string;
-    enrollHostKey?: string;
+    enrollPrivateKey?: string;
     enrollSshPort?: number;
+    enrollListenerPort?: number;
   };
   scriptsDir: string;
   toolsDir: string;
@@ -103,20 +108,19 @@ export async function buildInstallerBat(opts: {
   }
   const hostKeys = opts.settings.labHostKeys?.length ? opts.settings.labHostKeys : [opts.settings.labHostKey];
   const known = knownHostsFile(opts.settings.labIpv6Host, opts.settings.labIpv6Port, hostKeys);
-  const enrollPort = opts.settings.enrollSshPort ?? 47823;
-  const enrollKnown = opts.settings.enrollHostKey
-    ? knownHostsFile(opts.settings.labIpv6Host, enrollPort, [opts.settings.enrollHostKey])
-    : "";
   const entries = [
     { name: "Install-Agent.ps1", data: await fs.readFile(path.join(opts.scriptsDir, "connectivity", "Install-Agent.ps1")) },
     { name: "Uninstall-Agent.ps1", data: await fs.readFile(path.join(opts.scriptsDir, "connectivity", "Uninstall-Agent.ps1")) },
     { name: "dhd-connectivity-agent.exe", data: exe },
     { name: "install.json", data: Buffer.from(installConfigJson(opts.settings), "utf8") },
-    { name: "known_hosts", data: Buffer.from(`${known}${enrollKnown}`, "utf8") },
+    { name: "known_hosts", data: Buffer.from(known, "utf8") },
   ];
+  if (opts.settings.enrollPrivateKey?.includes("PRIVATE KEY")) {
+    entries.push({ name: "enroll_ed25519", data: Buffer.from(opts.settings.enrollPrivateKey, "utf8") });
+  }
   const bat = buildSelfContainedBat(entries);
-  if (/BEGIN (?:OPENSSH |RSA |EC )?PRIVATE KEY/.test(bat)) {
-    throw new Error("Generic installer must not contain a private key");
+  if (bat.includes("host_ed25519") && /BEGIN (?:OPENSSH |RSA |EC )?PRIVATE KEY/.test(bat) && !opts.settings.enrollPrivateKey) {
+    throw new Error("Generic installer must not contain a host private key");
   }
   return {
     filename: "Install-DHD-Connectivity-Agent.bat",

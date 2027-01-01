@@ -156,15 +156,25 @@ describe("self-contained installer bat", () => {
     const zip = extractPayload(bat);
     const files = readStoreZip(zip);
     expect([...files.keys()].sort()).toEqual(
-      ["Install-Agent.ps1", "Uninstall-Agent.ps1", "dhd-connectivity-agent.exe", "install.json", "known_hosts"].sort(),
+      ["Install-Agent.ps1", "Uninstall-Agent.ps1", "dhd-connectivity-agent.exe", "enroll_ed25519", "install.json", "known_hosts"].sort(),
     );
     expect(files.get("dhd-connectivity-agent.exe")?.toString()).toBe("MZ-fake-agent");
     const installJson = JSON.parse(files.get("install.json")!.toString("utf8")) as { tailscaleAuthKey: string; zerotierApiToken: string; enrollmentToken: string };
     expect(installJson.tailscaleAuthKey).toBe(secretKey);
     expect(installJson.zerotierApiToken).toBe(ztToken);
     expect(installJson.enrollmentToken.length).toBeGreaterThan(8);
-    expect(bat).not.toContain("BEGIN OPENSSH PRIVATE KEY");
     expect(files.has("host_ed25519")).toBe(false);
+    expect(files.get("enroll_ed25519")!.toString("utf8")).toContain("PRIVATE KEY");
+    const paths = JSON.parse(files.get("install.json")!.toString("utf8")) as {
+      enrollTailscaleUrl: string;
+      enrollLanUrl: string;
+      enrollZeroTierUrl: string;
+      enrollSshPort: number;
+    };
+    expect(paths.enrollTailscaleUrl).toBe("https://lab.mouse-rudd.ts.net/api/connectivity/enroll");
+    expect(paths.enrollLanUrl).toBe("http://192.168.5.110:3845/api/connectivity/enroll");
+    expect(paths.enrollZeroTierUrl).toBe("http://10.241.0.2:3845/api/connectivity/enroll");
+    expect(paths.enrollSshPort).toBe(47822);
     expect(redactSecrets(`joined with ${secretKey}`, [secretKey])).toBe("joined with [redacted]");
 
     const after = JSON.parse(await fs.readFile(env.connectivityPath, "utf8")) as { tailscaleAuthKey: string };

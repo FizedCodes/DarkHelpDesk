@@ -20,6 +20,10 @@ export interface ConnectivitySettings {
   enrollmentTokenDays: number;
   enrollmentRevoked: boolean;
   enrollmentRequireApproval: boolean;
+  enrollListenerEnabled: boolean;
+  enrollListenerPort: number;
+  enrollLanAddress: string;
+  enrollZeroTierAddress: string;
 }
 
 const settingsSchema = z.object({
@@ -40,6 +44,10 @@ const settingsSchema = z.object({
   enrollmentTokenDays: z.coerce.number().int().min(1).max(365).default(7),
   enrollmentRevoked: z.boolean().default(false),
   enrollmentRequireApproval: z.boolean().default(false),
+  enrollListenerEnabled: z.boolean().default(false),
+  enrollListenerPort: z.coerce.number().int().min(1).max(65535).default(3845),
+  enrollLanAddress: z.string().trim().max(64).default("192.168.5.110"),
+  enrollZeroTierAddress: z.string().trim().max(64).default("10.241.72.0"),
 });
 
 export const DEFAULT_CONNECTIVITY: ConnectivitySettings = {
@@ -60,6 +68,10 @@ export const DEFAULT_CONNECTIVITY: ConnectivitySettings = {
   enrollmentTokenDays: 7,
   enrollmentRevoked: false,
   enrollmentRequireApproval: false,
+  enrollListenerEnabled: false,
+  enrollListenerPort: 3845,
+  enrollLanAddress: "192.168.5.110",
+  enrollZeroTierAddress: "10.241.72.0",
 };
 
 export function redactConnectivity(settings: ConnectivitySettings) {

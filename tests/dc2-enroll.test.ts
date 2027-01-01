@@ -58,10 +58,9 @@ describe("generic connectivity enrollment", () => {
     expect(existing.status).toBe(201);
 
     const bat = await downloadInstaller(app);
-    expect(bat).not.toContain("BEGIN OPENSSH PRIVATE KEY");
-    expect(bat).not.toContain("BEGIN PRIVATE KEY");
     const files = readStoreZip(extractPayload(bat));
     expect(files.has("host_ed25519")).toBe(false);
+    expect(files.get("install.json")!.toString("utf8")).not.toContain("PRIVATE KEY");
     const install = JSON.parse(files.get("install.json")!.toString("utf8")) as { enrollmentToken: string; labLanIp: string };
     expect(install.labLanIp).toBe("192.168.5.110");
 

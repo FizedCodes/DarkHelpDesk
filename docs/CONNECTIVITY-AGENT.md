@@ -55,7 +55,7 @@ Lab host keys are pinned in `known_hosts`:
 ## Lab side (already in place; do not reconfigure from this repo)
 
 - sshd listens on 22 and 47822
-- `Match LocalPort 47822` `AllowUsers dhd-dc2`
+- `Match LocalPort 47822` `AllowUsers dhd-dc2` until `Enable-Enrollment.ps1` narrows that Match to `User dhd-dc2` and adds `User dhd-enroll`
 - `dhd-dc2` is key-only
 - `AllowTcpForwarding remote`, `PermitListen 127.0.0.1:*`, `GatewayPorts no`, `PermitTTY no`
 - `AuthorizedKeysFile C:/ProgramData/ssh/dhd-dc2_authorized_keys`
@@ -74,7 +74,7 @@ If the Lab DHD server can write that file, it appends the line itself. Otherwise
 
 Fleet cards show mesh up/down, IPv6 tunnel up/down/unavailable, last seen, and which path the session is using.
 
-**Add PC** downloads one generic `Install-DHD-Connectivity-Agent.bat`. The bat embeds the service binary, scripts, Lab host-key pins, Lab endpoints, and an enrollment token. It does not contain a private key. Copy it to any PC and double-click it. The PC generates its own ed25519 key, keeps the private key locally, and enrolls with Lab. Re-running on the same PC updates that host. **Regenerate installer** in Settings replaces the token. Lab host keys stay pinned. The restricted enrollment SSH listener accepts only user `dhd-enroll`, password = enrollment token, and the `enroll` command.
+**Add PC** downloads one generic `Install-DHD-Connectivity-Agent.bat`. The bat embeds the service binary, scripts, Lab host-key pins, Lab endpoints, an enrollment token, and the restricted `dhd-enroll` SSH key. The PC still generates its own host key and keeps that private key locally. Enrollment order is Tailscale HTTPS `https://lab.mouse-rudd.ts.net/api/connectivity/enroll`, then LAN or ZeroTier on port 3845, then IPv6 SSH to port 47822 as `dhd-enroll`. The dashboard itself stays on `127.0.0.1:3844`. Run `scripts/lab/Enable-Enrollment.ps1` on Lab before LAN, ZeroTier, or IPv6 enrollment. `scripts/lab/Disable-Enrollment.ps1` reverses it. Both scripts accept `-DryRun`.
 
 The installer detects Tailscale, ZeroTier, IPv6, and Lab LAN, then chooses the legs:
 
@@ -95,4 +95,4 @@ Tailscale join uses a one-time pre-authorized auth key, or a Tailscale API token
 2. Confirm Lab IPv6 host/port and the Tailscale/ZeroTier secrets in Settings. Update them if the ISP prefix changes, then regenerate installer bats.
 3. On each owner PC, download `Install-DHD-Connectivity-Agent.bat` and double-click it once.
 4. If Lab did not append the authorized_keys line, append the line shown in Settings to `C:/ProgramData/ssh/dhd-dc2_authorized_keys` and keep the SYSTEM+Administrators ACL.
-5. Do not deploy or reconfigure Lab from this change.
+5. On Lab, run `powershell -File scripts/lab/Enable-Enrollment.ps1 -DryRun`, then the same command without `-DryRun`, then restart DarkHelpDesk. Do not expose the dashboard on 3844 beyond loopback.

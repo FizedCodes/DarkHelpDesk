@@ -80,14 +80,18 @@ $script:ZeroTierApiToken = [string]$installCfg.zerotierApiToken
 $script:EnrollmentToken = [string]$installCfg.enrollmentToken
 $labIpv6Host = [string]$installCfg.labIpv6Host
 $labIpv6Port = [int]$installCfg.labIpv6Port
-$labDashboardPort = 3844
-if ($installCfg.labDashboardPort) { $labDashboardPort = [int]$installCfg.labDashboardPort }
 $labTailscaleHost = [string]$installCfg.labTailscaleHost
 if (-not $labTailscaleHost) { $labTailscaleHost = "lab.mouse-rudd.ts.net" }
 $labZeroTierIp = [string]$installCfg.labZeroTierIp
 if (-not $labZeroTierIp) { $labZeroTierIp = "10.241.72.0" }
-$enrollSshPort = 47823
+$enrollSshPort = 47822
 if ($installCfg.enrollSshPort) { $enrollSshPort = [int]$installCfg.enrollSshPort }
+$enrollTailscaleUrl = [string]$installCfg.enrollTailscaleUrl
+if (-not $enrollTailscaleUrl) { $enrollTailscaleUrl = "https://lab.mouse-rudd.ts.net/api/connectivity/enroll" }
+$enrollLanUrl = [string]$installCfg.enrollLanUrl
+if (-not $enrollLanUrl) { $enrollLanUrl = "http://192.168.5.110:3845/api/connectivity/enroll" }
+$enrollZeroTierUrl = [string]$installCfg.enrollZeroTierUrl
+if (-not $enrollZeroTierUrl) { $enrollZeroTierUrl = "http://10.241.72.0:3845/api/connectivity/enroll" }
 
 Write-InstallLog "Detecting Tailscale, ZeroTier, IPv6, and Lab LAN..."
 
@@ -295,43 +299,49 @@ function Invoke-HttpEnroll {
 }
 
 $enrolled = $null
-$httpPaths = @()
-if ($labOnLan) { $httpPaths += ("http://" + $labLanIp + ":" + $labDashboardPort + "/api/connectivity/enroll") }
-if ($meshPresent -or $installTailscale -or $joinTailscale -or $installZeroTier -or $joinZeroTier -or $labOnLan) {
-  $httpPaths += ("http://" + $labTailscaleHost + ":" + $labDashboardPort + "/api/connectivity/enroll")
-  $httpPaths += ("http://" + $labZeroTierIp + ":" + $labDashboardPort + "/api/connectivity/enroll")
+$enrollPath = ""
+$enrolled = Invoke-HttpEnroll -Url $enrollTailscaleUrl
+if ($enrolled) { $enrollPath = "Tailscale HTTPS" }
+if (-not $enrolled -and $labOnLan) {
+  $enrolled = Invoke-HttpEnroll -Url $enrollLanUrl
+  if ($enrolled) { $enrollPath = "LAN 3845" }
 }
-if ($ipv6On) { $httpPaths += ("http://[" + $labIpv6Host + "]:" + $labDashboardPort + "/api/connectivity/enroll") }
-foreach ($url in $httpPaths) {
-  if ($enrolled) { break }
-  $enrolled = Invoke-HttpEnroll -Url $url
+if (-not $enrolled) {
+  $enrolled = Invoke-HttpEnroll -Url $enrollZeroTierUrl
+  if ($enrolled) { $enrollPath = "ZeroTier 3845" }
 }
 
 if (-not $enrolled -and $ipv6On) {
-  Write-InstallLog "Enrolling over the restricted IPv6 SSH path"
-  $ask = Join-Path $env:TEMP "dhd-enroll-askpass.cmd"
-  Set-Content -LiteralPath $ask -Value ("@echo off`r`necho " + $script:EnrollmentToken) -Encoding ASCII
-  $env:SSH_ASKPASS = $ask
-  $env:SSH_ASKPASS_REQUIRE = "force"
-  $env:DISPLAY = "1"
-  $payload = Join-Path $env:TEMP "dhd-enroll.json"
-  Set-Content -LiteralPath $payload -Value $enrollBody -Encoding ASCII
-  $known = Join-Path $dataDir "known_hosts"
-  try {
-    $sshOut = Get-Content -LiteralPath $payload -Raw | & ssh -6 -p $enrollSshPort -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$known -o PreferredAuthentications=password -o PubkeyAuthentication=no ("dhd-enroll@[" + $labIpv6Host + "]") enroll
-    if ($sshOut) { $enrolled = ($sshOut | Out-String) | ConvertFrom-Json }
-  } catch {
-    Write-InstallLog "Restricted IPv6 SSH enrollment failed"
+  Write-InstallLog "Enrolling over IPv6 SSH 47822 as dhd-enroll"
+  $enrollKeySrc = Join-Path $here "enroll_ed25519"
+  $enrollKey = Join-Path $env:TEMP "dhd-enroll-ssh"
+  if (Test-Path -LiteralPath $enrollKeySrc) {
+    Copy-Item -LiteralPath $enrollKeySrc -Destination $enrollKey -Force
+    icacls $enrollKey /inheritance:r /grant:r "SYSTEM:F" "Administrators:F" | Out-Null
+    $payload = Join-Path $env:TEMP "dhd-enroll.json"
+    Set-Content -LiteralPath $payload -Value $enrollBody -Encoding ASCII
+    $known = Join-Path $dataDir "known_hosts"
+    try {
+      $sshOut = Get-Content -LiteralPath $payload -Raw | & ssh -6 -p $enrollSshPort -i $enrollKey -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$known -o PasswordAuthentication=no ("dhd-enroll@[" + $labIpv6Host + "]")
+      if ($sshOut) {
+        $enrolled = ($sshOut | Out-String) | ConvertFrom-Json
+        $enrollPath = "IPv6 SSH 47822"
+      }
+    } catch {
+      Write-InstallLog "IPv6 SSH enrollment failed"
+    }
+    Remove-Item -LiteralPath $payload -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $enrollKey -Force -ErrorAction SilentlyContinue
+  } else {
+    Write-InstallLog "IPv6 SSH enrollment key is missing from the installer"
   }
-  Remove-Item -LiteralPath $ask -Force -ErrorAction SilentlyContinue
-  Remove-Item -LiteralPath $payload -Force -ErrorAction SilentlyContinue
 }
 
 if (-not $enrolled -or -not $enrolled.agent) {
   throw "Enrollment with Lab failed. Check the enrollment token and that Lab is reachable."
 }
 ($enrolled.agent | ConvertTo-Json -Depth 6) | Set-Content -LiteralPath (Join-Path $dataDir "agent.json") -Encoding UTF8
-Write-InstallLog ("Enrolled host " + $enrolled.hostId + " on reverse port " + $enrolled.reverseSshPort)
+Write-InstallLog ("Enrolled host " + $enrolled.hostId + " on reverse port " + $enrolled.reverseSshPort + " via " + $enrollPath)
 
 $labClientKey = [string]$installCfg.labClientPublicKey
 if ($labClientKey) {

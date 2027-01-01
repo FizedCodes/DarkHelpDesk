@@ -50,7 +50,8 @@ import { looksLikeOpenSshPublicKey } from "./dc2/keys.js";
 import { labSshdSnippet, operatorChecklist } from "./dc2/sshd.js";
 import { removeAuthorizedKeyLine } from "./dc2/authorized.js";
 import { enrollHost, ensureEnrollmentToken, type EnrollmentRequest } from "./dc2/enroll.js";
-import { ensureEnrollHostKey } from "./dc2/enroll-ssh.js";
+import { ENROLL_BODY_LIMIT } from "./dc2/enroll.js";
+import { ensureEnrollClientKey } from "./dc2/enroll-key.js";
 import { decideRoutes } from "./dc2/routes.js";
 import {
   parseReconnectResult,
@@ -976,7 +977,7 @@ export function createApp(ctx: AppContext): express.Express {
     }
     const zerotierApiToken = settings.zerotierApiToken || ctx.dashboard.get().zerotierApiToken;
     const enrollmentToken = await ensureEnrollmentToken(ctx.connectivity, rotate);
-    const enrollKey = await ensureEnrollHostKey(path.join(path.dirname(ctx.env.connectivityPath), "dc2-enroll-hostkey"));
+    const enrollKey = await ensureEnrollClientKey(path.join(path.dirname(ctx.env.connectivityPath), "dhd-enroll-ssh"));
     let labClientPublicKey = "";
     const hosts = await ctx.hosts.list();
     const keyPath = hosts[0]?.sshKeyPath;
@@ -995,9 +996,10 @@ export function createApp(ctx: AppContext): express.Express {
         tailscaleAuthKey,
         zerotierApiToken,
         enrollmentToken,
-        labDashboardPort: ctx.env.port,
         labClientPublicKey,
-        enrollHostKey: enrollKey.publicKey,
+        enrollPrivateKey: enrollKey.privateKey,
+        enrollListenerPort: ctx.connectivity.get().enrollListenerPort,
+        enrollSshPort: ctx.connectivity.get().labIpv6Port,
       },
       scriptsDir: paths.scriptsDir,
       toolsDir: ctx.env.dc2ToolsDir || paths.toolsDir,
@@ -1029,6 +1031,12 @@ export function createApp(ctx: AppContext): express.Express {
 
   app.post("/api/connectivity/enroll", async (req, res, next) => {
     try {
+      const length = Number(req.headers["content-length"] || 0);
+      const size = Buffer.byteLength(JSON.stringify(req.body ?? {}), "utf8");
+      if (length > ENROLL_BODY_LIMIT || size > ENROLL_BODY_LIMIT) {
+        res.status(413).json({ error: "Enrollment body is too large" });
+        return;
+      }
       const settings = ctx.connectivity.get();
       const labHostKeys = await readLabHostPublicKeys(settings.labHostKey || ctx.env.dc2LabHostKey);
       const labHostKey = labHostKeys[0] || settings.labHostKey || (await readLabHostPublicKey(ctx.env.dc2LabHostKey));
