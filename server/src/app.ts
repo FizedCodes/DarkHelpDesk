@@ -48,7 +48,7 @@ import { ZEROTIER_NETWORK_ID } from "./dc2/detect.js";
 import { readLabHostPublicKey, readLabHostPublicKeys } from "./dc2/hostkey.js";
 import { looksLikeOpenSshPublicKey } from "./dc2/keys.js";
 import { labSshdSnippet, operatorChecklist } from "./dc2/sshd.js";
-import { appendAuthorizedKeyLine, LAB_AUTHORIZED_KEYS } from "./dc2/authorized.js";
+import { appendAuthorizedKeyLine, LAB_AUTHORIZED_KEYS, removeAuthorizedKeyLine } from "./dc2/authorized.js";
 import { decideRoutes } from "./dc2/routes.js";
 import {
   parseReconnectResult,
@@ -460,8 +460,18 @@ export function createApp(ctx: AppContext): express.Express {
 
   app.delete("/api/hosts/:id", async (req, res, next) => {
     try {
+      const record = await ctx.dc2.get(req.params.id);
       await ctx.hosts.remove(req.params.id);
       await ctx.dc2.remove(req.params.id);
+      if (record) {
+        await removeAuthorizedKeyLine(LAB_AUTHORIZED_KEYS, record.publicKeyOpenSsh);
+        const authorizedKeys = await ctx.dc2.authorizedKeysFile();
+        await fsPromises.mkdir(path.dirname(ctx.env.dc2RegistryPath), { recursive: true });
+        await fsPromises.writeFile(path.join(path.dirname(ctx.env.dc2RegistryPath), "dc2-authorized_keys"), authorizedKeys, {
+          encoding: "utf8",
+          mode: 0o600,
+        });
+      }
       res.json({ ok: true });
     } catch (err) {
       next(err);
@@ -992,7 +1002,9 @@ export function createApp(ctx: AppContext): express.Express {
   app.delete("/api/hosts/:id/dc2", async (req, res, next) => {
     try {
       const host = await requireHost(ctx, req.params.id);
+      const record = await ctx.dc2.get(host.id);
       await ctx.dc2.remove(host.id);
+      if (record) await removeAuthorizedKeyLine(LAB_AUTHORIZED_KEYS, record.publicKeyOpenSsh);
       const authorizedKeys = await ctx.dc2.authorizedKeysFile();
       await fsPromises.writeFile(path.join(path.dirname(ctx.env.dc2RegistryPath), "dc2-authorized_keys"), authorizedKeys, {
         encoding: "utf8",
@@ -1124,7 +1136,9 @@ export function createApp(ctx: AppContext): express.Express {
       } catch (err) {
         remote = { ok: false, error: err instanceof Error ? err.message : String(err) };
       }
+      const record = await ctx.dc2.get(host.id);
       await ctx.dc2.remove(host.id);
+      if (record) await removeAuthorizedKeyLine(LAB_AUTHORIZED_KEYS, record.publicKeyOpenSsh);
       const authorizedKeys = await ctx.dc2.authorizedKeysFile();
       await fsPromises.writeFile(path.join(path.dirname(ctx.env.dc2RegistryPath), "dc2-authorized_keys"), authorizedKeys, {
         encoding: "utf8",

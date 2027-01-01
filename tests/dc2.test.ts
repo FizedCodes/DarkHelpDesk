@@ -14,7 +14,7 @@ import { labSshdSnippet, operatorChecklist } from "../server/src/dc2/sshd.js";
 import { backoffMs, knownHostsLine, sshReverseArgs } from "../server/src/dc2/watch.js";
 import { classifyIpv6, decideRoutes } from "../server/src/dc2/routes.js";
 import { parseReconnectResult, reconnectRequestJson, reconnectWriteCommand } from "../server/src/dc2/reconnect.js";
-import { appendAuthorizedKeyLine } from "../server/src/dc2/authorized.js";
+import { appendAuthorizedKeyLine, authorizedKeyBlob, removeAuthorizedKeyLine } from "../server/src/dc2/authorized.js";
 import { ProbeService } from "../server/src/hosts/probe.js";
 import { parseHostInput } from "../server/src/hosts/schema.js";
 import { makeTempEnv, sampleHost } from "./helpers.js";
@@ -123,6 +123,26 @@ describe("Connectivity Agent keys, registry, and installer helpers", () => {
     const line = 'restrict,port-forwarding,permitlisten="127.0.0.1:23000" ssh-ed25519 AAAATEST dhd-a';
     expect(await appendAuthorizedKeyLine(file, line)).toBe("appended");
     expect(await appendAuthorizedKeyLine(file, line)).toBe("exists");
+  });
+
+  it("appends a second ed25519 host and removes only that host's line", async () => {
+    const { dir } = await makeTempEnv();
+    const file = path.join(dir, "authorized_keys");
+    const hostA = 'restrict,port-forwarding,permitlisten="127.0.0.1:23000" ssh-ed25519 AAAABLOBHOSTA dhd-a';
+    const hostB = 'restrict,port-forwarding,permitlisten="127.0.0.1:23001" ssh-ed25519 AAAABLOBHOSTB dhd-b';
+    await fs.writeFile(file, `${hostA}\n`, "utf8");
+    expect(authorizedKeyBlob(hostA)).toBe("AAAABLOBHOSTA");
+    expect(authorizedKeyBlob(hostB)).toBe("AAAABLOBHOSTB");
+    expect(await appendAuthorizedKeyLine(file, hostB)).toBe("appended");
+    expect(await appendAuthorizedKeyLine(file, hostB)).toBe("exists");
+    const afterAdd = await fs.readFile(file, "utf8");
+    expect(afterAdd).toContain("AAAABLOBHOSTA");
+    expect(afterAdd).toContain("AAAABLOBHOSTB");
+    expect(await removeAuthorizedKeyLine(file, hostB)).toBe("removed");
+    const afterDelete = await fs.readFile(file, "utf8");
+    expect(afterDelete).toContain("AAAABLOBHOSTA");
+    expect(afterDelete).not.toContain("AAAABLOBHOSTB");
+    expect(afterDelete.trim().split(/\n/)).toHaveLength(1);
   });
 });
 

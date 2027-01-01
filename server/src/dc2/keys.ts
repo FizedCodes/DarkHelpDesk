@@ -46,7 +46,8 @@ export function openSshPublicKey(publicKey: crypto.KeyObject): string {
 
 export function fingerprintSha256(openSshPublic: string): string {
   const parts = openSshPublic.trim().split(/\s+/);
-  const blob = Buffer.from(parts[1] ?? "", "base64");
+  const typeIndex = parts.findIndex((part) => /^(ssh-|ecdsa-|sk-ssh-|sk-ecdsa-)/.test(part));
+  const blob = Buffer.from(typeIndex >= 0 ? (parts[typeIndex + 1] ?? "") : "", "base64");
   return `SHA256:${crypto.createHash("sha256").update(blob).digest("base64").replace(/=+$/, "")}`;
 }
 

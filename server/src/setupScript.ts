@@ -16,10 +16,12 @@ export function normalizePublicKeyLine(raw: string): string {
   return `${line} ${PUBLIC_KEY_MARKER}`;
 }
 
-/** Second token of an OpenSSH public key line: the base64 key material. */
+/** Base64 key material. Options may precede the key type. */
 export function sshKeyBlob(publicKey: string): string {
   const parts = publicKey.trim().split(/\s+/);
-  return parts.length >= 2 ? (parts[1] ?? "") : "";
+  const typeIndex = parts.findIndex((part) => /^(ssh-|ecdsa-|sk-ssh-|sk-ecdsa-)/.test(part));
+  if (typeIndex < 0) return "";
+  return parts[typeIndex + 1] ?? "";
 }
 
 /**
