@@ -70,6 +70,7 @@ import {
   type ZoomWheelModifier,
 } from "../viewerLocalPrefs";
 import { ZoomViewport } from "../components/ZoomViewport";
+import { micButtonCapture } from "../micSync";
 import { clampSplitRatio, SPLIT_DEFAULT, swapSplitRatio } from "../desktopView";
 import {
   applyMixerPrefs,
@@ -1175,13 +1176,14 @@ export function DesktopPage({
         ...prev,
         mics: payloadMixer.mics ?? prev.mics,
         outputs: payloadMixer.outputs ?? prev.outputs,
-        captureMic: typeof payloadMixer.micOn === "boolean" && (payloadMixer.micAck || !mixerControlHeld(holds, "captureMic", now))
-          ? payloadMixer.micOn
-          : mixerControlHeld(holds, "captureMic", now)
-            ? prev.captureMic
-            : keepSaved
-              ? saved.captureMic
-              : (payloadMixer.captureMic ?? prev.captureMic),
+        captureMic: micButtonCapture({
+          micOn: payloadMixer.micOn,
+          micAck: payloadMixer.micAck,
+          held: mixerControlHeld(holds, "captureMic", now),
+          previous: prev.captureMic,
+          saved: keepSaved ? saved.captureMic : undefined,
+          payloadCapture: payloadMixer.captureMic,
+        }),
         micVolume: mixerControlHeld(holds, "micVolume", now) || keepSaved ? (keepSaved && !mixerControlHeld(holds, "micVolume", now) ? saved.micVolume : prev.micVolume) : (payloadMixer.micVolume ?? prev.micVolume),
         micDevice: mixerControlHeld(holds, "micDevice", now) || keepSaved ? (keepSaved && !mixerControlHeld(holds, "micDevice", now) ? saved.micDevice : prev.micDevice) : (payloadMixer.micDevice ?? prev.micDevice),
         micBoost: mixerControlHeld(holds, "micBoost", now) || keepSaved ? (keepSaved && !mixerControlHeld(holds, "micBoost", now) ? saved.micBoost : prev.micBoost) : (payloadMixer.micBoost ?? prev.micBoost),
@@ -1617,6 +1619,7 @@ export function DesktopPage({
       event.stopPropagation();
       if (action === "in") bumpViewerZoomRef.current(1);
       else if (action === "out") bumpViewerZoomRef.current(-1);
+      else if (action === "mode") setZoomMode((prev) => !prev);
       else resetViewerZoomRef.current();
     };
     const onZoomMouse = (event: MouseEvent) => {
@@ -1642,6 +1645,7 @@ export function DesktopPage({
       event.stopPropagation();
       if (action === "in") bumpViewerZoomRef.current(1);
       else if (action === "out") bumpViewerZoomRef.current(-1);
+      else if (action === "mode") setZoomMode((prev) => !prev);
       else resetViewerZoomRef.current();
     };
     window.addEventListener("keydown", onZoomKey, true);
@@ -2405,14 +2409,14 @@ export function DesktopPage({
               </div>
               <div className="rd-more-section">
                 <div className="rd-more-title">Zoom bindings</div>
-                {(["in", "out", "reset"] as ZoomBindAction[]).map((action) => (
+                {(["in", "out", "reset", "mode"] as ZoomBindAction[]).map((action) => (
                   <div key={action} className="rd-more-row">
                     <button
                       type="button"
                       className={`btn ${zoomCapture === action ? "btn-accent" : ""}`}
                       onClick={() => setZoomCapture(action)}
                     >
-                      {action === "in" ? "Zoom in" : action === "out" ? "Zoom out" : "Zoom reset"}: {zoomCapture === action ? "Press a key or mouse button" : zoomBindingLabel(zoomBindings[action])}
+                      {action === "in" ? "Zoom in" : action === "out" ? "Zoom out" : action === "mode" ? "Zoom mode" : "Zoom reset"}: {zoomCapture === action ? "Press a key or mouse button" : zoomBindingLabel(zoomBindings[action])}
                     </button>
                   </div>
                 ))}
@@ -2421,7 +2425,7 @@ export function DesktopPage({
                     type="button"
                     className="btn"
                     onClick={() => {
-                      const next = { in: { ...DEFAULT_ZOOM_BINDINGS.in }, out: { ...DEFAULT_ZOOM_BINDINGS.out }, reset: DEFAULT_ZOOM_BINDINGS.reset ? { ...DEFAULT_ZOOM_BINDINGS.reset } : null };
+                      const next = { in: { ...DEFAULT_ZOOM_BINDINGS.in }, out: { ...DEFAULT_ZOOM_BINDINGS.out }, reset: DEFAULT_ZOOM_BINDINGS.reset ? { ...DEFAULT_ZOOM_BINDINGS.reset } : null, mode: null };
                       setZoomBindings(next);
                       writeZoomBindings(next);
                       setZoomCapture(null);

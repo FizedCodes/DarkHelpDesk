@@ -14,6 +14,12 @@ export interface ConnectivitySettings {
   tailscaleAuthKey: string;
   tailscaleApiToken: string;
   zerotierApiToken: string;
+  enrollmentTokenHash: string;
+  enrollmentToken: string;
+  enrollmentExpiresAt: string;
+  enrollmentTokenDays: number;
+  enrollmentRevoked: boolean;
+  enrollmentRequireApproval: boolean;
 }
 
 const settingsSchema = z.object({
@@ -28,6 +34,12 @@ const settingsSchema = z.object({
   tailscaleAuthKey: z.string().max(500).default(""),
   tailscaleApiToken: z.string().max(500).default(""),
   zerotierApiToken: z.string().max(500).default(""),
+  enrollmentTokenHash: z.string().max(128).default(""),
+  enrollmentToken: z.string().max(200).default(""),
+  enrollmentExpiresAt: z.string().max(40).default(""),
+  enrollmentTokenDays: z.coerce.number().int().min(1).max(365).default(7),
+  enrollmentRevoked: z.boolean().default(false),
+  enrollmentRequireApproval: z.boolean().default(false),
 });
 
 export const DEFAULT_CONNECTIVITY: ConnectivitySettings = {
@@ -42,6 +54,12 @@ export const DEFAULT_CONNECTIVITY: ConnectivitySettings = {
   tailscaleAuthKey: "",
   tailscaleApiToken: "",
   zerotierApiToken: "",
+  enrollmentTokenHash: "",
+  enrollmentToken: "",
+  enrollmentExpiresAt: "",
+  enrollmentTokenDays: 7,
+  enrollmentRevoked: false,
+  enrollmentRequireApproval: false,
 };
 
 export function redactConnectivity(settings: ConnectivitySettings) {
@@ -57,6 +75,11 @@ export function redactConnectivity(settings: ConnectivitySettings) {
     tailscaleAuthKeyConfigured: Boolean(settings.tailscaleAuthKey),
     tailscaleApiTokenConfigured: Boolean(settings.tailscaleApiToken),
     zerotierApiTokenConfigured: Boolean(settings.zerotierApiToken),
+    enrollmentTokenConfigured: Boolean(settings.enrollmentTokenHash) && !settings.enrollmentRevoked,
+    enrollmentExpiresAt: settings.enrollmentExpiresAt,
+    enrollmentTokenDays: settings.enrollmentTokenDays,
+    enrollmentRequireApproval: settings.enrollmentRequireApproval,
+    enrollmentRevoked: settings.enrollmentRevoked,
   };
 }
 

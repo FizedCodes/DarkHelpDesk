@@ -2,7 +2,7 @@ export type SshRouteId = "grokbot" | "lab";
 export type SshRouteMode = "auto" | SshRouteId;
 export type HostRouteOverride = "inherit" | SshRouteMode;
 export type RelayModePref = "on" | "off";
-export type ConnectionMode = "zerotier" | "lan" | "tailscale";
+export type ConnectionMode = "zerotier" | "lan" | "tailscale" | "ipv6";
 
 export interface RouteEndpoint {
   host: string;
@@ -37,6 +37,7 @@ export interface FriendHost {
   sshKeyPath: string;
   notes: string;
   connectionMode?: ConnectionMode;
+  machineId?: string;
   lanExpiryDays?: number;
   lastConnectedAt?: string;
   routes: {
@@ -57,6 +58,7 @@ export interface FriendHost {
     sessionPath?: "mesh" | "ipv6" | "none" | null;
     lastSeen?: string | null;
     zerotierPending?: boolean;
+    enrollmentPending?: boolean;
   };
 }
 
@@ -69,6 +71,7 @@ export interface HostInput {
   sshKeyPath: string;
   notes: string;
   connectionMode?: ConnectionMode;
+  machineId?: string;
   lanExpiryDays?: number;
   lastConnectedAt?: string;
   routes: {
@@ -181,6 +184,10 @@ export interface AppSettings {
   dc2TailscaleAuthKeyConfigured?: boolean;
   dc2TailscaleApiTokenConfigured?: boolean;
   dc2ZerotierApiTokenConfigured?: boolean;
+  dc2EnrollmentExpiresAt?: string;
+  dc2EnrollmentTokenDays?: number;
+  dc2EnrollmentRequireApproval?: boolean;
+  dc2EnrollmentTokenConfigured?: boolean;
   tunnelPortStart: number;
   tunnelPortEnd: number;
   socks5Enabled: boolean;
@@ -219,6 +226,7 @@ export function hostToInput(host: FriendHost): HostInput {
     sshKeyPath: host.sshKeyPath,
     notes: host.notes,
     connectionMode: host.connectionMode,
+    machineId: host.machineId,
     lanExpiryDays: host.lanExpiryDays,
     lastConnectedAt: host.lastConnectedAt,
     routes: host.routes ?? {

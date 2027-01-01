@@ -48,7 +48,9 @@ import { ZEROTIER_NETWORK_ID } from "./dc2/detect.js";
 import { readLabHostPublicKey, readLabHostPublicKeys } from "./dc2/hostkey.js";
 import { looksLikeOpenSshPublicKey } from "./dc2/keys.js";
 import { labSshdSnippet, operatorChecklist } from "./dc2/sshd.js";
-import { appendAuthorizedKeyLine, LAB_AUTHORIZED_KEYS, removeAuthorizedKeyLine } from "./dc2/authorized.js";
+import { removeAuthorizedKeyLine } from "./dc2/authorized.js";
+import { enrollHost, ensureEnrollmentToken, type EnrollmentRequest } from "./dc2/enroll.js";
+import { ensureEnrollHostKey } from "./dc2/enroll-ssh.js";
 import { decideRoutes } from "./dc2/routes.js";
 import {
   parseReconnectResult,
@@ -232,7 +234,7 @@ export function createApp(ctx: AppContext): express.Express {
   });
 
   app.use("/api", (req, res, next) => {
-    if (req.path === "/health" || req.path.startsWith("/auth/")) {
+    if (req.path === "/health" || req.path.startsWith("/auth/") || req.path === "/connectivity/enroll") {
       next();
       return;
     }
@@ -268,6 +270,10 @@ export function createApp(ctx: AppContext): express.Express {
         dc2TailscaleAuthKeyConfigured: Boolean(ctx.connectivity.get().tailscaleAuthKey),
         dc2TailscaleApiTokenConfigured: Boolean(ctx.connectivity.get().tailscaleApiToken),
         dc2ZerotierApiTokenConfigured: Boolean(ctx.connectivity.get().zerotierApiToken || ctx.dashboard.get().zerotierApiToken),
+        dc2EnrollmentExpiresAt: ctx.connectivity.get().enrollmentExpiresAt,
+        dc2EnrollmentTokenDays: ctx.connectivity.get().enrollmentTokenDays,
+        dc2EnrollmentRequireApproval: ctx.connectivity.get().enrollmentRequireApproval,
+        dc2EnrollmentTokenConfigured: Boolean(ctx.connectivity.get().enrollmentTokenHash) && !ctx.connectivity.get().enrollmentRevoked,
         tunnelPortStart: ctx.env.tunnelPortStart,
         tunnelPortEnd: ctx.env.tunnelPortEnd,
         socks5Enabled: ctx.dashboard.get().socks5Enabled,
@@ -429,6 +435,7 @@ export function createApp(ctx: AppContext): express.Express {
             sessionPath: record ? decided.sessionPath : null,
             lastSeen: status.lastSeen ?? record?.lastAgentStatus?.lastSeen ?? null,
             zerotierPending: Boolean(record?.zerotierPending),
+            enrollmentPending: Boolean(record?.enrollmentPending),
           },
         });
       }
@@ -464,7 +471,7 @@ export function createApp(ctx: AppContext): express.Express {
       await ctx.hosts.remove(req.params.id);
       await ctx.dc2.remove(req.params.id);
       if (record) {
-        await removeAuthorizedKeyLine(LAB_AUTHORIZED_KEYS, record.publicKeyOpenSsh);
+        await removeAuthorizedKeyLine(ctx.env.dc2AuthorizedKeysPath, record.publicKeyOpenSsh);
         const authorizedKeys = await ctx.dc2.authorizedKeysFile();
         await fsPromises.mkdir(path.dirname(ctx.env.dc2RegistryPath), { recursive: true });
         await fsPromises.writeFile(path.join(path.dirname(ctx.env.dc2RegistryPath), "dc2-authorized_keys"), authorizedKeys, {
@@ -847,6 +854,8 @@ export function createApp(ctx: AppContext): express.Express {
         tailscaleAuthKey?: string;
         tailscaleApiToken?: string;
         zerotierApiToken?: string;
+        enrollmentTokenDays?: number;
+        enrollmentRequireApproval?: boolean;
       } = {};
       if (typeof body.labIpv6Host === "string" && body.labIpv6Host.trim()) patch.labIpv6Host = body.labIpv6Host.trim();
       if (body.labIpv6Port !== undefined) {
@@ -887,6 +896,17 @@ export function createApp(ctx: AppContext): express.Express {
       if (typeof body.zerotierApiToken === "string" && body.zerotierApiToken.trim()) {
         patch.zerotierApiToken = body.zerotierApiToken.trim();
       }
+      if (body.enrollmentTokenDays !== undefined) {
+        const days = Number(body.enrollmentTokenDays);
+        if (!Number.isInteger(days) || days < 1 || days > 365) {
+          res.status(400).json({ error: "enrollmentTokenDays must be between 1 and 365" });
+          return;
+        }
+        patch.enrollmentTokenDays = days;
+      }
+      if (typeof body.enrollmentRequireApproval === "boolean") {
+        patch.enrollmentRequireApproval = body.enrollmentRequireApproval;
+      }
       const prefs = await ctx.connectivity.set(patch);
       res.json({
         dc2LabIpv6Host: prefs.labIpv6Host,
@@ -899,6 +919,9 @@ export function createApp(ctx: AppContext): express.Express {
         dc2TailscaleAuthKeyConfigured: Boolean(prefs.tailscaleAuthKey),
         dc2TailscaleApiTokenConfigured: Boolean(prefs.tailscaleApiToken),
         dc2ZerotierApiTokenConfigured: Boolean(prefs.zerotierApiToken),
+        dc2EnrollmentTokenDays: prefs.enrollmentTokenDays,
+        dc2EnrollmentRequireApproval: prefs.enrollmentRequireApproval,
+        dc2EnrollmentExpiresAt: prefs.enrollmentExpiresAt,
       });
     } catch (err) {
       next(err);
@@ -938,46 +961,108 @@ export function createApp(ctx: AppContext): express.Express {
     }
   });
 
-  app.post("/api/hosts/:id/dc2/installer", async (req, res, next) => {
+  const sendGenericInstaller = async (res: express.Response, rotate: boolean) => {
+    const settings = ctx.connectivity.get();
+    const labHostKeys = await readLabHostPublicKeys(settings.labHostKey || ctx.env.dc2LabHostKey);
+    const labHostKey = labHostKeys[0] || settings.labHostKey || (await readLabHostPublicKey(ctx.env.dc2LabHostKey));
+    const paths = resolveDc2Paths(projectRoot());
+    let tailscaleAuthKey = settings.tailscaleAuthKey;
+    if (!tailscaleAuthKey && settings.tailscaleApiToken) {
+      try {
+        tailscaleAuthKey = (await mintTailscaleAuthKey(settings.tailscaleApiToken)).key;
+      } catch {
+        tailscaleAuthKey = "";
+      }
+    }
+    const zerotierApiToken = settings.zerotierApiToken || ctx.dashboard.get().zerotierApiToken;
+    const enrollmentToken = await ensureEnrollmentToken(ctx.connectivity, rotate);
+    const enrollKey = await ensureEnrollHostKey(path.join(path.dirname(ctx.env.connectivityPath), "dc2-enroll-hostkey"));
+    let labClientPublicKey = "";
+    const hosts = await ctx.hosts.list();
+    const keyPath = hosts[0]?.sshKeyPath;
+    if (keyPath) {
+      try {
+        labClientPublicKey = (await fsPromises.readFile(`${keyPath}.pub`, "utf8")).trim();
+      } catch {
+        labClientPublicKey = "";
+      }
+    }
+    const bundle = await buildInstallerBat({
+      settings: {
+        ...ctx.connectivity.get(),
+        labHostKey,
+        labHostKeys,
+        tailscaleAuthKey,
+        zerotierApiToken,
+        enrollmentToken,
+        labDashboardPort: ctx.env.port,
+        labClientPublicKey,
+        enrollHostKey: enrollKey.publicKey,
+      },
+      scriptsDir: paths.scriptsDir,
+      toolsDir: ctx.env.dc2ToolsDir || paths.toolsDir,
+    });
+    if (settings.tailscaleAuthKey && tailscaleAuthKey === settings.tailscaleAuthKey) {
+      await ctx.connectivity.set({ tailscaleAuthKey: "" });
+    }
+    res.setHeader("Content-Type", "application/octet-stream");
+    res.setHeader("Content-Disposition", `attachment; filename="${bundle.filename}"`);
+    res.send(bundle.bat);
+  };
+
+  app.post("/api/connectivity/installer", async (_req, res, next) => {
     try {
-      const host = await requireHost(ctx, req.params.id);
+      await sendGenericInstaller(res, false);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post("/api/connectivity/installer/regenerate", async (_req, res, next) => {
+    try {
+      await ensureEnrollmentToken(ctx.connectivity, true);
+      res.json({ ok: true, expiresAt: ctx.connectivity.get().enrollmentExpiresAt });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post("/api/connectivity/enroll", async (req, res, next) => {
+    try {
       const settings = ctx.connectivity.get();
       const labHostKeys = await readLabHostPublicKeys(settings.labHostKey || ctx.env.dc2LabHostKey);
       const labHostKey = labHostKeys[0] || settings.labHostKey || (await readLabHostPublicKey(ctx.env.dc2LabHostKey));
-      const record = await ctx.dc2.ensureHost(host.id, host.hostname);
-      const paths = resolveDc2Paths(projectRoot());
-      let tailscaleAuthKey = settings.tailscaleAuthKey;
-      if (!tailscaleAuthKey && settings.tailscaleApiToken) {
-        try {
-          tailscaleAuthKey = (await mintTailscaleAuthKey(settings.tailscaleApiToken)).key;
-        } catch {
-          tailscaleAuthKey = "";
-        }
-      }
-      const zerotierApiToken = settings.zerotierApiToken || ctx.dashboard.get().zerotierApiToken;
-      const bundle = await buildInstallerBat({
-        host,
-        record,
-        settings: { ...settings, labHostKey, labHostKeys, tailscaleAuthKey, zerotierApiToken },
-        scriptsDir: paths.scriptsDir,
-        toolsDir: ctx.env.dc2ToolsDir || paths.toolsDir,
+      const result = await enrollHost({
+        body: (req.body ?? {}) as EnrollmentRequest,
+        ip: req.ip || req.socket.remoteAddress || "",
+        hosts: ctx.hosts,
+        registry: ctx.dc2,
+        connectivity: ctx.connectivity,
+        bundleSettings: { ...settings, labHostKey, labHostKeys },
+        logPath: path.join(ctx.env.logRoot, "enrollment.log"),
+        authorizedKeysPath: ctx.env.dc2AuthorizedKeysPath,
+        registryDir: path.dirname(ctx.env.dc2RegistryPath),
       });
-      await ctx.dc2.markBundled(host.id, !zerotierApiToken);
-      if (settings.tailscaleAuthKey && tailscaleAuthKey === settings.tailscaleAuthKey) {
-        await ctx.connectivity.set({ tailscaleAuthKey: "" });
-      }
-      const authorizedKeys = await ctx.dc2.authorizedKeysFile();
-      await fsPromises.mkdir(path.dirname(ctx.env.dc2RegistryPath), { recursive: true });
-      await fsPromises.writeFile(path.join(path.dirname(ctx.env.dc2RegistryPath), "dc2-authorized_keys"), authorizedKeys, {
-        encoding: "utf8",
-        mode: 0o600,
-      });
-      const appendState = await appendAuthorizedKeyLine(LAB_AUTHORIZED_KEYS, bundle.authorizedKeyLine);
-      res.setHeader("X-DHD-Authorized-Keys", appendState);
-      res.setHeader("X-DHD-Authorized-Keys-Line", bundle.authorizedKeyLine);
-      res.setHeader("Content-Type", "application/octet-stream");
-      res.setHeader("Content-Disposition", `attachment; filename="${bundle.filename}"`);
-      res.send(bundle.bat);
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post("/api/hosts/:id/connectivity/approve-enrollment", async (req, res, next) => {
+    try {
+      const host = await requireHost(ctx, req.params.id);
+      await ctx.dc2.setEnrollmentPending(host.id, false);
+      if (host.hidden) await ctx.hosts.update(host.id, { ...host, hidden: false });
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post("/api/hosts/:id/dc2/installer", async (_req, res, next) => {
+    try {
+      await sendGenericInstaller(res, false);
     } catch (err) {
       next(err);
     }
@@ -1004,7 +1089,7 @@ export function createApp(ctx: AppContext): express.Express {
       const host = await requireHost(ctx, req.params.id);
       const record = await ctx.dc2.get(host.id);
       await ctx.dc2.remove(host.id);
-      if (record) await removeAuthorizedKeyLine(LAB_AUTHORIZED_KEYS, record.publicKeyOpenSsh);
+      if (record) await removeAuthorizedKeyLine(ctx.env.dc2AuthorizedKeysPath, record.publicKeyOpenSsh);
       const authorizedKeys = await ctx.dc2.authorizedKeysFile();
       await fsPromises.writeFile(path.join(path.dirname(ctx.env.dc2RegistryPath), "dc2-authorized_keys"), authorizedKeys, {
         encoding: "utf8",
@@ -1138,7 +1223,7 @@ export function createApp(ctx: AppContext): express.Express {
       }
       const record = await ctx.dc2.get(host.id);
       await ctx.dc2.remove(host.id);
-      if (record) await removeAuthorizedKeyLine(LAB_AUTHORIZED_KEYS, record.publicKeyOpenSsh);
+      if (record) await removeAuthorizedKeyLine(ctx.env.dc2AuthorizedKeysPath, record.publicKeyOpenSsh);
       const authorizedKeys = await ctx.dc2.authorizedKeysFile();
       await fsPromises.writeFile(path.join(path.dirname(ctx.env.dc2RegistryPath), "dc2-authorized_keys"), authorizedKeys, {
         encoding: "utf8",

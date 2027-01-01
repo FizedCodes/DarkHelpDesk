@@ -74,7 +74,7 @@ If the Lab DHD server can write that file, it appends the line itself. Otherwise
 
 Fleet cards show mesh up/down, IPv6 tunnel up/down/unavailable, last seen, and which path the session is using.
 
-**Install DHD Connectivity Agent** downloads one self-contained `Install-DHD-Connectivity-Agent.bat` for that PC. The bat embeds the service binary, config, per-host keypair, and Lab host-key pins. Double-click once on the target PC. Setup also installs or enables Windows OpenSSH Server if it is missing, so DHD still works over the mesh.
+**Add PC** downloads one generic `Install-DHD-Connectivity-Agent.bat`. The bat embeds the service binary, scripts, Lab host-key pins, Lab endpoints, and an enrollment token. It does not contain a private key. Copy it to any PC and double-click it. The PC generates its own ed25519 key, keeps the private key locally, and enrolls with Lab. Re-running on the same PC updates that host. **Regenerate installer** in Settings replaces the token. Lab host keys stay pinned. The restricted enrollment SSH listener accepts only user `dhd-enroll`, password = enrollment token, and the `enroll` command.
 
 The installer detects Tailscale, ZeroTier, IPv6, and Lab LAN, then chooses the legs:
 

@@ -6,6 +6,10 @@ import { attachVncBridge, createVncWss, upgradeVnc } from "./remote/bridge.js";
 import { attachWebrtcBridge, createWebrtcWss, upgradeWebrtc } from "./remote/webrtc-bridge.js";
 import { proxyPreviewUpgrade, proxyTunnelUpgrade } from "./remote/proxy.js";
 import { installServerLogging } from "./logs/serverLog.js";
+import path from "node:path";
+import { enrollHost, type EnrollmentRequest } from "./dc2/enroll.js";
+import { ensureEnrollHostKey, startEnrollmentSsh } from "./dc2/enroll-ssh.js";
+import { readLabHostPublicKey, readLabHostPublicKeys } from "./dc2/hostkey.js";
 
 async function main(): Promise<void> {
   installServerLogging();
@@ -52,6 +56,31 @@ async function main(): Promise<void> {
   });
 
   ctx.probes.start();
+  try {
+    const enrollKey = await ensureEnrollHostKey(path.join(path.dirname(env.connectivityPath), "dc2-enroll-hostkey"));
+    startEnrollmentSsh({
+      hostKeyPem: enrollKey.privateKey,
+      connectivity: ctx.connectivity,
+      enroll: async (body: EnrollmentRequest, ip: string) => {
+        const settings = ctx.connectivity.get();
+        const labHostKeys = await readLabHostPublicKeys(settings.labHostKey || env.dc2LabHostKey);
+        const labHostKey = labHostKeys[0] || settings.labHostKey || (await readLabHostPublicKey(env.dc2LabHostKey));
+        return enrollHost({
+          body,
+          ip,
+          hosts: ctx.hosts,
+          registry: ctx.dc2,
+          connectivity: ctx.connectivity,
+          bundleSettings: { ...settings, labHostKey, labHostKeys },
+          logPath: path.join(env.logRoot, "enrollment.log"),
+          authorizedKeysPath: env.dc2AuthorizedKeysPath,
+          registryDir: path.dirname(env.dc2RegistryPath),
+        });
+      },
+    });
+  } catch (err) {
+    console.error("[enroll-ssh] not started:", err instanceof Error ? err.message : err);
+  }
 
   const shutdown = async () => {
     ctx.probes.stop();

@@ -413,6 +413,9 @@ func (e *mfEncoder) encodeNV12Texture(nv12 uintptr, width, height int, key bool)
 			continue
 		}
 	}
+	if e.async {
+		e.drainAsyncEvents()
+	}
 	if len(e.annexBuf) == 0 {
 		return nil, errNeedMoreInput
 	}

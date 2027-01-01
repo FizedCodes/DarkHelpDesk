@@ -76,6 +76,8 @@ type Server struct {
 	abrScale           float64
 	abrState           string
 	micAck             bool
+	inFlight           map[int]int
+	memDone            chan struct{}
 	activeTrack        *capture.ActiveMonitorTracker
 	hostActive         int
 	viewerPriority     int
@@ -146,6 +148,7 @@ func New(opt Options) (*Server, error) {
 		cap.Close()
 		return nil, err
 	}
+	encode.ProbeEncoders()
 	enc := encode.Open()
 	_ = aud.SetOutput("auto")
 	_ = aud.SetMicDevice("auto")
@@ -193,7 +196,10 @@ func New(opt Options) (*Server, error) {
 		lastActive:        -1,
 		idleExit:          func() { os.Exit(0) },
 		captureNs:         map[int]int64{},
+		inFlight:          map[int]int{},
+		memDone:           make(chan struct{}),
 	}
+	StartMemoryLog(srv.memDone)
 	if flags.Current().ActiveMonitor {
 		srv.activeTrack = capture.NewActiveMonitorTrackerHold(capture.ActiveMonitorDwell)
 	}
@@ -2285,6 +2291,10 @@ func (s *Server) CapturePath() string {
 func (s *Server) Close() {
 	s.mu.Lock()
 	s.closed = true
+	if s.memDone != nil {
+		close(s.memDone)
+		s.memDone = nil
+	}
 	s.mu.Unlock()
 	s.disarmIdleWatch()
 	s.enc.Close()

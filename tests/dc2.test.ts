@@ -315,7 +315,7 @@ describe("Connectivity dashboard API and mesh vs IPv6 probe", () => {
       labHostKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeKeyForTestsOnly000000000000 lab",
     });
     const res = await request(app)
-      .post(`/api/hosts/${id}/dc2/installer`)
+      .post("/api/connectivity/installer")
       .buffer(true)
       .parse((response, callback) => {
         const chunks: Buffer[] = [];
@@ -329,8 +329,8 @@ describe("Connectivity dashboard API and mesh vs IPv6 probe", () => {
     expect(bat).toContain("::DHD-PAYLOAD-BEGIN");
     expect(bat).toContain("Start-Process");
     const listed = await request(app).get("/api/hosts");
-    expect(listed.body.hosts[0].dc2.provisioned).toBe(true);
-    expect(listed.body.hosts[0].dc2.reverseSshPort).toBe(23000);
+    expect(listed.body.hosts[0].dc2.provisioned).toBe(false);
+    expect(listed.body.hosts[0].hostname).toBe(sampleHost.hostname);
   });
 
   it("marks a host online via the IPv6 tunnel when mesh SSH is down", async () => {

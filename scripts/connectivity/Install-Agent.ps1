@@ -25,7 +25,8 @@ function Write-InstallLog {
   param([string]$Message)
   $safe = $Message
   if ($script:TailscaleAuthKey) { $safe = $safe.Replace($script:TailscaleAuthKey, "[redacted]") }
-  if ($script:ZeroTierApiToken) { $safe = $safe.Replace($script:ZeroTierApiToken, "[redacted]") }
+    if ($script:ZeroTierApiToken) { $safe = $safe.Replace($script:ZeroTierApiToken, "[redacted]") }
+  if ($script:EnrollmentToken) { $safe = $safe.Replace($script:EnrollmentToken, "[redacted]") }
   Add-Content -LiteralPath $logPath -Value ("{0} {1}" -f (Get-Date).ToUniversalTime().ToString("o"), $safe)
   Write-Host $safe
 }
@@ -76,8 +77,17 @@ function Get-ZeroTierCli {
 $installCfg = Get-Content -LiteralPath (Join-Path $here "install.json") -Raw | ConvertFrom-Json
 $script:TailscaleAuthKey = [string]$installCfg.tailscaleAuthKey
 $script:ZeroTierApiToken = [string]$installCfg.zerotierApiToken
+$script:EnrollmentToken = [string]$installCfg.enrollmentToken
 $labIpv6Host = [string]$installCfg.labIpv6Host
 $labIpv6Port = [int]$installCfg.labIpv6Port
+$labDashboardPort = 3844
+if ($installCfg.labDashboardPort) { $labDashboardPort = [int]$installCfg.labDashboardPort }
+$labTailscaleHost = [string]$installCfg.labTailscaleHost
+if (-not $labTailscaleHost) { $labTailscaleHost = "lab.mouse-rudd.ts.net" }
+$labZeroTierIp = [string]$installCfg.labZeroTierIp
+if (-not $labZeroTierIp) { $labZeroTierIp = "10.241.72.0" }
+$enrollSshPort = 47823
+if ($installCfg.enrollSshPort) { $enrollSshPort = [int]$installCfg.enrollSshPort }
 
 Write-InstallLog "Detecting Tailscale, ZeroTier, IPv6, and Lab LAN..."
 
@@ -217,7 +227,7 @@ if (-not $setupIpv6) {
   Write-InstallLog "IPv6 reverse tunnel was not started by this install branch."
 }
 
-$required = @("agent.json", "host_ed25519", "known_hosts", "dhd-connectivity-agent.exe", "Uninstall-Agent.ps1")
+$required = @("known_hosts", "dhd-connectivity-agent.exe", "Uninstall-Agent.ps1")
 foreach ($name in $required) {
   $src = Join-Path $here $name
   if (-not (Test-Path -LiteralPath $src)) {
@@ -228,13 +238,112 @@ foreach ($name in $required) {
 New-Item -ItemType Directory -Force -Path $installDir | Out-Null
 New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
 Copy-Item -LiteralPath (Join-Path $here "dhd-connectivity-agent.exe") -Destination (Join-Path $installDir "dhd-connectivity-agent.exe") -Force
-Copy-Item -LiteralPath (Join-Path $here "agent.json") -Destination (Join-Path $dataDir "agent.json") -Force
-Copy-Item -LiteralPath (Join-Path $here "host_ed25519") -Destination (Join-Path $dataDir "host_ed25519") -Force
 Copy-Item -LiteralPath (Join-Path $here "known_hosts") -Destination (Join-Path $dataDir "known_hosts") -Force
 Copy-Item -LiteralPath (Join-Path $here "Uninstall-Agent.ps1") -Destination (Join-Path $dataDir "Uninstall-Agent.ps1") -Force
 
 icacls $dataDir /inheritance:r /grant:r "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F" | Out-Null
-icacls (Join-Path $dataDir "host_ed25519") /inheritance:r /grant:r "SYSTEM:F" "Administrators:F" | Out-Null
+
+$keyPath = Join-Path $dataDir "host_ed25519"
+if (-not (Test-Path -LiteralPath $keyPath)) {
+  Write-InstallLog "Generating this PC's enrollment key"
+  & ssh-keygen -t ed25519 -f $keyPath -N '""' -C ("dhd-" + $env:COMPUTERNAME) -q
+}
+if (-not (Test-Path -LiteralPath $keyPath)) { throw "Could not create the local enrollment key" }
+icacls $keyPath /inheritance:r /grant:r "SYSTEM:F" "Administrators:F" | Out-Null
+$publicKey = (Get-Content -LiteralPath ($keyPath + ".pub") -Raw).Trim()
+
+$machineId = ""
+try { $machineId = [string](Get-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Cryptography" -Name MachineGuid).MachineGuid } catch { $machineId = "" }
+if (-not $machineId) { $machineId = $env:COMPUTERNAME }
+
+function Get-FirstIp {
+  param([string]$Prefix)
+  $hit = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.IPAddress -like $Prefix } | Select-Object -First 1
+  if ($hit) { return [string]$hit.IPAddress }
+  return ""
+}
+$ztIp = Get-FirstIp "10.241.*"
+$tsIp = ""
+$tsHit = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.IPAddress -like "100.*" } | Select-Object -First 1
+if ($tsHit) { $tsIp = [string]$tsHit.IPAddress }
+$lanIp = Get-FirstIp "192.168.5.*"
+$v6 = ""
+$v6Hit = Get-NetIPAddress -AddressFamily IPv6 -ErrorAction SilentlyContinue | Where-Object { $_.IPAddress -notlike "fe80*" -and $_.IPAddress -ne "::1" } | Select-Object -First 1
+if ($v6Hit) { $v6 = [string]$v6Hit.IPAddress }
+
+$enrollBody = @{
+  token = $script:EnrollmentToken
+  machineId = $machineId
+  hostname = $env:COMPUTERNAME
+  windowsUsername = $env:USERNAME
+  publicKey = $publicKey
+  zerotierIp = $ztIp
+  tailscaleIp = $tsIp
+  lanIp = $lanIp
+  ipv6 = $v6
+} | ConvertTo-Json -Compress
+
+function Invoke-HttpEnroll {
+  param([string]$Url)
+  try {
+    Write-InstallLog ("Enrolling with Lab at " + $Url)
+    return Invoke-RestMethod -Method Post -Uri $Url -ContentType "application/json" -Body $enrollBody -TimeoutSec 8
+  } catch {
+    Write-InstallLog ("Enrollment path failed: " + $Url)
+    return $null
+  }
+}
+
+$enrolled = $null
+$httpPaths = @()
+if ($labOnLan) { $httpPaths += ("http://" + $labLanIp + ":" + $labDashboardPort + "/api/connectivity/enroll") }
+if ($meshPresent -or $installTailscale -or $joinTailscale -or $installZeroTier -or $joinZeroTier -or $labOnLan) {
+  $httpPaths += ("http://" + $labTailscaleHost + ":" + $labDashboardPort + "/api/connectivity/enroll")
+  $httpPaths += ("http://" + $labZeroTierIp + ":" + $labDashboardPort + "/api/connectivity/enroll")
+}
+if ($ipv6On) { $httpPaths += ("http://[" + $labIpv6Host + "]:" + $labDashboardPort + "/api/connectivity/enroll") }
+foreach ($url in $httpPaths) {
+  if ($enrolled) { break }
+  $enrolled = Invoke-HttpEnroll -Url $url
+}
+
+if (-not $enrolled -and $ipv6On) {
+  Write-InstallLog "Enrolling over the restricted IPv6 SSH path"
+  $ask = Join-Path $env:TEMP "dhd-enroll-askpass.cmd"
+  Set-Content -LiteralPath $ask -Value ("@echo off`r`necho " + $script:EnrollmentToken) -Encoding ASCII
+  $env:SSH_ASKPASS = $ask
+  $env:SSH_ASKPASS_REQUIRE = "force"
+  $env:DISPLAY = "1"
+  $payload = Join-Path $env:TEMP "dhd-enroll.json"
+  Set-Content -LiteralPath $payload -Value $enrollBody -Encoding ASCII
+  $known = Join-Path $dataDir "known_hosts"
+  try {
+    $sshOut = Get-Content -LiteralPath $payload -Raw | & ssh -6 -p $enrollSshPort -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$known -o PreferredAuthentications=password -o PubkeyAuthentication=no ("dhd-enroll@[" + $labIpv6Host + "]") enroll
+    if ($sshOut) { $enrolled = ($sshOut | Out-String) | ConvertFrom-Json }
+  } catch {
+    Write-InstallLog "Restricted IPv6 SSH enrollment failed"
+  }
+  Remove-Item -LiteralPath $ask -Force -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath $payload -Force -ErrorAction SilentlyContinue
+}
+
+if (-not $enrolled -or -not $enrolled.agent) {
+  throw "Enrollment with Lab failed. Check the enrollment token and that Lab is reachable."
+}
+($enrolled.agent | ConvertTo-Json -Depth 6) | Set-Content -LiteralPath (Join-Path $dataDir "agent.json") -Encoding UTF8
+Write-InstallLog ("Enrolled host " + $enrolled.hostId + " on reverse port " + $enrolled.reverseSshPort)
+
+$labClientKey = [string]$installCfg.labClientPublicKey
+if ($labClientKey) {
+  $authKeys = "C:\ProgramData\ssh\administrators_authorized_keys"
+  New-Item -ItemType Directory -Force -Path "C:\ProgramData\ssh" | Out-Null
+  $existingKeys = ""
+  if (Test-Path -LiteralPath $authKeys) { $existingKeys = Get-Content -LiteralPath $authKeys -Raw }
+  if ($existingKeys -notlike ("*" + ($labClientKey.Split(" ")[1]) + "*")) {
+    Add-Content -LiteralPath $authKeys -Value $labClientKey
+  }
+  icacls $authKeys /inheritance:r /grant:r "SYSTEM:F" "Administrators:F" | Out-Null
+}
 
 $existing = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
 if ($existing) {

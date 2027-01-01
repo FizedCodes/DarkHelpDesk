@@ -411,6 +411,7 @@ func ClearBlacklist() {
 	loadBlacklistLocked()
 	blacklist = nil
 	saveBlacklistLocked()
+	ResetQSVSession()
 }
 
 // ReloadBlacklistForTest forces the next lookup to read the file again.

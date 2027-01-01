@@ -513,6 +513,15 @@ func (e *mfEncoder) RequestKeyframe() {
 	e.mu.Unlock()
 }
 
+func (e *mfEncoder) ReleaseBuffers() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.nv12Buf = nil
+	e.annexBuf = nil
+	e.outBuf = nil
+	e.sps, e.pps = nil, nil
+}
+
 func (e *mfEncoder) Close() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -838,6 +847,9 @@ func (e *mfEncoder) encodeNV12(nv12 []byte, key bool) ([]byte, error) {
 			// Keep draining while the MFT still has output.
 			continue
 		}
+	}
+	if e.async {
+		e.drainAsyncEvents()
 	}
 	if len(e.annexBuf) == 0 {
 		return nil, errNeedMoreInput
@@ -1301,11 +1313,20 @@ func (e *mfEncoder) collectAsyncEvents(timeout time.Duration, ready func() bool)
 	return fmt.Errorf("timed out waiting for MFT events")
 }
 
+func (e *mfEncoder) drainAsyncEvents() {
+	for e.pumpAsyncEvent() {
+	}
+}
+
 func (e *mfEncoder) waitAsyncEvent(want uint32, timeout time.Duration) error {
+	// Drain every queued event. HaveOutput and NeedInput can arrive in either
+	// order, and blocking on a single type drops the other.
+	e.drainAsyncEvents()
 	if e.takeAsyncEvent(want) {
 		return nil
 	}
 	if err := e.collectAsyncEvents(timeout, func() bool {
+		e.drainAsyncEvents()
 		if want == meTransformNeedInput {
 			return e.needInputCount > 0
 		}
@@ -1314,9 +1335,15 @@ func (e *mfEncoder) waitAsyncEvent(want uint32, timeout time.Duration) error {
 		}
 		return false
 	}); err != nil {
+		e.drainAsyncEvents()
+		if e.takeAsyncEvent(want) {
+			return nil
+		}
 		if want == meTransformHaveOutput {
 			return errNeedMoreInput
 		}
+		e.needInputCount = 0
+		e.haveOutputCount = 0
 		return fmt.Errorf("timed out waiting for MFT event %d", want)
 	}
 	if e.takeAsyncEvent(want) {

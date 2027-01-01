@@ -351,13 +351,13 @@ describe("fleet wiring", () => {
       expect(source).not.toContain("friend PC");
     }
     expect(fleet).toContain("Scan LAN");
-    expect(fleet).toContain("Install DHD Connectivity Agent");
+    expect(fleet).toContain("Download installer");
     expect(fleet).not.toContain("Setup Script (.bat)");
     expect(fleet).not.toContain("Headless Onboard");
     expect(fleet).toContain("Revoke / Uninstall");
     expect(fleet).toContain("LAN_SCAN_STAGES");
     expect(mobile).toContain("Scan LAN");
-    expect(mobile).toContain("Install DHD Connectivity Agent");
+    expect(mobile).toContain("Download installer");
     expect(mobile).not.toContain("Setup Script (.bat)");
     expect(mobile).not.toContain("Headless Onboard");
     expect(mobile).toContain("Revoke / Uninstall");

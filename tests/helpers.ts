@@ -35,6 +35,7 @@ export async function makeTempEnv(overrides: Partial<EnvConfig> = {}): Promise<{
     ztSocksContainer: "zerotier-socks5",
     dc2ToolsDir: path.join(dir, "dc2"),
     dc2RegistryPath: path.join(dir, "dc2-registry.json"),
+    dc2AuthorizedKeysPath: path.join(dir, "dhd-dc2_authorized_keys"),
     dc2LabIpv6Host: "2600:4040:7cd9:7100::110",
     dc2LabIpv6Port: 47822,
     dc2LabZeroTierIp: "10.241.0.2",

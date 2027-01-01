@@ -27,6 +27,7 @@ export function MobileFleetScreen({
   const navigate = useNavigate();
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState<FriendHost | "new" | null>(null);
+  const [addPcOpen, setAddPcOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [discovering, setDiscovering] = useState(false);
   const [members, setMembers] = useState<ZeroTierMember[] | null>(null);
@@ -163,7 +164,7 @@ export function MobileFleetScreen({
           <button className="mobile-icon-btn" onClick={() => void discover()} disabled={discovering} aria-label="Sync ZeroTier">
             ZT
           </button>
-          <button className="mobile-icon-btn mobile-icon-btn-accent" onClick={() => setEditing("new")} aria-label="Add PC">
+          <button className="mobile-icon-btn mobile-icon-btn-accent" onClick={() => setAddPcOpen(true)} aria-label="Add PC">
             +
           </button>
           <button className="mobile-icon-btn" onClick={() => setToolsOpen((open) => !open)} aria-label="Settings">
@@ -251,16 +252,6 @@ export function MobileFleetScreen({
                 </div>
                 {menuHostId === host.id ? (
                   <div className="mt-2 flex flex-wrap gap-2" onClick={(event) => event.stopPropagation()}>
-                    <button
-                      className="btn text-xs"
-                      onClick={() => {
-                        void downloadPost(`/api/hosts/${host.id}/dc2/installer`, "Install-DHD-Connectivity-Agent.bat").catch((err) =>
-                          setError(err instanceof Error ? err.message : String(err)),
-                        );
-                      }}
-                    >
-                      Install DHD Connectivity Agent
-                    </button>
                     <button
                       className="btn text-xs"
                       onClick={() => {
@@ -391,6 +382,33 @@ export function MobileFleetScreen({
 
       {lan.revokeHost ? (
         <RevokeSupportModal host={lan.revokeHost} onClose={() => lan.setRevokeHost(null)} onDone={reloadHosts} />
+      ) : null}
+      {addPcOpen ? (
+        <div className="mobile-sheet" onClick={() => setAddPcOpen(false)}>
+          <div className="mobile-sheet-card" onClick={(event) => event.stopPropagation()}>
+            <div className="mb-2 font-semibold">Add PC</div>
+            <p className="mb-3 text-sm text-[var(--muted)]">Copy to the PC, double-click, pick how it connects.</p>
+            <button
+              className="btn btn-accent mb-2 w-full"
+              onClick={() => {
+                void downloadPost("/api/connectivity/installer", "Install-DHD-Connectivity-Agent.bat").catch((err) =>
+                  setError(err instanceof Error ? err.message : String(err)),
+                );
+              }}
+            >
+              Download installer
+            </button>
+            <button
+              className="btn w-full"
+              onClick={() => {
+                setAddPcOpen(false);
+                setEditing("new");
+              }}
+            >
+              Add manually (advanced)
+            </button>
+          </div>
+        </div>
       ) : null}
       {editing ? (
         <HostForm

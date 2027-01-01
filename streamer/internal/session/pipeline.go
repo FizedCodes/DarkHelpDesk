@@ -397,6 +397,14 @@ func (s *Server) encodeAndSendMonitor(writer *packetWriter, mon capture.MonitorF
 		s.requestMonitorKeyframe(mon.Index)
 	}
 	encode.NoteCapture(encoder)
+	background := allView && mon.Index != activeIndex && fpsCap > 0 && fpsCap <= 10
+	if !s.beginTileFrame(mon.Index, background) {
+		if dirty {
+			s.markMonitorPendingDirty(mon.Index)
+		}
+		return
+	}
+	defer s.endTileFrame(mon.Index)
 	encodeStarted := time.Now()
 	encoded, err := encodeCaptured(encoder, width, height, bgra, mon.Frame.GPU, quality, needScale)
 	s.noteEncodeFallback(mon.Index, encoder, mon.Frame.GPU, encoded, err)

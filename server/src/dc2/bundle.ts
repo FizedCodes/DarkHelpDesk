@@ -2,7 +2,6 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { FriendHost } from "../types.js";
 import type { Dc2HostRecord } from "./registry.js";
-import { authorizedKeyLine } from "./keys.js";
 import { knownHostsFile, LAB_HOST_KEY_PINS } from "./watch.js";
 import { buildSelfContainedBat } from "./bat.js";
 import { buildZip } from "./zip.js";
@@ -44,15 +43,29 @@ export function companionConfigJson(host: FriendHost, record: Dc2HostRecord, set
   )}\n`;
 }
 
-export function installConfigJson(settings: Dc2BundleSettings): string {
+export function installConfigJson(settings: Dc2BundleSettings & {
+  enrollmentToken?: string;
+  labDashboardPort?: number;
+  labClientPublicKey?: string;
+  enrollHostKey?: string;
+  enrollSshPort?: number;
+}): string {
   return `${JSON.stringify(
     {
       labIpv6Host: settings.labIpv6Host,
       labIpv6Port: settings.labIpv6Port,
       labLanIp: LAB_LAN_IP,
+      labDashboardPort: settings.labDashboardPort ?? settings.labProbePort ?? 3844,
+      labTailscaleHost: settings.labTailscaleHost,
+      labZeroTierIp: settings.labZeroTierIp || "10.241.72.0",
       zerotierNetworkId: ZEROTIER_NETWORK_ID,
       tailscaleAuthKey: settings.tailscaleAuthKey ?? "",
       zerotierApiToken: settings.zerotierApiToken ?? "",
+      enrollmentToken: settings.enrollmentToken ?? "",
+      labClientPublicKey: settings.labClientPublicKey ?? "",
+      enrollHostKey: settings.enrollHostKey ?? "",
+      enrollSshPort: settings.enrollSshPort ?? 47823,
+      sshUser: settings.sshUser,
     },
     null,
     2,
@@ -60,16 +73,23 @@ export function installConfigJson(settings: Dc2BundleSettings): string {
 }
 
 export async function buildInstallerBat(opts: {
-  host: FriendHost;
-  record: Dc2HostRecord;
-  settings: Dc2BundleSettings;
+  settings: Dc2BundleSettings & {
+    enrollmentToken: string;
+    labDashboardPort?: number;
+    labClientPublicKey?: string;
+    enrollHostKey?: string;
+    enrollSshPort?: number;
+  };
   scriptsDir: string;
   toolsDir: string;
-}): Promise<{ filename: string; bat: string; authorizedKeyLine: string }> {
+}): Promise<{ filename: string; bat: string }> {
   if (!opts.settings.labHostKey.trim() && !(opts.settings.labHostKeys ?? []).length) {
     throw Object.assign(new Error("Lab SSH host key pin is not configured. Set it in Settings before generating a Connectivity Agent installer."), {
       status: 400,
     });
+  }
+  if (!opts.settings.enrollmentToken.trim()) {
+    throw Object.assign(new Error("Enrollment token is missing. Regenerate the installer."), { status: 400 });
   }
   const exePath = path.join(opts.toolsDir, "dhd-connectivity-agent.exe");
   let exe: Buffer;
@@ -82,26 +102,25 @@ export async function buildInstallerBat(opts: {
     );
   }
   const hostKeys = opts.settings.labHostKeys?.length ? opts.settings.labHostKeys : [opts.settings.labHostKey];
-  const line = authorizedKeyLine({
-    publicKeyOpenSsh: opts.record.publicKeyOpenSsh,
-    reverseSshPort: opts.record.reverseSshPort,
-    comment: `dhd-${opts.record.hostId}`,
-  });
+  const known = knownHostsFile(opts.settings.labIpv6Host, opts.settings.labIpv6Port, hostKeys);
+  const enrollPort = opts.settings.enrollSshPort ?? 47823;
+  const enrollKnown = opts.settings.enrollHostKey
+    ? knownHostsFile(opts.settings.labIpv6Host, enrollPort, [opts.settings.enrollHostKey])
+    : "";
   const entries = [
     { name: "Install-Agent.ps1", data: await fs.readFile(path.join(opts.scriptsDir, "connectivity", "Install-Agent.ps1")) },
     { name: "Uninstall-Agent.ps1", data: await fs.readFile(path.join(opts.scriptsDir, "connectivity", "Uninstall-Agent.ps1")) },
     { name: "dhd-connectivity-agent.exe", data: exe },
-    { name: "agent.json", data: Buffer.from(companionConfigJson(opts.host, opts.record, opts.settings), "utf8") },
     { name: "install.json", data: Buffer.from(installConfigJson(opts.settings), "utf8") },
-    { name: "host_ed25519", data: Buffer.from(opts.record.privateKeyPem, "utf8") },
-    { name: "host_ed25519.pub", data: Buffer.from(`${opts.record.publicKeyOpenSsh}\n`, "utf8") },
-    { name: "known_hosts", data: Buffer.from(knownHostsFile(opts.settings.labIpv6Host, opts.settings.labIpv6Port, hostKeys), "utf8") },
+    { name: "known_hosts", data: Buffer.from(`${known}${enrollKnown}`, "utf8") },
   ];
   const bat = buildSelfContainedBat(entries);
+  if (/BEGIN (?:OPENSSH |RSA |EC )?PRIVATE KEY/.test(bat)) {
+    throw new Error("Generic installer must not contain a private key");
+  }
   return {
     filename: "Install-DHD-Connectivity-Agent.bat",
     bat,
-    authorizedKeyLine: line,
   };
 }
 

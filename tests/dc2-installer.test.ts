@@ -139,7 +139,7 @@ describe("self-contained installer bat", () => {
     expect(JSON.stringify(listedBefore.body)).not.toContain(ztToken);
 
     const res = await request(app)
-      .post(`/api/hosts/${id}/dc2/installer`)
+      .post("/api/connectivity/installer")
       .buffer(true)
       .parse((response, callback) => {
         const chunks: Buffer[] = [];
@@ -156,13 +156,15 @@ describe("self-contained installer bat", () => {
     const zip = extractPayload(bat);
     const files = readStoreZip(zip);
     expect([...files.keys()].sort()).toEqual(
-      ["Install-Agent.ps1", "Uninstall-Agent.ps1", "agent.json", "dhd-connectivity-agent.exe", "host_ed25519", "host_ed25519.pub", "install.json", "known_hosts"].sort(),
+      ["Install-Agent.ps1", "Uninstall-Agent.ps1", "dhd-connectivity-agent.exe", "install.json", "known_hosts"].sort(),
     );
     expect(files.get("dhd-connectivity-agent.exe")?.toString()).toBe("MZ-fake-agent");
-    const installJson = JSON.parse(files.get("install.json")!.toString("utf8")) as { tailscaleAuthKey: string; zerotierApiToken: string };
+    const installJson = JSON.parse(files.get("install.json")!.toString("utf8")) as { tailscaleAuthKey: string; zerotierApiToken: string; enrollmentToken: string };
     expect(installJson.tailscaleAuthKey).toBe(secretKey);
     expect(installJson.zerotierApiToken).toBe(ztToken);
-    expect(files.get("agent.json")!.toString("utf8")).not.toContain(secretKey);
+    expect(installJson.enrollmentToken.length).toBeGreaterThan(8);
+    expect(bat).not.toContain("BEGIN OPENSSH PRIVATE KEY");
+    expect(files.has("host_ed25519")).toBe(false);
     expect(redactSecrets(`joined with ${secretKey}`, [secretKey])).toBe("joined with [redacted]");
 
     const after = JSON.parse(await fs.readFile(env.connectivityPath, "utf8")) as { tailscaleAuthKey: string };
@@ -196,14 +198,17 @@ describe("self-contained installer bat", () => {
     expect(listed.body.hosts[0].zerotierIp).toBe("10.241.0.44");
     const fleet = await fs.readFile(path.join(process.cwd(), "client/src/pages/FleetPage.tsx"), "utf8");
     const mobile = await fs.readFile(path.join(process.cwd(), "client/src/components/mobile/MobileFleetScreen.tsx"), "utf8");
-    expect(fleet).toContain("Install DHD Connectivity Agent");
-    expect(fleet).toContain("              Install DHD Connectivity Agent");
+    expect(fleet).not.toContain("Install DHD Connectivity Agent");
+    expect(fleet).toContain("Download installer");
+    expect(fleet).toContain("Add manually (advanced)");
+    expect(fleet).toContain("Copy to the PC, double-click, pick how it connects.");
     expect(fleet).not.toContain("DHD-Connectivity-Agent-${host.hostname}.zip");
     expect(fleet).toContain("Finish onboarding (add mesh leg)");
     expect(fleet).not.toContain("Setup Script (.bat)");
     expect(fleet).not.toContain("Headless Onboard");
     expect(mobile).not.toContain("Setup Script (.bat)");
     expect(mobile).not.toContain("Headless Onboard");
-    expect(mobile).toContain("Install DHD Connectivity Agent");
+    expect(mobile).not.toContain("Install DHD Connectivity Agent");
+    expect(mobile).toContain("Download installer");
   });
 });

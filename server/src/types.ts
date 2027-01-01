@@ -1,7 +1,7 @@
 export type SshRouteId = "grokbot" | "lab";
 export type SshRouteMode = "auto" | SshRouteId;
 export type HostRouteOverride = "inherit" | SshRouteMode;
-export type ConnectionMode = "zerotier" | "lan" | "tailscale";
+export type ConnectionMode = "zerotier" | "lan" | "tailscale" | "ipv6";
 
 export interface RouteEndpoint {
   host: string;
@@ -24,6 +24,7 @@ export interface FriendHost {
   sshKeyPath: string;
   notes: string;
   connectionMode?: ConnectionMode;
+  machineId?: string;
   lanExpiryDays?: number;
   lastConnectedAt?: string;
   routes: {
@@ -172,6 +173,7 @@ export interface EnvConfig {
   ztSocksContainer: string;
   dc2ToolsDir: string;
   dc2RegistryPath: string;
+  dc2AuthorizedKeysPath: string;
   dc2LabIpv6Host: string;
   dc2LabIpv6Port: number;
   dc2LabZeroTierIp: string;

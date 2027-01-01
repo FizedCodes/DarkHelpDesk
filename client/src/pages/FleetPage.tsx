@@ -30,6 +30,7 @@ export function FleetPage() {
   const { openDock } = useToolsDock();
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState<FriendHost | "new" | null>(null);
+  const [addPcOpen, setAddPcOpen] = useState(false);
   const [actionHost, setActionHost] = useState<FriendHost | null>(null);
   const [scanHost, setScanHost] = useState<FriendHost | null>(null);
   const [scanLines, setScanLines] = useState<string[]>([]);
@@ -240,7 +241,7 @@ export function FleetPage() {
           <button className="btn" onClick={() => void discover()} disabled={discovering}>
             {discovering ? "Discovering..." : "Sync / Discover from ZeroTier"}
           </button>
-          <button className="btn btn-accent" onClick={() => setEditing("new")}>
+          <button className="btn btn-accent" onClick={() => setAddPcOpen(true)}>
             Add PC
           </button>
         </div>
@@ -262,26 +263,6 @@ export function FleetPage() {
             </div>
           </div>
           <div className="flex flex-wrap gap-2">
-            <button
-              className="btn btn-accent"
-              onClick={() => {
-                void confirm({
-                  title: `Install DHD Connectivity Agent for ${active.name}?`,
-                  message:
-                    "This downloads one self-contained Install-DHD-Connectivity-Agent.bat for the selected PC. Copy that file to the PC and double-click it once. The Windows service starts at boot, health-checks the mesh, and keeps a warm IPv6 reverse-SSH tunnel to Lab.",
-                  target: `${active.name} · ${active.hostname}`,
-                  confirmLabel: "Download installer",
-                }).then((ok) => {
-                  if (ok) {
-                    void downloadPost(`/api/hosts/${active.id}/dc2/installer`, "Install-DHD-Connectivity-Agent.bat").catch((err) =>
-                      setError(err instanceof Error ? err.message : String(err)),
-                    );
-                  }
-                });
-              }}
-            >
-              Install DHD Connectivity Agent
-            </button>
             <button
               className="btn"
               onClick={() => {
@@ -625,6 +606,38 @@ export function FleetPage() {
         />
       ) : null}
 
+      {addPcOpen ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <div className="panel w-full max-w-md p-4">
+            <h2 className="text-lg font-semibold">Add PC</h2>
+            <p className="mt-2 text-sm text-[var(--muted)]">Copy to the PC, double-click, pick how it connects.</p>
+            <div className="mt-4 flex flex-wrap gap-2">
+              <button
+                className="btn btn-accent"
+                onClick={() => {
+                  void downloadPost("/api/connectivity/installer", "Install-DHD-Connectivity-Agent.bat").catch((err) =>
+                    setError(err instanceof Error ? err.message : String(err)),
+                  );
+                }}
+              >
+                Download installer
+              </button>
+              <button className="btn" onClick={() => setAddPcOpen(false)}>
+                Close
+              </button>
+            </div>
+            <button
+              className="mt-3 text-sm text-[var(--muted)] underline"
+              onClick={() => {
+                setAddPcOpen(false);
+                setEditing("new");
+              }}
+            >
+              Add manually (advanced)
+            </button>
+          </div>
+        </div>
+      ) : null}
       {editing ? (
         <HostForm
           initial={editing === "new" || !editing.id ? (editing === "new" ? undefined : editing) : editing}

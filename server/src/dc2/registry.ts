@@ -15,6 +15,9 @@ const hostRecordSchema = z.object({
   createdAt: z.string().min(1),
   lastBundleAt: z.string().nullable().default(null),
   zerotierPending: z.boolean().default(false),
+  machineId: z.string().max(80).optional(),
+  enrollmentPending: z.boolean().default(false),
+  localKey: z.boolean().default(false),
   lastAgentStatus: z
     .object({
       meshUp: z.boolean().optional(),
@@ -65,8 +68,64 @@ export class Dc2Registry {
         lastBundleAt: null,
         lastAgentStatus: null,
         zerotierPending: false,
+        enrollmentPending: false,
+        localKey: false,
       };
       hosts.push(record);
+      return record;
+    });
+  }
+
+  async findByMachineId(machineId: string): Promise<Dc2HostRecord | undefined> {
+    const id = machineId.trim();
+    if (!id) return undefined;
+    return (await this.read()).hosts.find((host) => host.machineId === id);
+  }
+
+  /** Register a public key generated on the PC. The private key never leaves that PC. */
+  async enrollPublicKey(opts: {
+    hostId: string;
+    hostname: string;
+    publicKeyOpenSsh: string;
+    machineId: string;
+    enrollmentPending?: boolean;
+  }): Promise<Dc2HostRecord> {
+    return this.mutate(async (hosts) => {
+      const byMachine = opts.machineId ? hosts.find((host) => host.machineId === opts.machineId) : undefined;
+      const existing = byMachine ?? hosts.find((host) => host.hostId === opts.hostId);
+      if (existing) {
+        existing.publicKeyOpenSsh = opts.publicKeyOpenSsh;
+        existing.machineId = opts.machineId || existing.machineId;
+        existing.localKey = true;
+        existing.enrollmentPending = Boolean(opts.enrollmentPending);
+        existing.lastBundleAt = new Date().toISOString();
+        return existing;
+      }
+      const used = new Set(hosts.map((host) => host.reverseSshPort));
+      const reverseSshPort = nextFreePort(this.reversePortStart, used);
+      const record: Dc2HostRecord = {
+        hostId: opts.hostId,
+        publicKeyOpenSsh: opts.publicKeyOpenSsh,
+        privateKeyPem: "local-only",
+        reverseSshPort,
+        provisionToken: crypto.randomBytes(18).toString("hex"),
+        createdAt: new Date().toISOString(),
+        lastBundleAt: new Date().toISOString(),
+        lastAgentStatus: null,
+        zerotierPending: false,
+        machineId: opts.machineId,
+        enrollmentPending: Boolean(opts.enrollmentPending),
+        localKey: true,
+      };
+      hosts.push(record);
+      return record;
+    });
+  }
+
+  async setEnrollmentPending(hostId: string, pending: boolean): Promise<void> {
+    await this.mutate((hosts) => {
+      const record = hosts.find((host) => host.hostId === hostId);
+      if (record) record.enrollmentPending = pending;
       return record;
     });
   }

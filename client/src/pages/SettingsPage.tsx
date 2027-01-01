@@ -25,6 +25,8 @@ export function SettingsPage({ onSettingsSaved }: { onSettingsSaved?: () => void
   const [tailscaleAuthKey, setTailscaleAuthKey] = useState("");
   const [tailscaleApiToken, setTailscaleApiToken] = useState("");
   const [zerotierApiToken, setZerotierApiToken] = useState("");
+  const [enrollmentDays, setEnrollmentDays] = useState(7);
+  const [enrollmentApproval, setEnrollmentApproval] = useState(false);
   const [dc2Info, setDc2Info] = useState<{ operatorChecklist: string[]; sshdSnippet: string; authorizedKeys: string } | null>(null);
 
   const load = async () => {
@@ -39,6 +41,8 @@ export function SettingsPage({ onSettingsSaved }: { onSettingsSaved?: () => void
     setLabZeroTierIp(data.dc2LabZeroTierIp);
     setLabTailscaleHost(data.dc2LabTailscaleHost);
     setLabProbePort(data.dc2LabProbePort);
+    setEnrollmentDays(data.dc2EnrollmentTokenDays ?? 7);
+    setEnrollmentApproval(Boolean(data.dc2EnrollmentRequireApproval));
     if (data.socks5Enabled) setAdvancedOpen(true);
     const dc2 = await api<{ operatorChecklist: string[]; sshdSnippet: string; authorizedKeys: string }>("/api/dc2");
     setDc2Info(dc2);
@@ -94,6 +98,8 @@ export function SettingsPage({ onSettingsSaved }: { onSettingsSaved?: () => void
           tailscaleAuthKey: tailscaleAuthKey.trim() || undefined,
           tailscaleApiToken: tailscaleApiToken.trim() || undefined,
           zerotierApiToken: zerotierApiToken.trim() || undefined,
+          enrollmentTokenDays: enrollmentDays,
+          enrollmentRequireApproval: enrollmentApproval,
         }),
       });
       setLabHostKey("");
@@ -286,9 +292,36 @@ export function SettingsPage({ onSettingsSaved }: { onSettingsSaved?: () => void
         <p className="mt-2 text-sm text-[var(--muted)]">
           Agent binary: {settings.dc2ToolsReady ? "Ready" : "Missing — run scripts/build-connectivity-agent.sh"}
         </p>
-        <button className="btn btn-accent mt-3" onClick={() => void saveDc2()}>
-          Save Connectivity Agent settings
-        </button>
+        <label className="mt-3 block text-sm">
+          Enrollment token lifetime (days)
+          <input className="input mt-1" type="number" min={1} max={365} value={enrollmentDays} onChange={(e) => setEnrollmentDays(Number(e.target.value))} />
+        </label>
+        <label className="mt-3 flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={enrollmentApproval} onChange={(e) => setEnrollmentApproval(e.target.checked)} />
+          Require approval for new enrollments
+        </label>
+        <p className="mt-1 text-sm text-[var(--muted)]">
+          Default is off, so a new PC joins the fleet as soon as the installer enrolls. The token is stored hashed, expires, and can be replaced.
+          {settings.dc2EnrollmentExpiresAt ? ` Current token expires ${new Date(settings.dc2EnrollmentExpiresAt).toLocaleString()}.` : ""}
+        </p>
+        <div className="mt-3 flex flex-wrap gap-2">
+          <button className="btn btn-accent" onClick={() => void saveDc2()}>
+            Save Connectivity Agent settings
+          </button>
+          <button
+            className="btn"
+            onClick={() => {
+              void api("/api/connectivity/installer/regenerate", { method: "POST" })
+                .then(() => {
+                  setNotice("Installer token regenerated. Download a new installer. Older copies can no longer enroll.");
+                  return load();
+                })
+                .catch((err) => setError(err instanceof Error ? err.message : String(err)));
+            }}
+          >
+            Regenerate installer
+          </button>
+        </div>
         {dc2Info ? (
           <div className="mt-4 space-y-2 text-sm text-[var(--muted)]">
             {dc2Info.operatorChecklist.map((line) => (
