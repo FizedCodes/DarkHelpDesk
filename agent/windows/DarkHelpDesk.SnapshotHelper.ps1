@@ -1,4 +1,4 @@
-# Per-user helper: captures the interactive desktop for Periodic Snapshot Capture.
+# Per-user helper: captures the interactive desktop for VNC Backup (periodic snapshot capture).
 # Runs in the logged-on user's session (a Session-0 service cannot do this).
 # Images live only in memory: resized to <=1280px wide, JPEG quality 67,
 # uploaded one at a time (no overlap), and skipped when unchanged.

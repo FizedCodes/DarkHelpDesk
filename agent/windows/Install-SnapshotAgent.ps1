@@ -1,4 +1,4 @@
-# Installs Periodic Snapshot Capture on a friend PC. Run as Administrator.
+# Installs VNC Backup (periodic snapshot capture) on a friend PC. Run as Administrator.
 # Usage:
 #   .\Install-SnapshotAgent.ps1 -ServerBaseUrl https://<lab>:3844 -DeviceId <host-id> -AgentToken <token-from-web-ui>
 # Creates: a Windows service (control/polling, Session 0) plus a per-user
@@ -19,7 +19,7 @@ if ($Uninstall) {
   Stop-Service $serviceName -ErrorAction SilentlyContinue
   sc.exe delete $serviceName | Out-Null
   Unregister-ScheduledTask -TaskName $helperTask -Confirm:$false -ErrorAction SilentlyContinue
-  Write-Host 'Snapshot agent removed. Snapshots already on the server are kept until retention prunes them.'
+  Write-Host 'VNC Backup agent removed. Snapshots already on the server are kept until retention prunes them.'
   return
 }
 
@@ -48,7 +48,7 @@ if (Get-Service $serviceName -ErrorAction SilentlyContinue) {
   Stop-Service $serviceName -ErrorAction SilentlyContinue
   sc.exe config $serviceName binPath= "`"$serviceExe`"" | Out-Null
 } else {
-  New-Service -Name $serviceName -DisplayName 'DarkHelpDesk Snapshot Agent' `
+  New-Service -Name $serviceName -DisplayName 'DarkHelpDesk VNC Backup Agent' `
     -BinaryPathName "`"$serviceExe`"" -StartupType Automatic | Out-Null
 }
 sc.exe failure $serviceName reset= 60 actions= restart/5000/restart/5000/restart/5000 | Out-Null
@@ -61,4 +61,4 @@ Register-ScheduledTask -TaskName $helperTask -Action $action -Trigger $trigger -
 
 Start-Service $serviceName
 Start-ScheduledTask -TaskName $helperTask
-Write-Host "Installed. Use Start/Stop Snapshot Capture on this PC's page in the web UI; closing the status window does not stop capture."
+Write-Host "Installed. Use Start/Stop VNC Backup on this PC's page in the web UI; closing the status window does not stop capture."
