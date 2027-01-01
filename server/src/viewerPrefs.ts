@@ -20,6 +20,7 @@ export const mixerPrefsSchema = z.object({
   voiceIsolation: z.boolean().default(true),
   voiceIsolationMode: z.enum(["light", "standard", "strong"]).default("light"),
   roomBoost: z.boolean().default(false),
+  listenMode: z.enum(["voice", "room"]).default("voice"),
   micDevice: z.string().trim().min(1).max(240).default("auto"),
   outputDevice: z.string().trim().min(1).max(240).default("auto"),
   sessions: z.record(z.string(), sessionPrefSchema).default({}),

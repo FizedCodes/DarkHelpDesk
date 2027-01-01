@@ -692,6 +692,9 @@ func (s *Server) handleMessage(writer *packetWriter, msg protocol.Message) {
 		s.audio.SetVoiceIsolation(snap.VoiceIsolation)
 		s.audio.SetVoiceIsolationMode(snap.IsolationMode)
 		s.audio.SetNoiseAwareAGC(snap.NoiseAwareAGC)
+	case "reset-encoder-blacklist":
+		encode.ClearBlacklist()
+		diag.Printf("encoder blacklist cleared")
 	case "mixer-refresh":
 		s.refreshMixer()
 		s.writeMixer(writer)
@@ -1793,8 +1796,6 @@ func (s *Server) pumpAudio(writer *packetWriter, done <-chan struct{}) {
 	defer ticker.Stop()
 	gate := audio.AudioSendGate{}
 	encoder := audio.NewADPCMEncoder()
-	micEncoder := audio.NewADPCMEncoder()
-	var micLimiter *audio.Limiter
 	var desktopClock audio.TrackClock
 	var micClock audio.TrackClock
 	var desktopFrames uint64
@@ -1823,7 +1824,6 @@ func (s *Server) pumpAudio(writer *packetWriter, done <-chan struct{}) {
 			}
 			if rate != lastRate {
 				encoder.Reset()
-				micEncoder.Reset()
 				desktopClock = audio.TrackClock{}
 				micClock = audio.TrackClock{}
 				lastRate = rate
@@ -1831,40 +1831,7 @@ func (s *Server) pumpAudio(writer *packetWriter, done <-chan struct{}) {
 			stats := captureStatsOf(s.audio)
 			// Default is the v1.24.22 mixed path. ReadSplitChunks drains the same
 			// WASAPI FIFOs, so the two readers must never run in the same tick.
-			if snap.SeparateMic {
-				split := readSplitChunks(s.audio, snap.CaptureMic, snap.MicDevice, snap.MicVolume, snap.Master, snap.Muted)
-				desktopPeak, micPeak := s.audio.Peaks()
-				s.mixer.SetPeaks(desktopPeak, micPeak)
-				for _, chunk := range split {
-					desktop := prepareAudioPCM(chunk.Desktop, rate, low, s)
-					mic := chunk.Mic
-					if len(mic) > 0 {
-						mic = prepareMicPCM(mic, rate, low, &micLimiter)
-					}
-					send, keepalive := gate.ShouldSend(desktop, snap.Muted, snap.CaptureMic)
-					if !send {
-						if stats != nil {
-							stats.SuppressedPackets.Add(1)
-						}
-						continue
-					}
-					if keepalive {
-						desktop = audio.SilentPCM(desktop)
-					}
-					desktopClock.Advance(len(desktop) / audio.CanonicalChannels)
-					writer.sendAudioADPCM(encoder.Encode(rate, audio.CanonicalChannels, desktop))
-					desktopFrames++
-					if snap.CaptureMic && len(mic) > 0 {
-						micClock.Advance(len(mic) / audio.CanonicalChannels)
-						writer.sendMicADPCM(micEncoder.Encode(rate, audio.CanonicalChannels, mic))
-						micFrames++
-					}
-					sentWindow++
-					if stats != nil {
-						stats.SentPackets.Add(1)
-					}
-				}
-			} else {
+			{
 				chunks := readAudioChunks(s.audio, snap.CaptureMic, snap.MicDevice, snap.MicVolume, snap.Master, snap.Muted)
 				desktopPeak, micPeak := s.audio.Peaks()
 				s.mixer.SetPeaks(desktopPeak, micPeak)
@@ -1919,9 +1886,6 @@ func (s *Server) pumpAudio(writer *packetWriter, done <-chan struct{}) {
 					}
 				}
 				path := "mixed"
-				if snap.SeparateMic {
-					path = "split"
-				}
 				micUnder, deskUnder := uint64(0), uint64(0)
 				if stats != nil {
 					micUnder = stats.MicUnderruns.Load()

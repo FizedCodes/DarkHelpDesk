@@ -84,6 +84,14 @@ export const VIEWER_REPLACED_REASON = "replaced by another viewer";
 export const VIEWER_REPLACED_MESSAGE = "Another viewer took over this session";
 
 const activeViewers = new Map<string, { videoWs: WebSocket; audioWs: WebSocket | null }>();
+const streamerWriters = new Map<string, (message: StreamerMessage) => void>();
+
+export function sendStreamerControl(sessionId: string, message: StreamerMessage): boolean {
+  const write = streamerWriters.get(sessionId);
+  if (!write) return false;
+  write(message);
+  return true;
+}
 const pendingAudio = new Map<string, WebSocket>();
 
 export function replaceActiveViewer(sessionId: string, socket: WebSocket): void {
@@ -300,6 +308,7 @@ async function handleWebrtc(
   const writeStreamer = (message: StreamerMessage) => {
     if (stream.writable) stream.write(encodeJson(message));
   };
+  streamerWriters.set(sessionId, writeStreamer);
 
   const requestStreamerKeyframe = (reason: string) => {
     const now = Date.now();
@@ -595,7 +604,10 @@ async function handleWebrtc(
     if (typeof stream.close === "function") stream.close();
     else stream.destroy();
   };
-  socket.on("close", () => close("viewer socket closed"));
+  socket.on("close", () => {
+    streamerWriters.delete(sessionId);
+    close("viewer socket closed");
+  });
   socket.on("error", (err: Error) => close(`viewer socket error: ${err.message}`));
   stream.on("close", () => {
     webrtcLog(`tunnel closed session=${sessionId} conn=${bridgeId}`);

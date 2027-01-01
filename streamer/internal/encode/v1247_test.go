@@ -109,10 +109,10 @@ func TestPurgeMiskeyedNVENCKeepsQSV(t *testing.T) {
 	}
 	ReloadBlacklistForTest()
 	if Blacklisted(0x13adb, "nvenc-clsid", "31.0.101") {
-		t.Fatal("upgrade must purge NVENC entries recorded under the Intel LUID")
+		t.Fatal("an older blacklist file must be discarded")
 	}
-	if !Blacklisted(0x13adb, "qsv-clsid", "31.0.101") {
-		t.Fatal("valid QSV blacklist entry must stay")
+	if Blacklisted(0x13adb, "qsv-clsid", "31.0.101") {
+		t.Fatal("an older blacklist file must discard every entry, including QSV")
 	}
 }
 

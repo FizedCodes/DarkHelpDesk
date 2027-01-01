@@ -660,10 +660,10 @@ export function mixerDeltaMessages(prev: MixerDeltaState, next: MixerDeltaState)
       micBoost: Boolean(next.micBoost),
       micAgc: next.micAgc !== false,
       autoDuck: next.autoDuck !== false,
-      voiceIsolation: next.roomBoost ? false : next.voiceIsolation !== false,
+      voiceIsolation: next.voiceIsolation !== false,
       voiceIsolationMode: next.voiceIsolationMode === "standard" || next.voiceIsolationMode === "strong" ? next.voiceIsolationMode : "light",
-      separateMic: Boolean(next.separateMic),
-      noiseAwareAgc: Boolean(next.noiseAwareAgc),
+      separateMic: false,
+      noiseAwareAgc: false,
     });
   }
   if (next.outputDevice !== prev.outputDevice) {

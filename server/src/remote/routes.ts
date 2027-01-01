@@ -20,6 +20,7 @@ import { GATEWAY_SCRIPT, type TunnelManager } from "./tunnels.js";
 import { inspectVncTools, queryRemoteMonitors, type VncSessionManager } from "./vnc.js";
 import type { VncProgressStore } from "./vnc-progress.js";
 import { inspectWebrtcTools, type WebrtcSessionManager } from "./webrtc.js";
+import { sendStreamerControl } from "./webrtc-bridge.js";
 import type { WebrtcProgressStore } from "./webrtc-progress.js";
 import { joinRemotePath, normalizeRemotePath } from "./winpath.js";
 
@@ -205,6 +206,20 @@ export function registerRemoteRoutes(app: Express, ctx: AppContext, remote: Remo
       const sessionId = typeof req.body?.sessionId === "string" ? req.body.sessionId : "";
       if (sessionId) await remote.webrtc.stop(sessionId);
       else await remote.webrtc.stopHost(String(req.params.id));
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post("/api/hosts/:id/encoder-blacklist/reset", async (req, res, next) => {
+    try {
+      const host = await requireHost(ctx, String(req.params.id));
+      const session = remote.webrtc.sessionForHost(host.id);
+      if (!session || !sendStreamerControl(session.id, { type: "reset-encoder-blacklist" })) {
+        res.status(409).json({ error: "No live Remote Desktop session" });
+        return;
+      }
       res.json({ ok: true });
     } catch (err) {
       next(err);

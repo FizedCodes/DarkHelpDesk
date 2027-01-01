@@ -1,7 +1,7 @@
 export const JITTER_TARGET_MIN_MS = 40;
 export const JITTER_TARGET_MAX_MS = 300;
 export const JITTER_NORMAL_MAX_MS = 80;
-export const JITTER_START_MS = 60;
+export const JITTER_START_MS = 100;
 export const JITTER_CAP_MS = 300;
 export const JITTER_TRIM_CEILING_MS = 150;
 export const CONCEAL_FADE = 0.82;

@@ -15,6 +15,8 @@ import (
 	"darkhelpdesk/streamer/internal/winptr"
 )
 
+var peakVBROnce sync.Once
+
 const (
 	mfVersion                      = 0x00020070
 	mftEnumFlagSyncMFT             = 0x00000001
@@ -870,6 +872,10 @@ func (e *mfEncoder) activateHardwareH264() (uintptr, error) {
 			}
 		}
 		diag.Printf("other-adapter select name=%q captureLUID=%#x mftLUID=%#x vendor=%#x", other.Name, e.captureLUID, other.AdapterLUID, wantVendor)
+		if CrossAdapterBlacklisted(e.captureLUID, other.AdapterLUID, other.CLSID, other.Driver) {
+			releaseHeld()
+			return 0, fmt.Errorf("other-adapter hardware H.264 activate failed")
+		}
 	}
 	chosen, reason, ok := SelectHardwareEncoder(cands, wantLUID, wantVendor)
 	if e.allowOtherHW && ok && chosen.AdapterLUID != 0 && chosen.AdapterLUID == e.captureLUID {
@@ -1004,7 +1010,7 @@ func enumerateHardwareH264() ([]heldHardwareMFT, []HWEncoderCandidate, error) {
 		cand := HWEncoderCandidate{Name: name, AdapterLUID: luid, VendorID: vendor, CLSID: activateCLSID(act), Driver: adapterDriverVersion(luid)}
 		heldActs = append(heldActs, heldHardwareMFT{act: act, cand: cand})
 		if Blacklisted(cand.AdapterLUID, cand.CLSID, cand.Driver) {
-			diag.Printf("encoder skip blacklisted MFT name=%q luid=%#x clsid=%s", cand.Name, cand.AdapterLUID, cand.CLSID)
+			diag.Printf("encoder skip blacklisted MFT name=%q luid=%#x clsid=%s mode=matched", cand.Name, cand.AdapterLUID, cand.CLSID)
 			return
 		}
 		cands = append(cands, cand)
@@ -1469,7 +1475,9 @@ func codecGetUint(transform uintptr, key windows.GUID) (uint32, error) {
 func applyRateControl(transform uintptr, bitrate int) int {
 	peak := MaxBitRateForTarget(bitrate)
 	if err := codecSetUint(transform, guidAVEncCommonRateControlMode, 1); err != nil { // PeakConstrainedVBR
-		diag.Printf("ICodecAPI PeakConstrainedVBR unavailable: %v", err)
+		peakVBROnce.Do(func() {
+			diag.Printf("ICodecAPI PeakConstrainedVBR unavailable: %v", err)
+		})
 		_ = codecSetUint(transform, guidAVEncCommonMeanBitRate, uint32(bitrate))
 	} else {
 		_ = codecSetUint(transform, guidAVEncCommonMeanBitRate, uint32(bitrate))

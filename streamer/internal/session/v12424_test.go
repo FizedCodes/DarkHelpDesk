@@ -18,16 +18,11 @@ func TestDefaultAudioPathIsMixedAndReadersAreExclusive(t *testing.T) {
 		t.Fatal("pumpAudio not found")
 	}
 	pump := text[start:end]
-	if !strings.Contains(pump, "if snap.SeparateMic {") {
-		t.Fatal("split path must stay behind the opt-in flag")
+	if strings.Contains(pump, "readSplitChunks") {
+		t.Fatal("split mic path must be removed")
 	}
-	splitAt := strings.Index(pump, "readSplitChunks")
-	mixedAt := strings.Index(pump, "readAudioChunks")
-	if splitAt < 0 || mixedAt < 0 || mixedAt < splitAt {
-		t.Fatal("mixed reader must be the default branch")
-	}
-	if strings.Count(pump, "readAudioChunks") != 1 || strings.Count(pump, "readSplitChunks") != 1 {
-		t.Fatal("each tick must call only one capture reader")
+	if strings.Count(pump, "readAudioChunks") != 1 {
+		t.Fatal("each tick must read the mixed capture once")
 	}
 }
 

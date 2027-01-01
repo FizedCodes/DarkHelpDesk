@@ -234,6 +234,8 @@ export function DesktopPage({
     const muted = !on;
     setLocalMuted(muted);
     webrtcRef.current?.setLocalMuted(muted);
+    setMixer((prev) => ({ ...prev, muted, masterTouched: true }));
+    webrtcRef.current?.send({ type: "mixer-master", master: mixerRef.current.master, muted });
     if (selected?.id) void saveViewerPrefs(selected.id, { desktopAudio: on });
   };
   const [clipboardOpen, setClipboardOpen] = useState(false);
@@ -567,15 +569,15 @@ export function DesktopPage({
             micBoost: restored.micBoost,
             micAgc: restored.micAgc,
             autoDuck: restored.autoDuck,
-            voiceIsolation: restored.roomBoost ? false : restored.voiceIsolation,
+            voiceIsolation: restored.voiceIsolation,
             voiceIsolationMode: restored.voiceIsolationMode,
-            separateMic: Boolean(restored.separateMic),
-            noiseAwareAgc: Boolean(restored.noiseAwareAgc),
+            separateMic: false,
+            noiseAwareAgc: false,
           });
-          live.setSeparateMic(Boolean(restored.separateMic));
+          live.setListenMode(restored.listenMode === "room" ? "room" : "voice");
           live.send({ type: "mixer-output", outputDevice: restored.outputDevice });
           live.setMaster(restored.master, restored.muted);
-          live.setRoomBoost(Boolean(restored.roomBoost));
+          live.setListenMode(restored.listenMode === "room" ? "room" : "voice");
           for (const message of savedSessionRestoreMessages(mixerRef.current.sessions, savedMixerPrefsRef.current)) {
             live.send(message);
           }
@@ -590,6 +592,10 @@ export function DesktopPage({
       if (typeof prefs.desktopAudio === "boolean") {
         setLocalMuted(!prefs.desktopAudio);
         webrtcRef.current?.setLocalMuted(!prefs.desktopAudio);
+        setMixer((prev) => ({ ...prev, muted: !prefs.desktopAudio, masterTouched: true }));
+      } else if (prefs.mixer?.muted) {
+        setLocalMuted(true);
+        webrtcRef.current?.setLocalMuted(true);
       }
       prefsReadyRef.current = true;
     });
@@ -877,15 +883,15 @@ export function DesktopPage({
       micBoost: restore.micBoost,
       micAgc: restore.micAgc,
       autoDuck: restore.autoDuck,
-      voiceIsolation: restore.roomBoost ? false : restore.voiceIsolation,
+      voiceIsolation: restore.voiceIsolation,
       voiceIsolationMode: restore.voiceIsolationMode,
-      separateMic: Boolean(restore.separateMic),
-      noiseAwareAgc: Boolean(restore.noiseAwareAgc),
+      separateMic: false,
+      noiseAwareAgc: false,
     });
-    handle.setSeparateMic(Boolean(restore.separateMic));
+    handle.setListenMode(restore.listenMode === "room" ? "room" : "voice");
     handle.send({ type: "mixer-output", outputDevice: restore.outputDevice });
     handle.setMaster(restore.master, restore.muted);
-    handle.setRoomBoost(Boolean(restore.roomBoost));
+    handle.setListenMode(restore.listenMode === "room" ? "room" : "voice");
     mixerHolds.current = holdMixerControls(mixerHolds.current, [
       "master",
       "muted",
@@ -1157,8 +1163,9 @@ export function DesktopPage({
             ? payloadMixer.voiceIsolationMode
             : prev.voiceIsolationMode,
         roomBoost: keepSaved ? saved.roomBoost : prev.roomBoost,
-        separateMic: keepSaved ? Boolean(saved.separateMic) : Boolean(prev.separateMic),
-        noiseAwareAgc: keepSaved ? Boolean(saved.noiseAwareAgc) : Boolean(prev.noiseAwareAgc),
+        separateMic: false,
+        noiseAwareAgc: false,
+        listenMode: keepSaved ? (saved.listenMode === "room" ? "room" : "voice") : (prev.listenMode === "room" ? "room" : "voice"),
         micRawChannels: payloadMixer.micRawChannels ?? prev.micRawChannels,
         micArray: payloadMixer.micArray ?? prev.micArray,
         rnnoiseAvailable: payloadMixer.rnnoiseAvailable ?? prev.rnnoiseAvailable,
@@ -1218,8 +1225,11 @@ export function DesktopPage({
     mixerHolds.current = holdMixerControls(mixerHolds.current, keys);
     const prev = mixer;
     setMixer({ ...next, error: undefined });
-    webrtcRef.current?.setRoomBoost(Boolean(next.roomBoost));
-    webrtcRef.current?.setSeparateMic(Boolean(next.separateMic));
+    webrtcRef.current?.setListenMode(next.listenMode === "room" ? "room" : "voice");
+    if (next.muted !== prev.muted) {
+      setLocalMuted(next.muted);
+      webrtcRef.current?.setLocalMuted(next.muted);
+    }
     if (selected?.id && prefsReadyRef.current) {
       savedMixerPrefsRef.current = mixerPrefsFromState(next, savedMixerPrefsRef.current);
       void saveViewerPrefs(selected.id, { mixer: savedMixerPrefsRef.current, splitRatio, fitMode });
@@ -2348,6 +2358,18 @@ export function DesktopPage({
                     Adv statistics
                   </button>
                 </div>
+                <div className="rd-more-row">
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => {
+                      webrtcRef.current?.send({ type: "reset-encoder-blacklist" });
+                      if (selected?.id) void api(`/api/hosts/${selected.id}/encoder-blacklist/reset`, { method: "POST", body: "{}" });
+                    }}
+                  >
+                    Reset encoder blacklist
+                  </button>
+                </div>
               </div>
               <div className="rd-more-section">
                 <div className="rd-more-title">Zoom bindings</div>
@@ -2979,8 +3001,8 @@ export function DesktopPage({
         <RdChip
           icon="speaker"
           label="Desktop audio"
-          pressed={!localMuted}
-          title={!localMuted ? "Remote desktop audio on" : "Remote desktop audio off"}
+          pressed={!localMuted && !mixer.muted}
+          title={!localMuted && !mixer.muted ? "Remote desktop audio on" : "Remote desktop audio off"}
           onClick={() => setDesktopAudioOn(localMuted)}
         />
         <RdChip icon="eye" label="View-Only" pressed={viewOnly} onClick={() => setViewOnly((prev) => !prev)} />

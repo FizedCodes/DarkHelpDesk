@@ -13,6 +13,7 @@ const (
 	stepUpAfter         = 30 * time.Second
 	keyframeResetEvery  = 5 * time.Second
 	hardwareBanAfter    = 2
+	otherOpenCap        = 6
 )
 
 func (e *fallbackEncoder) now() time.Time {
@@ -152,9 +153,22 @@ func (e *fallbackEncoder) openOtherHardwareLocked() {
 	if e.otherHW != nil || e.captureLUID == 0 || !e.ladder.AllowOtherHW {
 		return
 	}
+	now := e.now()
+	if e.otherOpenTries >= otherOpenCap {
+		return
+	}
+	if !e.otherOpenNext.IsZero() && now.Before(e.otherOpenNext) {
+		return
+	}
 	enc, err := openOtherHardware(e.captureLUID, e.captureVendor)
 	if err != nil {
-		diag.Printf("other-adapter NVENC open failed captureLUID=%#x: %v", e.captureLUID, err)
+		e.otherOpenTries++
+		wait := time.Second << (e.otherOpenTries - 1)
+		if wait > 30*time.Second {
+			wait = 30 * time.Second
+		}
+		e.otherOpenNext = now.Add(wait)
+		diag.Printf("other-adapter NVENC open failed captureLUID=%#x try=%d/%d backoff=%s: %v", e.captureLUID, e.otherOpenTries, otherOpenCap, wait, err)
 		return
 	}
 	e.otherHW = enc
@@ -443,8 +457,8 @@ func (e *fallbackEncoder) noteHardwareFailureLocked() {
 		if e.otherHWFails >= hardwareBanAfter {
 			e.otherBanned = true
 			id := encoderIdentity(e.otherHW)
-			diag.Printf("ladder blacklist other-adapter hardware after %d failures luid=%#x clsid=%s", e.otherHWFails, id.LUID, id.CLSID)
-			RememberBlacklist(id.LUID, id)
+			diag.Printf("ladder blacklist other-adapter hardware after %d failures captureLUID=%#x encoderLUID=%#x clsid=%s mode=crossAdapter", e.otherHWFails, e.captureLUID, id.LUID, id.CLSID)
+			RememberCrossAdapter(e.captureLUID, id)
 		}
 		return
 	}
@@ -535,7 +549,7 @@ func (e *fallbackEncoder) refreshBlacklistLocked() {
 	if e.otherHW != nil {
 		other := encoderIdentity(e.otherHW)
 		otherLUID := other.LUID
-		if otherLUID != 0 && Blacklisted(otherLUID, other.CLSID, other.Driver) {
+		if otherLUID != 0 && CrossAdapterBlacklisted(e.captureLUID, otherLUID, other.CLSID, other.Driver) {
 			e.otherBanned = true
 			e.persistedOtherBan = true
 		}

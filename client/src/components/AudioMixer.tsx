@@ -35,6 +35,7 @@ export interface MixerState {
   roomBoost?: boolean;
   separateMic?: boolean;
   noiseAwareAgc?: boolean;
+  listenMode?: "voice" | "room";
   micRawChannels?: number;
   micArray?: boolean;
   rnnoiseAvailable?: boolean;
@@ -66,6 +67,7 @@ export const DEFAULT_MIXER: MixerState = {
   roomBoost: false,
   separateMic: false,
   noiseAwareAgc: false,
+  listenMode: "voice",
   micDevice: "auto",
   outputDevice: "auto",
   sessions: [],
@@ -271,35 +273,12 @@ export function AudioMixer({
           Light is the default for a new host. It removes stationary fan and hiss and keeps every voice.
           Strong (AI) stays opt-in and uses RNNoise when the streamer can load it.
         </p>
-        <label className="mb-2 flex items-center gap-2 text-sm">
-          <input
-            type="checkbox"
-            checked={Boolean(state.roomBoost)}
-            disabled={!state.captureMic}
-            onChange={(e) => onChange({ ...state, roomBoost: e.target.checked })}
-          />
-          Room boost
-        </label>
-        <label className="mb-2 flex items-center gap-2 text-sm">
-          <input
-            type="checkbox"
-            checked={Boolean(state.separateMic)}
-            disabled={!state.captureMic}
-            onChange={(e) => onChange({ ...state, separateMic: e.target.checked })}
-          />
-          Separate mic stream (beta)
-        </label>
-        <label className="mb-2 flex items-center gap-2 text-sm">
-          <input
-            type="checkbox"
-            checked={Boolean(state.noiseAwareAgc)}
-            disabled={!state.captureMic || !state.micAgc}
-            onChange={(e) => onChange({ ...state, noiseAwareAgc: e.target.checked })}
-          />
-          Noise-aware AGC (beta)
-        </label>
+        <div className="mb-2 flex gap-2" role="group" aria-label="Listen mode">
+          <button type="button" className={`btn ${state.listenMode !== "room" ? "btn-accent" : ""}`} aria-pressed={state.listenMode !== "room"} onClick={() => onChange({ ...state, listenMode: "voice" })}>Voice</button>
+          <button type="button" className={`btn ${state.listenMode === "room" ? "btn-accent" : ""}`} aria-pressed={state.listenMode === "room"} onClick={() => onChange({ ...state, listenMode: "room" })}>Room</button>
+        </div>
         <p className="mb-3 text-xs text-[var(--muted)]">
-          Room boost runs in this browser on the received audio. Isolation turns off, distant speech is lifted, and a limiter keeps the level from clipping.
+          Voice keeps the current AGC and isolation. Room runs in this browser: speech EQ, capped noise reduction, and a gate that does not raise gain in silence. Mute desktop audio when using Room.
         </p>
         {state.micRawChannels != null ? (
           <p className="mb-3 text-xs text-[var(--muted)]">

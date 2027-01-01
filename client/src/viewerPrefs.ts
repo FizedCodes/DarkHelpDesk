@@ -27,6 +27,7 @@ export interface MixerPrefs {
   roomBoost: boolean;
   separateMic: boolean;
   noiseAwareAgc: boolean;
+  listenMode: "voice" | "room";
   micDevice: string;
   outputDevice: string;
   sessions: Record<string, MixerSessionPref>;
@@ -56,6 +57,7 @@ export const DEFAULT_MIXER_PREFS: MixerPrefs = {
   roomBoost: false,
   separateMic: false,
   noiseAwareAgc: false,
+  listenMode: "voice",
   micDevice: "auto",
   outputDevice: "auto",
   sessions: {},
@@ -90,9 +92,10 @@ export function migrateMixerPrefs(saved?: Partial<MixerPrefs> | null): MixerPref
     autoDuck: src.autoDuck ?? DEFAULT_MIXER_PREFS.autoDuck,
     voiceIsolation: src.voiceIsolation ?? DEFAULT_MIXER_PREFS.voiceIsolation,
     voiceIsolationMode: src.voiceIsolationMode == null ? "light" : normalizeIsolationMode(src.voiceIsolationMode, "light"),
-    roomBoost: Boolean(src.roomBoost),
-    separateMic: Boolean(src.separateMic),
-    noiseAwareAgc: Boolean(src.noiseAwareAgc),
+    roomBoost: false,
+    separateMic: false,
+    noiseAwareAgc: false,
+    listenMode: src.listenMode === "room" ? "room" : "voice",
     micDevice: src.micDevice || "auto",
     outputDevice: src.outputDevice || "auto",
     sessions,
@@ -139,9 +142,10 @@ export function mixerPrefsFromState(state: MixerState, previous?: Partial<MixerP
     autoDuck: state.autoDuck !== false,
     voiceIsolation: state.voiceIsolation !== false,
     voiceIsolationMode: normalizeIsolationMode(state.voiceIsolationMode),
-    roomBoost: Boolean(state.roomBoost),
-    separateMic: Boolean(state.separateMic),
-    noiseAwareAgc: Boolean(state.noiseAwareAgc),
+    roomBoost: false,
+    separateMic: false,
+    noiseAwareAgc: false,
+    listenMode: state.listenMode === "room" ? "room" : "voice",
     micDevice: state.micDevice || "auto",
     outputDevice: state.outputDevice || "auto",
     sessions,
@@ -167,9 +171,10 @@ export function applyMixerPrefs(base: MixerState, prefs?: Partial<MixerPrefs> | 
     autoDuck: prefs.autoDuck ?? base.autoDuck,
     voiceIsolation: prefs.voiceIsolation ?? base.voiceIsolation,
     voiceIsolationMode: prefs.voiceIsolationMode == null ? normalizeIsolationMode(base.voiceIsolationMode) : normalizeIsolationMode(prefs.voiceIsolationMode),
-    roomBoost: prefs.roomBoost ?? base.roomBoost ?? false,
-    separateMic: prefs.separateMic ?? base.separateMic ?? false,
-    noiseAwareAgc: prefs.noiseAwareAgc ?? base.noiseAwareAgc ?? false,
+    roomBoost: false,
+    separateMic: false,
+    noiseAwareAgc: false,
+    listenMode: prefs.listenMode === "room" ? "room" : prefs.listenMode === "voice" ? "voice" : base.listenMode === "room" ? "room" : "voice",
     micDevice: prefs.micDevice ?? base.micDevice,
     outputDevice: prefs.outputDevice ?? base.outputDevice,
     sessions,

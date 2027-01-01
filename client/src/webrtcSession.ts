@@ -25,7 +25,7 @@ import {
   type MonitorDecodeState,
 } from "./webrtcLiveness";
 import { audioContextNeedsResume, desktopAudioContext, unlockDesktopAudio } from "./desktopAudio";
-import { createRoomBoost, type RoomBoostChain } from "./roomBoost";
+import { createRoomListen, type ListenMode, type RoomListenChain } from "./roomListen";
 import { createWheelScaler, isMacViewer, mapViewerKeyEvent } from "./desktopInput";
 import {
   classifyWebrtcJson,
@@ -110,6 +110,7 @@ export interface WebrtcViewerHandle {
   setClickToTrack: (enabled: boolean) => void;
   setLocalMuted: (muted: boolean) => void;
   setRoomBoost: (enabled: boolean) => void;
+  setListenMode: (mode: "voice" | "room") => void;
   setSeparateMic: (enabled: boolean) => void;
   setDecodePaused: (paused: boolean) => void;
   setNetworkRtt: (rttMs: number) => void;
@@ -187,8 +188,8 @@ export async function attachWebrtcViewer(options: {
   const assembler = new ChunkAssembler();
   let audioCtx: AudioContext | null = desktopAudioContext();
   let gain: GainNode | null = null;
-  let roomBoost: RoomBoostChain | null = null;
-  let roomBoostOn = false;
+  let roomListen: RoomListenChain | null = null;
+  let listenMode: ListenMode = "voice";
   let htmlAudioRoute: HtmlAudioRoute | null = null;
   let player: PcmPlayer | null = null;
   let micPlayer: PcmPlayer | null = null;
@@ -734,15 +735,15 @@ export async function attachWebrtcViewer(options: {
       desktopGain.gain.value = 1;
       desktopGain.connect(gain);
     }
-    if (!roomBoost && gain) {
-      roomBoost = createRoomBoost(audioCtx, gain);
-      roomBoost.setEnabled(roomBoostOn);
+    if (!roomListen && gain) {
+      roomListen = createRoomListen(audioCtx, gain);
+      roomListen.setMode(listenMode);
     }
-    if (!player && roomBoost && desktopGain) {
-      player = createBufferSourcePlayer(audioCtx, splitMic ? desktopGain : roomBoost.input);
+    if (!player && roomListen && desktopGain) {
+      player = createBufferSourcePlayer(audioCtx, roomListen.input);
       setDesktopAudioPlayerMode("Buffer");
       if (!shouldPreferBufferAudioPlayer()) {
-        void createDesktopAudioPlayer(audioCtx, splitMic ? desktopGain : roomBoost.input).then((next) => {
+        void createDesktopAudioPlayer(audioCtx, roomListen.input).then((next) => {
           if (closed) {
             next.close();
             return;
@@ -752,8 +753,8 @@ export async function attachWebrtcViewer(options: {
         });
       }
     }
-    if (!micPlayer && roomBoost) {
-      micPlayer = createBufferSourcePlayer(audioCtx, roomBoost.input, () => player?.lastStart?.() ?? 0);
+    if (!micPlayer && roomListen) {
+      micPlayer = createBufferSourcePlayer(audioCtx, roomListen.input);
     }
     return audioCtx;
   };
@@ -765,12 +766,11 @@ export async function attachWebrtcViewer(options: {
     if (!packet) return;
     if (mic) micAudioPackets += 1;
     else desktopAudioPackets += 1;
-    // A split streamer puts the mic on its own packets. Play those packets even
-    // when the beta toggle is off, or a 1.24.24 streamer would arrive with no mic.
-    if (mic && !splitMic) splitMic = true;
     if (!mic) noteDesktopAudioPacket(packet);
     ensureAudio();
     applyLocalGain();
+    // Mixed path is the only send path. A leftover mic packet still plays so a
+    // split streamer cannot arrive with no mic.
     if (mic) micPlayer?.play(packet);
     else player?.play(packet);
   };
@@ -1577,9 +1577,14 @@ export async function attachWebrtcViewer(options: {
       applyLocalGain();
     },
     setRoomBoost: (enabled: boolean) => {
-      roomBoostOn = enabled;
+      listenMode = enabled ? "room" : "voice";
       ensureAudio();
-      roomBoost?.setEnabled(enabled);
+      roomListen?.setMode(listenMode);
+    },
+    setListenMode: (mode: ListenMode) => {
+      listenMode = mode === "room" ? "room" : "voice";
+      ensureAudio();
+      roomListen?.setMode(listenMode);
     },
     setSeparateMic: (_enabled: boolean) => {
       // Playback follows mic packets when a streamer sends them. The toggle only

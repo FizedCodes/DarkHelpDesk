@@ -8,7 +8,13 @@ import (
 	"time"
 )
 
-const blacklistTTL = 7 * 24 * time.Hour
+const blacklistTTL = time.Hour
+const blacklistSchema = 2
+
+const (
+	blacklistModeMatched = "matched"
+	blacklistModeCross   = "crossAdapter"
+)
 
 // EncoderIdentity is the adapter LUID, MFT CLSID, and driver version of one encoder.
 type EncoderIdentity struct {
@@ -31,6 +37,13 @@ type blacklistEntry struct {
 	EncoderDriver string    `json:"encoderDriver,omitempty"`
 	Vendor        uint32    `json:"vendor,omitempty"`
 	Name          string    `json:"name,omitempty"`
+	Mode          string    `json:"mode,omitempty"`
+	CaptureLUID   uint64    `json:"captureLuid,omitempty"`
+}
+
+type blacklistFile struct {
+	Version int              `json:"version"`
+	Entries []blacklistEntry `json:"entries"`
 }
 
 var (
@@ -66,21 +79,24 @@ func loadBlacklistLocked() {
 		if err != nil {
 			return
 		}
-		var entries []blacklistEntry
-		if json.Unmarshal(data, &entries) != nil {
+		var file blacklistFile
+		if json.Unmarshal(data, &file) != nil || file.Version != blacklistSchema {
+			// Older files keyed a cross-adapter failure onto the encoder's own
+			// adapter and kept that ban for 7 days. Discard every older entry.
+			blacklist = nil
+			saveBlacklistLocked()
 			return
 		}
 		now := time.Now()
-		kept := entries[:0]
+		kept := file.Entries[:0]
 		purged := false
-		for _, entry := range entries {
+		for _, entry := range file.Entries {
 			if now.Sub(entry.At) > blacklistTTL {
 				purged = true
 				continue
 			}
-			if shouldPurgeMiskeyedNVENC(entry) {
-				purged = true
-				continue
+			if entry.Mode == "" {
+				entry.Mode = blacklistModeMatched
 			}
 			kept = append(kept, entry)
 		}
@@ -96,7 +112,7 @@ func saveBlacklistLocked() {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return
 	}
-	data, err := json.Marshal(blacklist)
+	data, err := json.Marshal(blacklistFile{Version: blacklistSchema, Entries: blacklist})
 	if err != nil {
 		return
 	}
@@ -181,7 +197,7 @@ func Blacklisted(luid uint64, clsid, driver string) bool {
 	loadBlacklistLocked()
 	now := time.Now()
 	for _, entry := range blacklist {
-		if entry.Kind == sharePairKind {
+		if entry.Kind == sharePairKind || entry.Mode == blacklistModeCross {
 			continue
 		}
 		if entryActive(entry, luid, clsid, driver, now) {
@@ -209,7 +225,7 @@ func BlacklistedLUID(luid uint64, driver string) bool {
 	loadBlacklistLocked()
 	now := time.Now()
 	for _, entry := range blacklist {
-		if entry.Kind == sharePairKind {
+		if entry.Kind == sharePairKind || entry.Mode == blacklistModeCross {
 			continue
 		}
 		if entry.LUID == luid && entryActive(entry, luid, "", driver, now) {
@@ -313,10 +329,10 @@ func RememberBlacklist(luid uint64, id EncoderIdentity) {
 		vendor = clsidVendor(id.CLSID)
 	}
 	for i, entry := range blacklist {
-		if entry.Kind == sharePairKind {
+		if entry.Kind == sharePairKind || entry.Mode == blacklistModeCross {
 			continue
 		}
-		if entry.LUID == encoderLUID && entry.CLSID == id.CLSID {
+		if entry.LUID == encoderLUID && entry.CLSID == id.CLSID && entry.Mode != blacklistModeCross {
 			blacklist[i].Driver = id.Driver
 			blacklist[i].Vendor = vendor
 			blacklist[i].Name = id.Name
@@ -332,7 +348,68 @@ func RememberBlacklist(luid uint64, id EncoderIdentity) {
 		At:     now,
 		Vendor: vendor,
 		Name:   id.Name,
+		Mode:   blacklistModeMatched,
 	})
+	saveBlacklistLocked()
+}
+
+// RememberCrossAdapter records a cross-adapter failure for one capture/encoder pair.
+// It never bans that encoder on its own matched adapter.
+func RememberCrossAdapter(captureLUID uint64, id EncoderIdentity) {
+	if captureLUID == 0 || id.LUID == 0 || captureLUID == id.LUID {
+		return
+	}
+	blacklistMu.Lock()
+	defer blacklistMu.Unlock()
+	loadBlacklistLocked()
+	now := time.Now()
+	for i, entry := range blacklist {
+		if entry.Mode == blacklistModeCross && entry.CaptureLUID == captureLUID && entry.LUID == id.LUID && entry.CLSID == id.CLSID {
+			blacklist[i].At = now
+			blacklist[i].Driver = id.Driver
+			saveBlacklistLocked()
+			return
+		}
+	}
+	blacklist = append(blacklist, blacklistEntry{
+		LUID:        id.LUID,
+		CLSID:       id.CLSID,
+		Driver:      id.Driver,
+		At:          now,
+		Vendor:      id.Vendor,
+		Name:        id.Name,
+		Mode:        blacklistModeCross,
+		CaptureLUID: captureLUID,
+	})
+	saveBlacklistLocked()
+}
+
+// CrossAdapterBlacklisted reports whether this exact cross-adapter combination failed.
+func CrossAdapterBlacklisted(captureLUID, encoderLUID uint64, clsid, driver string) bool {
+	if captureLUID == 0 || encoderLUID == 0 {
+		return false
+	}
+	blacklistMu.Lock()
+	defer blacklistMu.Unlock()
+	loadBlacklistLocked()
+	now := time.Now()
+	for _, entry := range blacklist {
+		if entry.Mode != blacklistModeCross || entry.CaptureLUID != captureLUID {
+			continue
+		}
+		if entryActive(entry, encoderLUID, clsid, driver, now) {
+			return true
+		}
+	}
+	return false
+}
+
+// ClearBlacklist drops every persisted encoder ban.
+func ClearBlacklist() {
+	blacklistMu.Lock()
+	defer blacklistMu.Unlock()
+	loadBlacklistLocked()
+	blacklist = nil
 	saveBlacklistLocked()
 }
 

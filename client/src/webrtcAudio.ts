@@ -497,7 +497,7 @@ class DhdPcmJitterProcessor extends AudioWorkletProcessor {
     this.holdR = 0;
     this.outL = 0;
     this.outR = 0;
-    this.targetMs = 60;
+    this.targetMs = 100;
     this.jitterMs = 0;
     this.lastArrival = 0;
     this.underruns = 0;
@@ -584,7 +584,7 @@ class DhdPcmJitterProcessor extends AudioWorkletProcessor {
     while (this.queue.length && this.queue[0].length < 2) this.queue.shift();
     const frame = this.queue[0];
     if (!frame) {
-      this.underruns += 1;
+      if (this.concealMs === 0) this.underruns += 1;
       this.concealedGaps += 1;
       this.concealMs += 1000 / sampleRate;
       if (this.concealMs >= 60) {
@@ -809,8 +809,8 @@ export function createBufferSourcePlayer(ctx: AudioContext, destination: AudioNo
         nextPlayTime = schedulePlayTime({
           currentTime: ctx.currentTime,
           nextPlayTime,
-          startLead: jitterOn ? 0.06 : 0.05,
-          jitterHold: jitterOn ? 0.08 : 0.04,
+          startLead: jitterOn ? 0.12 : 0.08,
+          jitterHold: jitterOn ? 0.12 : 0.08,
         });
       }
       scheduledStart = nextPlayTime;

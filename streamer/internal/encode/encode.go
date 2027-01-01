@@ -153,6 +153,8 @@ type fallbackEncoder struct {
 	lastKeyReset         time.Time
 	matchedHWFails       int
 	otherHWFails         int
+	otherOpenTries       int
+	otherOpenNext        time.Time
 	matchedBanned        bool
 	otherBanned          bool
 	stepUpAttempts       int

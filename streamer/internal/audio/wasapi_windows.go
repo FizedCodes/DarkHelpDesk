@@ -194,18 +194,9 @@ func (c *wasapiCapturer) closeAutoMix() {
 }
 
 func (c *wasapiCapturer) openAutoLoopback() error {
-	if next, err := openProcessLoopback(); err == nil && next != nil {
-		c.closeLoopback()
-		c.loopback = next.client
-		c.capture = next.capture
-		c.loopFormat = next.format
-		c.loopFIFO.Reset()
-		c.outputID = "auto"
-		c.loopInvalid = false
-		return nil
-	} else if err != nil {
-		diag.Printf("process loopback unavailable, mixing active endpoints: %v", err)
-	}
+	// Process loopback can start and still deliver silence when audio is playing
+	// on a different render endpoint than the one Windows reports. Capture the
+	// default render device, plus any other endpoint that is actually playing.
 	mix, err := c.openActiveEndpointMix()
 	if err != nil {
 		return err
@@ -219,19 +210,36 @@ func (c *wasapiCapturer) openAutoLoopback() error {
 		c.loopFIFO.Reset()
 		c.outputID = "auto"
 		c.loopInvalid = false
-		diag.Printf("audio mode=default-endpoint fallback")
+		c.lastOutID = c.defaultRenderID()
+		diag.Printf("audio mode=endpoint-loopback default=%s id=%s", c.renderName(c.lastOutID), c.lastOutID)
 		return nil
 	}
 	c.autoMix = mix
 	c.loopInvalid = false
 	c.loopFIFO.Reset()
 	c.outputID = "auto"
-	diag.Printf("audio mode=multi-endpoint mix endpoints=%d", len(mix))
+	c.lastOutID = c.defaultRenderID()
+	diag.Printf("audio mode=multi-endpoint mix endpoints=%d default=%s", len(mix), c.renderName(c.lastOutID))
 	return nil
+}
+
+func (c *wasapiCapturer) renderName(deviceID string) string {
+	if deviceID == "" {
+		return ""
+	}
+	device, err := c.findRenderDevice(deviceID)
+	if err != nil || device == nil {
+		return ""
+	}
+	defer device.Release()
+	return deviceFriendlyName(device)
 }
 
 func (c *wasapiCapturer) openActiveEndpointMix() ([]*loopClient, error) {
 	outputs := SelectFallbackOutputs(c.listOutputs())
+	if len(outputs) == 0 {
+		outputs = c.playingRenderEndpoints()
+	}
 	if len(outputs) == 0 {
 		client, err := c.openLoopClient("default")
 		if err != nil {
@@ -251,6 +259,7 @@ func (c *wasapiCapturer) openActiveEndpointMix() ([]*loopClient, error) {
 			continue
 		}
 		mix = append(mix, client)
+		diag.Printf("loopback endpoint name=%s id=%s", output.Name, output.ID)
 	}
 	if len(mix) == 0 {
 		if firstErr != nil {
@@ -507,17 +516,24 @@ func (c *wasapiCapturer) openMic(deviceID string) error {
 	var openedID string
 	_ = device.GetId(&openedID)
 	c.lastMicID = openedID
-	diag.Printf("mic opened device=%s", openedID)
+	c.autoMicLock = true
+	diag.Printf("mic opened device=%s name=%s", openedID, deviceFriendlyName(device))
 	return nil
 }
 
 func (c *wasapiCapturer) followDefaultDevices(micDevice string) {
 	if c.devicesDirty {
 		c.devicesDirty = false
-		if c.outputID == "auto" && len(c.autoMix) > 0 {
-			if mix, err := c.openActiveEndpointMix(); err == nil {
-				c.closeAutoMix()
-				c.autoMix = mix
+		if c.outputID == "auto" || c.outputID == "" {
+			if err := c.openAutoLoopback(); err != nil {
+				diag.Errorf("desktop loopback follow failed: %v", err)
+			}
+		}
+	}
+	if c.outputID == "auto" || c.outputID == "" {
+		if id := c.defaultRenderID(); id != "" && c.lastOutID != "" && id != c.lastOutID {
+			if err := c.openAutoLoopback(); err != nil {
+				diag.Errorf("desktop loopback default changed: %v", err)
 			}
 		}
 	}
@@ -1445,6 +1461,9 @@ func (c *wasapiCapturer) followActiveMic(micDevice string) {
 			break
 		}
 	}
+	if c.autoMicLock && c.micOpen {
+		return
+	}
 	nextID, nextName, state := SelectActiveMic(c.lastMicID, currentPeak, peaks, c.micDetect)
 	c.micDetect = state
 	if nextID == "" {
@@ -1473,6 +1492,45 @@ func (c *wasapiCapturer) capturePeaks() []MicPeak {
 		out = append(out, MicPeak{ID: mic.ID, Name: mic.Name, Peak: peak})
 	}
 	return out
+}
+
+func (c *wasapiCapturer) playingRenderEndpoints() []mixer.Mic {
+	outputs := c.listOutputs()
+	defaultID := c.defaultRenderID()
+	picked := make([]mixer.Mic, 0, len(outputs))
+	seen := map[string]bool{}
+	for _, output := range outputs {
+		peak, err := renderEndpointPeakOn(c.enumerator, output.ID)
+		playing := err == nil && peak > 0.0005
+		if output.ID == defaultID || playing {
+			if !seen[output.ID] {
+				picked = append(picked, output)
+				seen[output.ID] = true
+			}
+		}
+	}
+	if len(picked) == 0 && defaultID != "" {
+		picked = append(picked, mixer.Mic{ID: defaultID, Name: c.renderName(defaultID)})
+	}
+	return picked
+}
+
+func renderEndpointPeakOn(enum *wca.IMMDeviceEnumerator, deviceID string) (float32, error) {
+	device, err := findRenderDeviceOn(enum, deviceID)
+	if err != nil {
+		return 0, err
+	}
+	defer device.Release()
+	var meter *wca.IAudioMeterInformation
+	if err := device.Activate(wca.IID_IAudioMeterInformation, wca.CLSCTX_ALL, nil, &meter); err != nil {
+		return 0, err
+	}
+	defer meter.Release()
+	var peak float32
+	if err := meter.GetPeakValue(&peak); err != nil {
+		return 0, err
+	}
+	return peak, nil
 }
 
 func (c *wasapiCapturer) endpointPeak(deviceID string) (float32, error) {

@@ -87,6 +87,10 @@ func (c *wasapiCapturer) applyAutoMicPeaks(peaks []MicPeak) {
 			break
 		}
 	}
+	if c.autoMicLock && c.micOpen {
+		c.cachedDetected = c.detectedMic
+		return
+	}
 	nextID, nextName, state := SelectActiveMic(c.lastMicID, currentPeak, peaks, c.micDetect)
 	c.micDetect = state
 	if nextID == "" {

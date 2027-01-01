@@ -33,7 +33,7 @@ type VoiceProcessor struct {
 	noiseAware bool
 }
 
-// SetNoiseAwareAGC keeps the v1.24.24 speech detector and downward expander off
+// SetNoiseAwareAGC keeps the v1.24.25 speech detector and downward expander off
 // unless the viewer opts in. The default path is the v1.24.22 AGC.
 func (p *VoiceProcessor) SetNoiseAwareAGC(enabled bool) {
 	if p == nil {
