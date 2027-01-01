@@ -446,9 +446,10 @@ export function formatMonitorTileLabel(options: {
   if (path) bits.push(path);
   if (options.adapter) bits.push(options.adapter);
   const cpuCopy = path.includes("CPU") || options.convertPath === "CPU";
-  if (options.fallbackReason && (options.encoder === "SW" || options.encoder === "JPEG" || path === "SW" || path.startsWith("SW") || cpuCopy)) {
-    bits.push(options.fallbackReason);
-  } else if ((options.encoder === "SW" || path === "SW") && !options.fallbackReason) {
+  const software = options.encoder === "SW" || options.encoder === "JPEG" || path === "SW" || path.startsWith("SW");
+  if (options.fallbackReason && (software || cpuCopy || options.fallbackReason.includes("unavailable"))) {
+    bits.push(software || options.fallbackReason.includes("software") ? options.fallbackReason : options.fallbackReason);
+  } else if (software && !options.fallbackReason) {
     bits.push("software fallback, reason missing");
   } else if (cpuCopy && !options.fallbackReason) {
     bits.push("CPU copy, reason missing");

@@ -7,7 +7,11 @@ export const ZEROTIER_IP_RE = new RegExp(`^10\\.241\\.${octet}\\.${octet}$`);
 
 const hostnameRe = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
 const usernameRe = /^[A-Za-z0-9._\\-][A-Za-z0-9 ._\-\\]{0,63}$/;
-const routeHostRe = /^(?:localhost|(?:[A-Za-z0-9](?:[A-Za-z0-9._-]{0,61}[A-Za-z0-9])?)|(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}))$/;
+const routeHostRe = /^(?:localhost|(?:[A-Za-z0-9](?:[A-Za-z0-9._-]{0,61}[A-Za-z0-9])?)|(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3})|(?:[0-9A-Fa-f:]+))$/;
+
+export function isIpv6Address(value: string): boolean {
+  return value.includes(":") && /^[0-9A-Fa-f:]+$/.test(value);
+}
 
 const routeEndpointSchema = z.object({
   host: z.string().trim().min(1).max(253).regex(routeHostRe, "Route host contains invalid characters"),
@@ -28,7 +32,8 @@ export const hostInputSchema = z
     sshPort: z.coerce.number().int().min(1).max(65535).default(22),
     sshKeyPath: z.string().trim().min(1).max(500),
     notes: z.string().max(2000).default(""),
-    connectionMode: z.enum(["zerotier", "lan", "tailscale"]).optional().default("zerotier"),
+    connectionMode: z.enum(["zerotier", "lan", "tailscale", "ipv6"]).optional().default("zerotier"),
+    machineId: z.string().trim().max(80).optional(),
     lanExpiryDays: z.union([z.coerce.number().int().min(1).max(365), z.null()]).optional(),
     lastConnectedAt: z
       .union([z.string().trim().max(40).regex(/^\d{4}-\d{2}-\d{2}T[0-9:.]+Z$/), z.null()])
@@ -54,6 +59,9 @@ export const hostInputSchema = z
     }
     if (mode === "tailscale" && !isTailscaleIp(value.zerotierIp)) {
       ctx.addIssue({ code: "custom", path: ["zerotierIp"], message: "Tailscale IP must be in 100.64.0.0/10" });
+    }
+    if (mode === "ipv6" && !isIpv6Address(value.zerotierIp)) {
+      ctx.addIssue({ code: "custom", path: ["zerotierIp"], message: "IPv6 address is required for an IPv6-only PC" });
     }
   })
   .transform((value) => normalizeHostInput(value));
@@ -87,6 +95,7 @@ export function normalizeHostInput(value: {
   sshKeyPath: string;
   notes: string;
   connectionMode?: ConnectionMode;
+  machineId?: string;
   lanExpiryDays?: number | null;
   lastConnectedAt?: string | null;
   routes?: {
@@ -111,6 +120,7 @@ export function normalizeHostInput(value: {
     sshKeyPath: value.sshKeyPath,
     notes: value.notes,
     connectionMode,
+    machineId: value.machineId?.trim() || undefined,
     lanExpiryDays,
     lastConnectedAt: value.lastConnectedAt ?? undefined,
     routes: { lab, grokbot },

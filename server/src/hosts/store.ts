@@ -30,6 +30,13 @@ export class HostStore {
     return hosts.find((host) => host.id === id);
   }
 
+  async findByMachineId(machineId: string): Promise<FriendHost | undefined> {
+    const id = machineId.trim();
+    if (!id) return undefined;
+    const hosts = await this.list();
+    return hosts.find((host) => host.machineId === id);
+  }
+
   async create(input: unknown): Promise<FriendHost> {
     const data = parseHostInput(input);
     return this.mutate((hosts) => {
@@ -48,7 +55,7 @@ export class HostStore {
         throw Object.assign(new Error("Host not found"), { status: 404 });
       }
       this.assertUnique(hosts, data, id);
-      const host: FriendHost = { id, ...data };
+      const host: FriendHost = { id, ...data, machineId: data.machineId ?? hosts[index]?.machineId };
       hosts[index] = host;
       return host;
     });

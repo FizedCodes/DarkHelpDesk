@@ -1,7 +1,7 @@
 export type SshRouteId = "grokbot" | "lab";
 export type SshRouteMode = "auto" | SshRouteId;
 export type HostRouteOverride = "inherit" | SshRouteMode;
-export type ConnectionMode = "zerotier" | "lan" | "tailscale";
+export type ConnectionMode = "zerotier" | "lan" | "tailscale" | "ipv6";
 
 export interface RouteEndpoint {
   host: string;
@@ -24,6 +24,7 @@ export interface FriendHost {
   sshKeyPath: string;
   notes: string;
   connectionMode?: ConnectionMode;
+  machineId?: string;
   lanExpiryDays?: number;
   lastConnectedAt?: string;
   routes: {
@@ -57,6 +58,8 @@ export interface HostsFile {
   hosts: FriendHost[];
 }
 
+export type HostPathKind = "mesh" | "ipv6-tunnel" | "ipv4-tunnel";
+
 export interface HostStatus {
   hostId: string;
   online: boolean;
@@ -70,6 +73,7 @@ export interface HostStatus {
   locked?: boolean | null;
   lockStateChangedAt?: string;
   leakWarning?: { owned: number; old: number; at: string } | null;
+  pathKind?: HostPathKind | null;
 }
 
 export type JobKind = "scan" | "screenshot" | "action" | "run-file";
@@ -121,6 +125,18 @@ export interface AppSettings {
   vncToolsReady: boolean;
   webrtcToolsDir: string;
   webrtcToolsReady: boolean;
+  dc2ToolsDir: string;
+  dc2ToolsReady: boolean;
+  dc2LabIpv6Host: string;
+  dc2LabIpv6Port: number;
+  dc2LabZeroTierIp: string;
+  dc2LabTailscaleHost: string;
+  dc2LabProbePort: number;
+  dc2LabHostKeyConfigured: boolean;
+  dc2SshUser: string;
+  dc2TailscaleAuthKeyConfigured?: boolean;
+  dc2TailscaleApiTokenConfigured?: boolean;
+  dc2ZerotierApiTokenConfigured?: boolean;
   tunnelPortStart: number;
   tunnelPortEnd: number;
   socks5Enabled: boolean;
@@ -143,6 +159,7 @@ export interface EnvConfig {
   probeIntervalMs: number;
   probeTimeoutMs: number;
   dashboardPath: string;
+  connectivityPath: string;
   vncToolsDir: string;
   webrtcToolsDir: string;
   tunnelPortStart: number;
@@ -154,4 +171,15 @@ export interface EnvConfig {
   serverToolsPath: string;
   screenshotCacheDir: string;
   ztSocksContainer: string;
+  dc2ToolsDir: string;
+  dc2RegistryPath: string;
+  dc2AuthorizedKeysPath: string;
+  dc2LabIpv6Host: string;
+  dc2LabIpv6Port: number;
+  dc2LabZeroTierIp: string;
+  dc2LabTailscaleHost: string;
+  dc2LabProbePort: number;
+  dc2LabHostKey: string;
+  dc2SshUser: string;
+  dc2ReversePortStart: number;
 }

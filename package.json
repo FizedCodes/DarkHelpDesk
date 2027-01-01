@@ -1,8 +1,8 @@
 {
   "name": "darkhelpdesk",
-  "version": "1.0.0",
+  "version": "1.24.34",
   "private": true,
-  "description": "Private self-hosted Minecraft-panel-style dashboard for diagnosing friends' Windows PCs over ZeroTier SSH.",
+  "description": "Private self-hosted dashboard for diagnosing authorized remote Windows PCs and servers over ZeroTier SSH.",
   "type": "module",
   "engines": {
     "node": ">=20"

@@ -2,12 +2,14 @@ export type SshRouteId = "grokbot" | "lab";
 export type SshRouteMode = "auto" | SshRouteId;
 export type HostRouteOverride = "inherit" | SshRouteMode;
 export type RelayModePref = "on" | "off";
-export type ConnectionMode = "zerotier" | "lan" | "tailscale";
+export type ConnectionMode = "zerotier" | "lan" | "tailscale" | "ipv6";
 
 export interface RouteEndpoint {
   host: string;
   port: number;
 }
+
+export type HostPathKind = "mesh" | "ipv6-tunnel" | "ipv4-tunnel";
 
 export interface HostStatus {
   hostId: string;
@@ -22,6 +24,7 @@ export interface HostStatus {
   locked?: boolean | null;
   lockStateChangedAt?: string;
   leakWarning?: { owned: number; old: number; at: string } | null;
+  pathKind?: HostPathKind | null;
 }
 
 export interface FriendHost {
@@ -34,6 +37,7 @@ export interface FriendHost {
   sshKeyPath: string;
   notes: string;
   connectionMode?: ConnectionMode;
+  machineId?: string;
   lanExpiryDays?: number;
   lastConnectedAt?: string;
   routes: {
@@ -45,6 +49,20 @@ export interface FriendHost {
   autoFailover: boolean;
   hidden?: boolean;
   status?: HostStatus;
+  dc2?: {
+    provisioned: boolean;
+    reverseSshPort: number | null;
+    ipv4ReverseSshPort?: number | null;
+    lastBundleAt: string | null;
+    mesh?: "up" | "down" | null;
+    ipv6Tunnel?: "up" | "down" | "unavailable" | null;
+    ipv4Tunnel?: "up" | "down" | null;
+    legs?: { lan?: boolean; tailscale?: boolean; zerotier?: boolean; ipv6Tunnel?: boolean; ipv4Tunnel?: boolean } | null;
+    sessionPath?: "mesh" | "ipv6" | "ipv4" | "none" | null;
+    lastSeen?: string | null;
+    zerotierPending?: boolean;
+    enrollmentPending?: boolean;
+  };
 }
 
 export interface HostInput {
@@ -56,6 +74,7 @@ export interface HostInput {
   sshKeyPath: string;
   notes: string;
   connectionMode?: ConnectionMode;
+  machineId?: string;
   lanExpiryDays?: number;
   lastConnectedAt?: string;
   routes: {
@@ -156,6 +175,22 @@ export interface AppSettings {
   vncToolsReady: boolean;
   webrtcToolsDir: string;
   webrtcToolsReady: boolean;
+  dc2ToolsDir: string;
+  dc2ToolsReady: boolean;
+  dc2LabIpv6Host: string;
+  dc2LabIpv6Port: number;
+  dc2LabZeroTierIp: string;
+  dc2LabTailscaleHost: string;
+  dc2LabProbePort: number;
+  dc2LabHostKeyConfigured: boolean;
+  dc2SshUser: string;
+  dc2TailscaleAuthKeyConfigured?: boolean;
+  dc2TailscaleApiTokenConfigured?: boolean;
+  dc2ZerotierApiTokenConfigured?: boolean;
+  dc2EnrollmentExpiresAt?: string;
+  dc2EnrollmentTokenDays?: number;
+  dc2EnrollmentRequireApproval?: boolean;
+  dc2EnrollmentTokenConfigured?: boolean;
   tunnelPortStart: number;
   tunnelPortEnd: number;
   socks5Enabled: boolean;
@@ -194,6 +229,7 @@ export function hostToInput(host: FriendHost): HostInput {
     sshKeyPath: host.sshKeyPath,
     notes: host.notes,
     connectionMode: host.connectionMode,
+    machineId: host.machineId,
     lanExpiryDays: host.lanExpiryDays,
     lastConnectedAt: host.lastConnectedAt,
     routes: host.routes ?? {

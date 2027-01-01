@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { api, archiveRawUrl, openEventSource } from "../api";
+import { api, archiveRawUrl, downloadPost, openEventSource } from "../api";
 import { ActionDrawer } from "../components/ActionDrawer";
 import { useConfirm } from "../components/ConfirmDialog";
 import { HostForm } from "../components/HostForm";
@@ -9,11 +9,9 @@ import { Lightbox } from "../components/Lightbox";
 import { LogView } from "../components/LogView";
 import { ProgressBanner } from "../components/ProgressBanner";
 import { FIXES_STAGES, LAN_SCAN_STAGES, SCREENSHOT_STAGES, StageLoader } from "../components/StageLoader";
-import { HeadlessOnboardModal } from "../components/HeadlessOnboardModal";
 import { LanDiscoveryPanel } from "../components/LanDiscoveryPanel";
 import { LanExpiryBadge } from "../components/LanExpiryBadge";
 import { RevokeSupportModal } from "../components/RevokeSupportModal";
-import { SetupScriptModal } from "../components/SetupScriptModal";
 import { useLanFleet } from "../components/useLanFleet";
 import { useRelay } from "../components/RelayContext";
 import { useSilent } from "../components/SilentContext";
@@ -32,6 +30,7 @@ export function FleetPage() {
   const { openDock } = useToolsDock();
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState<FriendHost | "new" | null>(null);
+  const [addPcOpen, setAddPcOpen] = useState(false);
   const [actionHost, setActionHost] = useState<FriendHost | null>(null);
   const [scanHost, setScanHost] = useState<FriendHost | null>(null);
   const [scanLines, setScanLines] = useState<string[]>([]);
@@ -239,16 +238,10 @@ export function FleetPage() {
           <button className="btn" onClick={() => void lan.scanLan()} disabled={lan.scanning}>
             {lan.scanning ? "Scanning..." : "Scan LAN"}
           </button>
-          <button className="btn" onClick={() => lan.setSetupOpen(true)}>
-            Setup Script (.bat)
-          </button>
-          <button className="btn" onClick={() => lan.openOnboard()}>
-            Headless Onboard
-          </button>
           <button className="btn" onClick={() => void discover()} disabled={discovering}>
             {discovering ? "Discovering..." : "Sync / Discover from ZeroTier"}
           </button>
-          <button className="btn btn-accent" onClick={() => setEditing("new")}>
+          <button className="btn btn-accent" onClick={() => setAddPcOpen(true)}>
             Add PC
           </button>
         </div>
@@ -270,6 +263,75 @@ export function FleetPage() {
             </div>
           </div>
           <div className="flex flex-wrap gap-2">
+            <button
+              className="btn"
+              onClick={() => {
+                void confirm({
+                  title: `Finish onboarding on ${active.name}?`,
+                  message:
+                    "This uses the existing link to install Tailscale and ZeroTier on the selected PC. Mesh is not restarted automatically.",
+                  target: `${active.name} · ${active.hostname}`,
+                  confirmLabel: "Finish onboarding",
+                }).then((ok) => {
+                  if (ok) {
+                    void api<{ ok: boolean; skipped?: string[] }>(`/api/hosts/${active.id}/connectivity/finish-onboarding`, { method: "POST" })
+                      .then((data) => {
+                        setError(data.skipped?.length ? data.skipped.join(" ") : null);
+                        void reloadHosts();
+                      })
+                      .catch((err) => setError(err instanceof Error ? err.message : String(err)));
+                  }
+                });
+              }}
+            >
+              Finish onboarding (add mesh leg)
+            </button>
+            <button
+              className="btn"
+              onClick={() => {
+                void confirm({
+                  title: `Reconnect mesh on ${active.name}?`,
+                  message:
+                    "This tells the DHD Connectivity Agent to restart ZeroTier One and/or Tailscale on the selected PC, then report back. Mesh is never restarted automatically.",
+                  target: `${active.name} · ${active.hostname}`,
+                  confirmLabel: "Reconnect mesh",
+                }).then((ok) => {
+                  if (ok) {
+                    void api<{ ok: boolean; result: { ok: boolean; restarted?: string[]; error?: string } }>(
+                      `/api/hosts/${active.id}/connectivity/reconnect-mesh`,
+                      { method: "POST" },
+                    )
+                      .then((data) => {
+                        setError(data.result.ok ? null : data.result.error || "Mesh reconnect failed");
+                      })
+                      .catch((err) => setError(err instanceof Error ? err.message : String(err)));
+                  }
+                });
+              }}
+            >
+              Reconnect mesh
+            </button>
+            <button
+              className="btn"
+              onClick={() => {
+                void confirm({
+                  title: `Uninstall DHD Connectivity Agent from ${active.name}?`,
+                  message:
+                    "This downloads the uninstaller and, if the PC is reachable, asks Lab to stop and delete the service remotely. Run Uninstall-DHD-Connectivity-Agent.bat on the PC if the remote uninstall cannot finish.",
+                  target: `${active.name} · ${active.hostname}`,
+                  confirmLabel: "Uninstall agent",
+                }).then((ok) => {
+                  if (ok) {
+                    void api(`/api/hosts/${active.id}/connectivity/uninstall`, { method: "POST" }).catch(() => undefined);
+                    void downloadPost(`/api/hosts/${active.id}/dc2/uninstaller`, `DHD-Connectivity-Agent-Uninstall-${active.hostname}.zip`).catch(
+                      (err) => setError(err instanceof Error ? err.message : String(err)),
+                    );
+                  }
+                });
+              }}
+            >
+              Uninstall DHD Connectivity Agent
+            </button>
             <button className="btn btn-accent" onClick={() => void startScan(active)}>
               Silent Scan
             </button>
@@ -389,6 +451,21 @@ export function FleetPage() {
                         </span>
                       ) : null;
                     })()}
+                    {host.dc2?.mesh === "up" ? <span className="badge">Mesh up</span> : null}
+                    {host.dc2?.mesh === "down" ? <span className="badge">Mesh down</span> : null}
+                    {host.dc2?.legs?.lan ? <span className="badge">LAN up</span> : null}
+                    {host.dc2?.legs?.tailscale ? <span className="badge">Tailscale up</span> : null}
+                    {host.dc2?.legs?.zerotier ? <span className="badge">ZeroTier up</span> : null}
+                    {host.dc2?.ipv6Tunnel === "up" ? <span className="badge">IPv6 tunnel up</span> : null}
+                    {host.dc2?.ipv6Tunnel === "down" ? <span className="badge">IPv6 tunnel down</span> : null}
+                    {host.dc2?.ipv6Tunnel === "unavailable" ? <span className="badge">IPv6 unavailable</span> : null}
+                    {host.dc2?.ipv4Tunnel === "up" ? <span className="badge">IPv4 tunnel up</span> : null}
+                    {host.dc2?.ipv4Tunnel === "down" ? <span className="badge">IPv4 tunnel down</span> : null}
+                    {host.dc2?.sessionPath === "mesh" ? <span className="badge">Session: mesh</span> : null}
+                    {host.dc2?.sessionPath === "ipv6" ? <span className="badge">Session: IPv6</span> : null}
+                    {host.dc2?.sessionPath === "ipv4" ? <span className="badge">Session: IPv4</span> : null}
+                    {host.dc2?.provisioned ? <span className="badge">Agent ready</span> : null}
+                    {host.dc2?.zerotierPending ? <span className="badge">ZeroTier pending approval</span> : null}
                     {devices[host.id]?.lidClosed === true ? <span className="badge">Lid Closed</span> : null}
                     {devices[host.id]?.displayOff === true && devices[host.id]?.lidClosed !== true ? <span className="badge">Display Off</span> : null}
                   </div>
@@ -400,6 +477,41 @@ export function FleetPage() {
                   {host.notes ? <div>Notes: {host.notes}</div> : null}
                 </div>
                 <div className="mt-4 flex flex-wrap gap-2" onClick={(e) => e.stopPropagation()}>
+                  <button
+                    className="btn"
+                    onClick={() => {
+                      void confirm({
+                        title: `Reconnect mesh on ${host.name}?`,
+                        message:
+                          "This tells the DHD Connectivity Agent to restart ZeroTier One and/or Tailscale on this PC, then report back. Mesh is never restarted automatically.",
+                        target: `${host.name} · ${host.hostname}`,
+                        confirmLabel: "Reconnect mesh",
+                      }).then((ok) => {
+                        if (ok) {
+                          void api<{ ok: boolean; result: { ok: boolean; error?: string } }>(`/api/hosts/${host.id}/connectivity/reconnect-mesh`, {
+                            method: "POST",
+                          })
+                            .then((data) => {
+                              setError(data.result.ok ? null : data.result.error || "Mesh reconnect failed");
+                            })
+                            .catch((err) => setError(err instanceof Error ? err.message : String(err)));
+                        }
+                      });
+                    }}
+                  >
+                    Reconnect mesh
+                  </button>
+                  <button
+                    className="btn"
+                    onClick={() => {
+                      void api(`/api/hosts/${host.id}/connectivity/uninstall`, { method: "POST" }).catch(() => undefined);
+                      void downloadPost(`/api/hosts/${host.id}/dc2/uninstaller`, `DHD-Connectivity-Agent-Uninstall-${host.hostname}.zip`).catch(
+                        (err) => setError(err instanceof Error ? err.message : String(err)),
+                      );
+                    }}
+                  >
+                    Uninstall DHD Connectivity Agent
+                  </button>
                   <button className="btn" onClick={() => setEditing(host)}>
                     Edit
                   </button>
@@ -496,11 +608,42 @@ export function FleetPage() {
           sshUser={lan.sshUser}
           onSshUser={lan.setSshUser}
           onAdd={(device) => void lan.addLanHost(device)}
-          onHeadless={(device) => lan.openOnboard(`${device.ip}:22`, lan.sshUser)}
           onClose={lan.closeDevices}
         />
       ) : null}
 
+      {addPcOpen ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <div className="panel w-full max-w-md p-4">
+            <h2 className="text-lg font-semibold">Add PC</h2>
+            <p className="mt-2 text-sm text-[var(--muted)]">Copy to the PC, double-click, pick how it connects.</p>
+            <div className="mt-4 flex flex-wrap gap-2">
+              <button
+                className="btn btn-accent"
+                onClick={() => {
+                  void downloadPost("/api/connectivity/installer", "Install-DHD-Connectivity-Agent.bat").catch((err) =>
+                    setError(err instanceof Error ? err.message : String(err)),
+                  );
+                }}
+              >
+                Download installer
+              </button>
+              <button className="btn" onClick={() => setAddPcOpen(false)}>
+                Close
+              </button>
+            </div>
+            <button
+              className="mt-3 text-sm text-[var(--muted)] underline"
+              onClick={() => {
+                setAddPcOpen(false);
+                setEditing("new");
+              }}
+            >
+              Add manually (advanced)
+            </button>
+          </div>
+        </div>
+      ) : null}
       {editing ? (
         <HostForm
           initial={editing === "new" || !editing.id ? (editing === "new" ? undefined : editing) : editing}
@@ -619,21 +762,6 @@ export function FleetPage() {
       ) : null}
 
       {lightbox ? <Lightbox src={lightbox} onClose={() => setLightbox(null)} /> : null}
-      {lan.setupOpen ? <SetupScriptModal onClose={() => lan.setSetupOpen(false)} /> : null}
-      {lan.onboardOpen ? (
-        <HeadlessOnboardModal
-          initialTarget={lan.onboardTarget}
-          initialUsername={lan.onboardUsername}
-          sshKeyPath={lan.sshKeyPath}
-          onClose={lan.closeOnboard}
-          onLinked={reloadHosts}
-          onOpenConsole={(host) => {
-            setHost(host.id);
-            openDock("console");
-            lan.closeOnboard();
-          }}
-        />
-      ) : null}
       {lan.revokeHost ? (
         <RevokeSupportModal host={lan.revokeHost} onClose={() => lan.setRevokeHost(null)} onDone={reloadHosts} />
       ) : null}

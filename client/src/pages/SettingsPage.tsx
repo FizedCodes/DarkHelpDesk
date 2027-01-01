@@ -16,6 +16,18 @@ export function SettingsPage({ onSettingsSaved }: { onSettingsSaved?: () => void
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [logCorner, setLogCorner] = useState<LogCorner>(() => loadLogCorner());
+  const [labIpv6Host, setLabIpv6Host] = useState("2600:4040:7cd9:7100::110");
+  const [labIpv6Port, setLabIpv6Port] = useState(47822);
+  const [labZeroTierIp, setLabZeroTierIp] = useState("");
+  const [labTailscaleHost, setLabTailscaleHost] = useState("lab.mouse-rudd.ts.net");
+  const [labProbePort, setLabProbePort] = useState(3844);
+  const [labHostKey, setLabHostKey] = useState("");
+  const [tailscaleAuthKey, setTailscaleAuthKey] = useState("");
+  const [tailscaleApiToken, setTailscaleApiToken] = useState("");
+  const [zerotierApiToken, setZerotierApiToken] = useState("");
+  const [enrollmentDays, setEnrollmentDays] = useState(7);
+  const [enrollmentApproval, setEnrollmentApproval] = useState(false);
+  const [dc2Info, setDc2Info] = useState<{ operatorChecklist: string[]; sshdSnippet: string; authorizedKeys: string } | null>(null);
 
   const load = async () => {
     const data = await api<AppSettings>("/api/settings");
@@ -24,7 +36,16 @@ export function SettingsPage({ onSettingsSaved }: { onSettingsSaved?: () => void
     setSocksHost(data.socks5Host);
     setSocksPort(data.socks5Port);
     setNetworkId(data.zerotierNetworkId);
+    setLabIpv6Host(data.dc2LabIpv6Host);
+    setLabIpv6Port(data.dc2LabIpv6Port);
+    setLabZeroTierIp(data.dc2LabZeroTierIp);
+    setLabTailscaleHost(data.dc2LabTailscaleHost);
+    setLabProbePort(data.dc2LabProbePort);
+    setEnrollmentDays(data.dc2EnrollmentTokenDays ?? 7);
+    setEnrollmentApproval(Boolean(data.dc2EnrollmentRequireApproval));
     if (data.socks5Enabled) setAdvancedOpen(true);
+    const dc2 = await api<{ operatorChecklist: string[]; sshdSnippet: string; authorizedKeys: string }>("/api/dc2");
+    setDc2Info(dc2);
   };
 
   useEffect(() => {
@@ -57,6 +78,36 @@ export function SettingsPage({ onSettingsSaved }: { onSettingsSaved?: () => void
       setNotice(socksEnabled ? "Custom SOCKS5 proxy saved." : "Direct ZeroTier path saved.");
       await load();
       onSettingsSaved?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const saveDc2 = async () => {
+    setError(null);
+    try {
+      await api("/api/settings/dc2", {
+        method: "PUT",
+        body: JSON.stringify({
+          labIpv6Host,
+          labIpv6Port,
+          labZeroTierIp,
+          labTailscaleHost,
+          labProbePort,
+          labHostKey: labHostKey.trim() || undefined,
+          tailscaleAuthKey: tailscaleAuthKey.trim() || undefined,
+          tailscaleApiToken: tailscaleApiToken.trim() || undefined,
+          zerotierApiToken: zerotierApiToken.trim() || undefined,
+          enrollmentTokenDays: enrollmentDays,
+          enrollmentRequireApproval: enrollmentApproval,
+        }),
+      });
+      setLabHostKey("");
+      setTailscaleAuthKey("");
+      setTailscaleApiToken("");
+      setZerotierApiToken("");
+      setNotice("DHD Connectivity Agent settings saved.");
+      await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -171,6 +222,114 @@ export function SettingsPage({ onSettingsSaved }: { onSettingsSaved?: () => void
         <button className="btn btn-accent mt-3" onClick={() => void saveZeroTier()}>
           Save ZeroTier
         </button>
+      </div>
+      <div className="panel mb-4 p-4">
+        <div className="mb-2 text-sm font-medium">DHD Connectivity Agent</div>
+        <p className="mb-3 text-sm text-[var(--muted)]">
+          Owner PCs run the DHD Connectivity Agent service. Mesh stays the preferred path. The agent keeps a warm IPv6 reverse-SSH tunnel to Lab in parallel. The Lab IPv6 address is configurable because the ISP prefix can change. The relay route stays disabled.
+        </p>
+        <div className="grid gap-3 md:grid-cols-2">
+          <label className="text-sm">
+            Lab IPv6 host
+            <input className="input mt-1 mono" value={labIpv6Host} onChange={(e) => setLabIpv6Host(e.target.value)} />
+          </label>
+          <label className="text-sm">
+            Lab IPv6 SSH port
+            <input className="input mt-1" type="number" value={labIpv6Port} onChange={(e) => setLabIpv6Port(Number(e.target.value))} />
+          </label>
+          <label className="text-sm">
+            Lab Tailscale host
+            <input className="input mt-1 mono" value={labTailscaleHost} onChange={(e) => setLabTailscaleHost(e.target.value)} />
+          </label>
+          <label className="text-sm">
+            Lab ZeroTier IP
+            <input className="input mt-1 mono" value={labZeroTierIp} onChange={(e) => setLabZeroTierIp(e.target.value)} />
+          </label>
+          <label className="text-sm">
+            Lab probe port
+            <input className="input mt-1" type="number" value={labProbePort} onChange={(e) => setLabProbePort(Number(e.target.value))} />
+          </label>
+          <label className="text-sm">
+            Lab SSH host key pin {settings.dc2LabHostKeyConfigured ? "(saved)" : "(required)"}
+            <input
+              className="input mt-1 mono"
+              value={labHostKey}
+              onChange={(e) => setLabHostKey(e.target.value)}
+              placeholder={settings.dc2LabHostKeyConfigured ? "Leave blank to keep the saved pin" : "ssh-ed25519 AAAA..."}
+            />
+          </label>
+          <label className="text-sm">
+            Tailscale one-time auth key {settings.dc2TailscaleAuthKeyConfigured ? "(saved)" : ""}
+            <input
+              className="input mt-1"
+              type="password"
+              value={tailscaleAuthKey}
+              onChange={(e) => setTailscaleAuthKey(e.target.value)}
+              placeholder={settings.dc2TailscaleAuthKeyConfigured ? "Leave blank to keep the saved key" : "tskey-auth-..."}
+            />
+          </label>
+          <label className="text-sm">
+            Tailscale API token {settings.dc2TailscaleApiTokenConfigured ? "(saved)" : ""}
+            <input
+              className="input mt-1"
+              type="password"
+              value={tailscaleApiToken}
+              onChange={(e) => setTailscaleApiToken(e.target.value)}
+              placeholder={settings.dc2TailscaleApiTokenConfigured ? "Leave blank to keep the saved token" : "Used to mint a one-time key per installer"}
+            />
+          </label>
+          <label className="text-sm">
+            ZeroTier Central API token {settings.dc2ZerotierApiTokenConfigured ? "(saved)" : ""}
+            <input
+              className="input mt-1"
+              type="password"
+              value={zerotierApiToken}
+              onChange={(e) => setZerotierApiToken(e.target.value)}
+              placeholder={settings.dc2ZerotierApiTokenConfigured ? "Leave blank to keep the saved token" : "Auto-authorizes new ZeroTier members"}
+            />
+          </label>
+        </div>
+        <p className="mt-2 text-sm text-[var(--muted)]">
+          Agent binary: {settings.dc2ToolsReady ? "Ready" : "Missing — run scripts/build-connectivity-agent.sh"}
+        </p>
+        <label className="mt-3 block text-sm">
+          Enrollment token lifetime (days)
+          <input className="input mt-1" type="number" min={1} max={365} value={enrollmentDays} onChange={(e) => setEnrollmentDays(Number(e.target.value))} />
+        </label>
+        <label className="mt-3 flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={enrollmentApproval} onChange={(e) => setEnrollmentApproval(e.target.checked)} />
+          Require approval for new enrollments
+        </label>
+        <p className="mt-1 text-sm text-[var(--muted)]">
+          Default is off, so a new PC joins the fleet as soon as the installer enrolls. The token is stored hashed, expires, and can be replaced.
+          {settings.dc2EnrollmentExpiresAt ? ` Current token expires ${new Date(settings.dc2EnrollmentExpiresAt).toLocaleString()}.` : ""}
+        </p>
+        <div className="mt-3 flex flex-wrap gap-2">
+          <button className="btn btn-accent" onClick={() => void saveDc2()}>
+            Save Connectivity Agent settings
+          </button>
+          <button
+            className="btn"
+            onClick={() => {
+              void api("/api/connectivity/installer/regenerate", { method: "POST" })
+                .then(() => {
+                  setNotice("Installer token regenerated. Download a new installer. Older copies can no longer enroll.");
+                  return load();
+                })
+                .catch((err) => setError(err instanceof Error ? err.message : String(err)));
+            }}
+          >
+            Regenerate installer
+          </button>
+        </div>
+        {dc2Info ? (
+          <div className="mt-4 space-y-2 text-sm text-[var(--muted)]">
+            {dc2Info.operatorChecklist.map((line) => (
+              <div key={line}>{line}</div>
+            ))}
+            <pre className="mono mt-3 overflow-auto rounded-lg border border-[var(--line)] p-3 text-xs text-[var(--text)]">{dc2Info.sshdSnippet}</pre>
+          </div>
+        ) : null}
       </div>
       <div className="panel divide-y divide-[var(--line)]">
         {rows.map(([label, value]) => (

@@ -7,13 +7,9 @@ export function useLanFleet(hosts: FriendHost[], reloadHosts: () => Promise<void
   const [scanning, setScanning] = useState(false);
   const [devices, setDevices] = useState<LanDevice[] | null>(null);
   const [timedOut, setTimedOut] = useState(false);
-  const [setupOpen, setSetupOpen] = useState(false);
   const [revokeHost, setRevokeHost] = useState<FriendHost | null>(null);
   const [sshUser, setSshUser] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const [onboardOpen, setOnboardOpen] = useState(false);
-  const [onboardTarget, setOnboardTarget] = useState("");
-  const [onboardUsername, setOnboardUsername] = useState("");
 
   const scanLan = async () => {
     setScanning(true);
@@ -50,8 +46,6 @@ export function useLanFleet(hosts: FriendHost[], reloadHosts: () => Promise<void
     scanning,
     devices,
     timedOut,
-    setupOpen,
-    setSetupOpen,
     revokeHost,
     setRevokeHost,
     sshUser,
@@ -64,15 +58,5 @@ export function useLanFleet(hosts: FriendHost[], reloadHosts: () => Promise<void
       setDevices(null);
       setTimedOut(false);
     },
-    onboardOpen,
-    onboardTarget,
-    onboardUsername,
-    openOnboard: (target = "", username = "") => {
-      setOnboardTarget(target);
-      setOnboardUsername(username || sshUser || hosts[0]?.sshUsername || "Administrator");
-      setOnboardOpen(true);
-    },
-    closeOnboard: () => setOnboardOpen(false),
-    sshKeyPath: hosts[0]?.sshKeyPath ?? "",
   };
 }

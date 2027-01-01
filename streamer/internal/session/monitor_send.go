@@ -135,9 +135,8 @@ func (s *monitorSendState) latestImage() (bgra []byte, width, height int, seq ui
 	if len(s.lastCapture) == 0 {
 		return nil, s.width, s.height, s.captureSeq, s.capturedAt
 	}
-	out := make([]byte, len(s.lastCapture))
-	copy(out, s.lastCapture)
-	return out, s.width, s.height, s.captureSeq, s.capturedAt
+	// The pipeline encodes this tile before the next capture overwrites lastCapture.
+	return s.lastCapture, s.width, s.height, s.captureSeq, s.capturedAt
 }
 
 func (s *monitorSendState) noteSkip() {

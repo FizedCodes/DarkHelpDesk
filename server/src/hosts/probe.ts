@@ -2,8 +2,17 @@ import net from "node:net";
 import type { DashboardStore } from "../dashboard/store.js";
 import { icmpPing, reachabilityProbe } from "../ssh/reachability.js";
 import { socks5Connect } from "../ssh/socks.js";
-import { attemptLabel, planRoutes } from "../ssh/routes.js";
-import type { FriendHost, HostStatus, Socks5Prefs } from "../types.js";
+import { attemptLabel, planRoutes, type RouteAttempt } from "../ssh/routes.js";
+import { orderedPathTargets } from "../dc2/paths.js";
+import type { FriendHost, HostPathKind, HostStatus, Socks5Prefs } from "../types.js";
+
+export interface Dc2ProbeTarget {
+  reverseSshPort: number;
+  ipv4ReverseSshPort?: number;
+  lanIp?: string;
+  tailscaleIp?: string;
+  zerotierIp?: string;
+}
 
 export function tcpProbe(host: string, port: number, timeoutMs: number): Promise<{ online: boolean; latencyMs: number | null; error: string | null }> {
   return new Promise((resolve) => {
@@ -136,7 +145,12 @@ export class ProbeService {
     private readonly dashboard: DashboardStore,
     private liveSsh: ((hostId: string) => boolean) | null = null,
     private ping: typeof icmpPing = icmpPing,
+    private dc2Lookup: ((hostId: string) => Promise<Dc2ProbeTarget | null>) | null = null,
   ) {}
+
+  setDc2Lookup(lookup: (hostId: string) => Promise<Dc2ProbeTarget | null>): void {
+    this.dc2Lookup = lookup;
+  }
 
   setLiveSshCheck(check: (hostId: string) => boolean): void {
     this.liveSsh = check;
@@ -146,6 +160,24 @@ export class ProbeService {
    * Record a successful SSH session without waiting for the next banner probe.
    * Remote Desktop failures must never call a setter that marks the host offline.
    */
+  noteActivePath(hostId: string, label: string, pathKind: HostPathKind): void {
+    const previous = this.getStatus(hostId);
+    const now = new Date().toISOString();
+    this.failStreak.set(hostId, 0);
+    this.statuses.set(hostId, {
+      ...previous,
+      hostId,
+      online: true,
+      lastSeen: now,
+      lastChecked: now,
+      error: null,
+      activeRoute: "lab",
+      activeRouteLabel: label,
+      routeMode: "lab",
+      pathKind,
+    });
+  }
+
   noteReachable(hostId: string, latencyMs: number | null = null): void {
     const previous = this.getStatus(hostId);
     const now = new Date().toISOString();
@@ -162,6 +194,7 @@ export class ProbeService {
       routeMode: "lab",
       locked: previous.locked ?? null,
       lockStateChangedAt: previous.lockStateChangedAt,
+      pathKind: previous.pathKind ?? "mesh",
     });
   }
 
@@ -193,6 +226,7 @@ export class ProbeService {
         activeRouteLabel: null,
         routeMode: "lab",
         locked: null,
+        pathKind: null,
       }
     );
   }
@@ -210,7 +244,8 @@ export class ProbeService {
   }
 
   async probeHost(host: FriendHost): Promise<HostStatus> {
-    const previous = this.getStatus(host.id);
+    const recorded = this.statuses.get(host.id);
+    const previous = recorded ?? this.getStatus(host.id);
     const now = new Date().toISOString();
     let plan;
     try {
@@ -226,6 +261,7 @@ export class ProbeService {
         activeRoute: null,
         activeRouteLabel: null,
         routeMode: "lab",
+        pathKind: null,
       });
       this.statuses.set(host.id, status);
       return status;
@@ -243,18 +279,37 @@ export class ProbeService {
         activeRoute: previous.activeRoute ?? "lab",
         activeRouteLabel: previous.activeRouteLabel ?? "Direct",
         routeMode: "lab",
+        pathKind: previous.pathKind ?? "mesh",
       });
       this.statuses.set(host.id, status);
       return status;
     }
 
     const errors: string[] = [];
-    for (const attempt of plan.attempts) {
-      const result = attempt.socks5?.enabled
-        ? await probeSocksAfterIcmp(attempt.endpoint.host, attempt.endpoint.port, this.timeoutMs, attempt.socks5, this.ping)
-        : await reachabilityProbe(attempt.endpoint.host, attempt.endpoint.port, this.timeoutMs, this.ping);
+    const dc2 = this.dc2Lookup ? await this.dc2Lookup(host.id) : null;
+    const ordered = dc2 ? orderedPathTargets(host, dc2) : [];
+    const socks5 = this.dashboard.getSocks5();
+    const attempts: RouteAttempt[] = ordered.length
+      ? ordered.map((item) => ({
+          id: "lab" as const,
+          endpoint: { host: item.host, port: item.port },
+          via: item.leg,
+          socks5: socks5.enabled && item.leg !== "ipv6-tunnel" && item.leg !== "ipv4-tunnel" ? socks5 : undefined,
+        }))
+      : plan.attempts;
+    for (const attempt of attempts) {
+      const tunnel = attempt.via === "ipv6-tunnel" || attempt.via === "ipv4-tunnel";
+      const result = tunnel || dc2
+        ? await sshBannerProbe(attempt.endpoint.host, attempt.endpoint.port, this.timeoutMs, attempt.socks5)
+        : attempt.socks5?.enabled
+          ? await probeSocksAfterIcmp(attempt.endpoint.host, attempt.endpoint.port, this.timeoutMs, attempt.socks5, this.ping)
+          : await reachabilityProbe(attempt.endpoint.host, attempt.endpoint.port, this.timeoutMs, this.ping);
+      // An SSH session or a newer probe may have updated status while this probe was pending.
+      const current = this.statuses.get(host.id);
+      if (current && current !== recorded) return current;
       if (result.online) {
         this.failStreak.set(host.id, 0);
+        const pathKind: HostPathKind = attempt.via === "ipv6-tunnel" || attempt.via === "ipv4-tunnel" ? attempt.via : "mesh";
         const status = this.keepLock(previous, {
           hostId: host.id,
           online: true,
@@ -265,15 +320,12 @@ export class ProbeService {
           activeRoute: attempt.id,
           activeRouteLabel: attemptLabel(attempt),
           routeMode: "lab",
+          pathKind,
         });
         this.statuses.set(host.id, status);
         return status;
       }
-      errors.push(
-        attempt.socks5?.enabled
-          ? `SOCKS5 ${attempt.socks5.host}:${attempt.socks5.port} → ${attempt.endpoint.host}:${attempt.endpoint.port}: ${result.error ?? "unreachable"}`
-          : `Direct ${attempt.endpoint.host}:${attempt.endpoint.port}: ${result.error ?? "unreachable"}`,
-      );
+      errors.push(`${attemptLabel(attempt)} ${attempt.endpoint.host}:${attempt.endpoint.port}: ${result.error ?? "unreachable"}`);
     }
 
     const streak = (this.failStreak.get(host.id) ?? 0) + 1;
@@ -300,6 +352,7 @@ export class ProbeService {
       activeRoute: null,
       activeRouteLabel: null,
       routeMode: "lab",
+      pathKind: null,
     });
     this.statuses.set(host.id, status);
     return status;

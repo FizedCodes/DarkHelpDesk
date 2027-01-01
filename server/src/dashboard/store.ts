@@ -35,10 +35,12 @@ export class DashboardStore {
   async load(): Promise<DashboardPrefs> {
     try {
       const raw = await fs.readFile(this.dashboardPath, "utf8");
+      // Fill schema defaults in memory only. Never rewrite an existing dashboard.json on load.
       this.prefs = prefsSchema.parse(JSON.parse(raw) as unknown);
-    } catch {
+    } catch (err) {
       this.prefs = { ...DEFAULT_PREFS };
-      await this.save(this.prefs);
+      const missing = err && typeof err === "object" && "code" in err && (err as { code?: string }).code === "ENOENT";
+      if (missing) await this.save(this.prefs);
     }
     return this.prefs;
   }

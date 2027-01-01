@@ -33,6 +33,26 @@ export function archiveRawUrl(relPath: string): string {
   return `/api/archives/raw?path=${encodeURIComponent(relPath)}`;
 }
 
+export async function downloadPost(path: string, fallbackName: string): Promise<void> {
+  const res = await fetch(path, { method: "POST", credentials: "include" });
+  if (!res.ok) {
+    const data = (await parse(res)) as { error?: string };
+    throw new ApiError(res.status, data.error || `Request failed (${res.status})`);
+  }
+  const blob = await res.blob();
+  const header = res.headers.get("Content-Disposition") ?? "";
+  const match = header.match(/filename="([^"]+)"/);
+  const filename = match?.[1] ?? fallbackName;
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}
+
 export function openEventSource(path: string, onLine: (line: string) => void, onJob?: (job: unknown) => void): EventSource {
   const source = new EventSource(path);
   source.onmessage = (event) => {

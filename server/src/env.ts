@@ -12,6 +12,7 @@ const envSchema = z.object({
   LOG_ROOT: z.string().min(1).default("./data/logs"),
   CONFIG_PATH: z.string().min(1).default("./config/hosts.json"),
   DASHBOARD_PATH: z.string().min(1).default("./config/dashboard.json"),
+  CONNECTIVITY_PATH: z.string().min(1).default("./config/connectivity.json"),
   DASHBOARD_PIN: z.string().default(""),
   SESSION_SECRET: z.string().default(""),
   PROBE_INTERVAL_MS: z.coerce.number().int().min(2000).max(300000).default(15000),
@@ -25,6 +26,17 @@ const envSchema = z.object({
   ZEROTIER_NETWORK_ID: z.string().default(""),
   SERVER_TOOLS_PATH: z.string().min(1).default("./config/server-tools.json"),
   ZT_SOCKS_CONTAINER: z.string().min(1).default("zerotier-socks5"),
+  DC2_TOOLS_DIR: z.string().min(1).default("./tools/connectivity"),
+  DC2_REGISTRY_PATH: z.string().min(1).default("./config/dc2-registry.json"),
+  DC2_AUTHORIZED_KEYS_PATH: z.string().min(1).default("C:/ProgramData/ssh/dhd-dc2_authorized_keys"),
+  DC2_LAB_IPV6_HOST: z.string().min(1).default("2600:4040:7cd9:7100::110"),
+  DC2_LAB_IPV6_PORT: z.coerce.number().int().min(1).max(65535).default(47822),
+  DC2_LAB_ZEROTIER_IP: z.string().default(""),
+  DC2_LAB_TAILSCALE_HOST: z.string().min(1).default("lab.mouse-rudd.ts.net"),
+  DC2_LAB_PROBE_PORT: z.coerce.number().int().min(1).max(65535).default(3844),
+  DC2_LAB_HOST_KEY: z.string().default(""),
+  DC2_SSH_USER: z.string().min(1).default("dhd-dc2"),
+  DC2_REVERSE_PORT_START: z.coerce.number().int().min(1024).max(65535).default(23000),
 });
 
 export function projectRoot(): string {
@@ -52,6 +64,7 @@ export function loadEnv(overrides: Partial<EnvConfig> = {}, envFile?: string): E
     LOG_ROOT: process.env.LOG_ROOT,
     CONFIG_PATH: process.env.CONFIG_PATH,
     DASHBOARD_PATH: process.env.DASHBOARD_PATH,
+    CONNECTIVITY_PATH: process.env.CONNECTIVITY_PATH,
     DASHBOARD_PIN: process.env.DASHBOARD_PIN,
     SESSION_SECRET: process.env.SESSION_SECRET,
     PROBE_INTERVAL_MS: process.env.PROBE_INTERVAL_MS,
@@ -65,6 +78,16 @@ export function loadEnv(overrides: Partial<EnvConfig> = {}, envFile?: string): E
     ZEROTIER_NETWORK_ID: process.env.ZEROTIER_NETWORK_ID,
     SERVER_TOOLS_PATH: process.env.SERVER_TOOLS_PATH,
     ZT_SOCKS_CONTAINER: process.env.ZT_SOCKS_CONTAINER,
+    DC2_TOOLS_DIR: process.env.DC2_TOOLS_DIR,
+    DC2_REGISTRY_PATH: process.env.DC2_REGISTRY_PATH,
+    DC2_LAB_IPV6_HOST: process.env.DC2_LAB_IPV6_HOST,
+    DC2_LAB_IPV6_PORT: process.env.DC2_LAB_IPV6_PORT,
+    DC2_LAB_ZEROTIER_IP: process.env.DC2_LAB_ZEROTIER_IP,
+    DC2_LAB_TAILSCALE_HOST: process.env.DC2_LAB_TAILSCALE_HOST,
+    DC2_LAB_PROBE_PORT: process.env.DC2_LAB_PROBE_PORT,
+    DC2_LAB_HOST_KEY: process.env.DC2_LAB_HOST_KEY,
+    DC2_SSH_USER: process.env.DC2_SSH_USER,
+    DC2_REVERSE_PORT_START: process.env.DC2_REVERSE_PORT_START,
   });
 
   const dashboardPin = overrides.dashboardPin ?? parsed.DASHBOARD_PIN;
@@ -78,6 +101,10 @@ export function loadEnv(overrides: Partial<EnvConfig> = {}, envFile?: string): E
     root,
     overrides.dashboardPath ?? parsed.DASHBOARD_PATH ?? path.join(path.dirname(configPath), "dashboard.json"),
   );
+  const connectivityPath = path.resolve(
+    root,
+    overrides.connectivityPath ?? parsed.CONNECTIVITY_PATH ?? path.join(path.dirname(dashboardPath), "connectivity.json"),
+  );
   const clientDist = overrides.clientDist ?? path.join(root, "dist/client");
   const vncToolsDir = path.resolve(root, overrides.vncToolsDir ?? parsed.VNC_TOOLS_DIR);
   const webrtcToolsDir = path.resolve(root, overrides.webrtcToolsDir ?? parsed.WEBRTC_TOOLS_DIR);
@@ -88,6 +115,7 @@ export function loadEnv(overrides: Partial<EnvConfig> = {}, envFile?: string): E
     logRoot,
     configPath,
     dashboardPath,
+    connectivityPath,
     dashboardPin,
     sessionSecret,
     probeIntervalMs: overrides.probeIntervalMs ?? parsed.PROBE_INTERVAL_MS,
@@ -103,5 +131,16 @@ export function loadEnv(overrides: Partial<EnvConfig> = {}, envFile?: string): E
     serverToolsPath: path.resolve(root, overrides.serverToolsPath ?? parsed.SERVER_TOOLS_PATH),
     screenshotCacheDir: overrides.screenshotCacheDir ?? path.join(logRoot, ".cache", "screenshots"),
     ztSocksContainer: overrides.ztSocksContainer ?? parsed.ZT_SOCKS_CONTAINER,
+    dc2ToolsDir: path.resolve(root, overrides.dc2ToolsDir ?? parsed.DC2_TOOLS_DIR),
+    dc2RegistryPath: path.resolve(root, overrides.dc2RegistryPath ?? parsed.DC2_REGISTRY_PATH),
+    dc2AuthorizedKeysPath: overrides.dc2AuthorizedKeysPath ?? parsed.DC2_AUTHORIZED_KEYS_PATH,
+    dc2LabIpv6Host: overrides.dc2LabIpv6Host ?? parsed.DC2_LAB_IPV6_HOST,
+    dc2LabIpv6Port: overrides.dc2LabIpv6Port ?? parsed.DC2_LAB_IPV6_PORT,
+    dc2LabZeroTierIp: overrides.dc2LabZeroTierIp ?? parsed.DC2_LAB_ZEROTIER_IP,
+    dc2LabTailscaleHost: overrides.dc2LabTailscaleHost ?? parsed.DC2_LAB_TAILSCALE_HOST,
+    dc2LabProbePort: overrides.dc2LabProbePort ?? parsed.DC2_LAB_PROBE_PORT,
+    dc2LabHostKey: overrides.dc2LabHostKey ?? parsed.DC2_LAB_HOST_KEY,
+    dc2SshUser: overrides.dc2SshUser ?? parsed.DC2_SSH_USER,
+    dc2ReversePortStart: overrides.dc2ReversePortStart ?? parsed.DC2_REVERSE_PORT_START,
   };
 }

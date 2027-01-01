@@ -46,11 +46,16 @@ func QSVSessionSkipped(luid uint64) (string, bool) {
 	return reason, ok
 }
 
-// ResetQSVSessionForTest clears the per-adapter Quick Sync skip map.
-func ResetQSVSessionForTest() {
+// ResetQSVSession clears the per-adapter Quick Sync skip map.
+func ResetQSVSession() {
 	qsvSessionMu.Lock()
 	qsvSessionSkip = map[uint64]string{}
 	qsvSessionMu.Unlock()
+}
+
+// ResetQSVSessionForTest clears the per-adapter Quick Sync skip map.
+func ResetQSVSessionForTest() {
+	ResetQSVSession()
 }
 
 // QSVSkipError is the immediate error used after a remembered timeout.

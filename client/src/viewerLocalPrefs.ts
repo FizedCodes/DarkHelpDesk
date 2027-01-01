@@ -97,7 +97,7 @@ export function writeStageHeightForViewport(
   storage?.setItem(STAGE_HEIGHT_BY_VIEWPORT_KEY, JSON.stringify(map));
 }
 
-export type ZoomBindAction = "in" | "out" | "reset";
+export type ZoomBindAction = "in" | "out" | "reset" | "mode";
 
 export interface ZoomBinding {
   kind: "key" | "mouse";
@@ -113,12 +113,14 @@ export interface ZoomBindings {
   in: ZoomBinding;
   out: ZoomBinding;
   reset: ZoomBinding | null;
+  mode: ZoomBinding | null;
 }
 
 export const DEFAULT_ZOOM_BINDINGS: ZoomBindings = {
   in: { kind: "key", key: "=", ctrl: true, alt: false, shift: false, meta: false },
   out: { kind: "key", key: "-", ctrl: true, alt: false, shift: false, meta: false },
   reset: { kind: "key", key: "0", ctrl: true, alt: false, shift: false, meta: false },
+  mode: null,
 };
 
 function normalizeBinding(raw: unknown): ZoomBinding | null {
@@ -135,13 +137,14 @@ function normalizeBinding(raw: unknown): ZoomBinding | null {
 
 export function readZoomBindings(storage: Pick<Storage, "getItem"> | null = typeof localStorage === "undefined" ? null : localStorage): ZoomBindings {
   const raw = storage?.getItem(ZOOM_BINDINGS_STORAGE_KEY);
-  if (!raw) return { ...DEFAULT_ZOOM_BINDINGS, in: { ...DEFAULT_ZOOM_BINDINGS.in }, out: { ...DEFAULT_ZOOM_BINDINGS.out }, reset: DEFAULT_ZOOM_BINDINGS.reset ? { ...DEFAULT_ZOOM_BINDINGS.reset } : null };
+  if (!raw) return { ...DEFAULT_ZOOM_BINDINGS, in: { ...DEFAULT_ZOOM_BINDINGS.in }, out: { ...DEFAULT_ZOOM_BINDINGS.out }, reset: DEFAULT_ZOOM_BINDINGS.reset ? { ...DEFAULT_ZOOM_BINDINGS.reset } : null, mode: null };
   try {
     const parsed = JSON.parse(raw) as Partial<ZoomBindings>;
     return {
       in: normalizeBinding(parsed.in) ?? { ...DEFAULT_ZOOM_BINDINGS.in },
       out: normalizeBinding(parsed.out) ?? { ...DEFAULT_ZOOM_BINDINGS.out },
       reset: parsed.reset === null ? null : (normalizeBinding(parsed.reset) ?? (DEFAULT_ZOOM_BINDINGS.reset ? { ...DEFAULT_ZOOM_BINDINGS.reset } : null)),
+      mode: parsed.mode === null || parsed.mode === undefined ? null : normalizeBinding(parsed.mode),
     };
   } catch {
     return readZoomBindings(null);
@@ -192,6 +195,7 @@ export function zoomActionForKeyboard(
   if (matches(bindings.in)) return "in";
   if (matches(bindings.out)) return "out";
   if (matches(bindings.reset)) return "reset";
+  if (matches(bindings.mode)) return "mode";
   return null;
 }
 
@@ -205,11 +209,12 @@ export function zoomActionForMouse(
   if (matches(bindings.in)) return "in";
   if (matches(bindings.out)) return "out";
   if (matches(bindings.reset)) return "reset";
+  if (matches(bindings.mode)) return "mode";
   return null;
 }
 
 export function zoomBindingUsesMouseButton(bindings: ZoomBindings, button: number): boolean {
-  return [bindings.in, bindings.out, bindings.reset].some((binding) => binding?.kind === "mouse" && binding.button === button);
+  return [bindings.in, bindings.out, bindings.reset, bindings.mode].some((binding) => binding?.kind === "mouse" && binding.button === button);
 }
 
 export function remoteKeysForZoomModifier(modifier: ZoomWheelModifier): string[] {

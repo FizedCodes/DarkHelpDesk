@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { api } from "../../api";
+import { api, downloadPost } from "../../api";
 import { formatLastCheck, formatLastSeen, formatLockPill } from "../../fleetFormat";
 import { mobileDrillHref } from "../../mobileShell";
 import type { DeviceIdentity, FriendHost, HostInput, ZeroTierMember } from "../../types";
@@ -9,12 +9,10 @@ import { useConfirm } from "../ConfirmDialog";
 import { HostForm } from "../HostForm";
 import { useHosts } from "../HostContext";
 import { LAN_SCAN_STAGES, StageLoader } from "../StageLoader";
-import { HeadlessOnboardModal } from "../HeadlessOnboardModal";
 import { LanDiscoveryPanel } from "../LanDiscoveryPanel";
 import { LanExpiryBadge } from "../LanExpiryBadge";
 import { ProgressBanner } from "../ProgressBanner";
 import { RevokeSupportModal } from "../RevokeSupportModal";
-import { SetupScriptModal } from "../SetupScriptModal";
 import { useLanFleet } from "../useLanFleet";
 
 export function MobileFleetScreen({
@@ -29,6 +27,7 @@ export function MobileFleetScreen({
   const navigate = useNavigate();
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState<FriendHost | "new" | null>(null);
+  const [addPcOpen, setAddPcOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [discovering, setDiscovering] = useState(false);
   const [members, setMembers] = useState<ZeroTierMember[] | null>(null);
@@ -165,7 +164,7 @@ export function MobileFleetScreen({
           <button className="mobile-icon-btn" onClick={() => void discover()} disabled={discovering} aria-label="Sync ZeroTier">
             ZT
           </button>
-          <button className="mobile-icon-btn mobile-icon-btn-accent" onClick={() => setEditing("new")} aria-label="Add PC">
+          <button className="mobile-icon-btn mobile-icon-btn-accent" onClick={() => setAddPcOpen(true)} aria-label="Add PC">
             +
           </button>
           <button className="mobile-icon-btn" onClick={() => setToolsOpen((open) => !open)} aria-label="Settings">
@@ -177,12 +176,6 @@ export function MobileFleetScreen({
         <div className="mb-3 flex flex-wrap gap-2">
           <button className="btn text-xs" onClick={() => void lan.scanLan()} disabled={lan.scanning}>
             {lan.scanning ? "Scanning..." : "Scan LAN"}
-          </button>
-          <button className="btn text-xs" onClick={() => lan.setSetupOpen(true)}>
-            Setup Script (.bat)
-          </button>
-          <button className="btn text-xs" onClick={() => lan.openOnboard()}>
-            Headless Onboard
           </button>
         </div>
         <ProgressBanner active={refreshing} label="Probing SSH reachability for every PC" />
@@ -197,7 +190,6 @@ export function MobileFleetScreen({
             sshUser={lan.sshUser}
             onSshUser={lan.setSshUser}
             onAdd={(device) => void lan.addLanHost(device)}
-            onHeadless={(device) => lan.openOnboard(`${device.ip}:22`, lan.sshUser)}
             onClose={lan.closeDevices}
           />
         ) : null}
@@ -242,6 +234,7 @@ export function MobileFleetScreen({
                       })()}
                       {devices[host.id]?.lidClosed === true ? <span className="badge">Lid Closed</span> : null}
                       {devices[host.id]?.displayOff === true && devices[host.id]?.lidClosed !== true ? <span className="badge">Display Off</span> : null}
+                      {host.dc2?.zerotierPending ? <span className="badge">ZeroTier pending approval</span> : null}
                     </div>
                     <span className="mobile-chevron" aria-hidden="true">
                       ›
@@ -259,6 +252,19 @@ export function MobileFleetScreen({
                 </div>
                 {menuHostId === host.id ? (
                   <div className="mt-2 flex flex-wrap gap-2" onClick={(event) => event.stopPropagation()}>
+                    <button
+                      className="btn text-xs"
+                      onClick={() => {
+                        void api<{ ok: boolean; skipped?: string[] }>(`/api/hosts/${host.id}/connectivity/finish-onboarding`, { method: "POST" })
+                          .then((data) => {
+                            setError(data.skipped?.length ? data.skipped.join(" ") : null);
+                            void reloadHosts();
+                          })
+                          .catch((err) => setError(err instanceof Error ? err.message : String(err)));
+                      }}
+                    >
+                      Finish onboarding (add mesh leg)
+                    </button>
                     <button className="btn text-xs" onClick={() => setEditing(host)}>
                       Edit
                     </button>
@@ -374,23 +380,35 @@ export function MobileFleetScreen({
         </div>
       ) : null}
 
-      {lan.setupOpen ? <SetupScriptModal onClose={() => lan.setSetupOpen(false)} /> : null}
-      {lan.onboardOpen ? (
-        <HeadlessOnboardModal
-          initialTarget={lan.onboardTarget}
-          initialUsername={lan.onboardUsername}
-          sshKeyPath={lan.sshKeyPath}
-          onClose={lan.closeOnboard}
-          onLinked={reloadHosts}
-          onOpenConsole={(host) => {
-            setHost(host.id);
-            navigate(mobileDrillHref(host.id, "console"));
-            lan.closeOnboard();
-          }}
-        />
-      ) : null}
       {lan.revokeHost ? (
         <RevokeSupportModal host={lan.revokeHost} onClose={() => lan.setRevokeHost(null)} onDone={reloadHosts} />
+      ) : null}
+      {addPcOpen ? (
+        <div className="mobile-sheet" onClick={() => setAddPcOpen(false)}>
+          <div className="mobile-sheet-card" onClick={(event) => event.stopPropagation()}>
+            <div className="mb-2 font-semibold">Add PC</div>
+            <p className="mb-3 text-sm text-[var(--muted)]">Copy to the PC, double-click, pick how it connects.</p>
+            <button
+              className="btn btn-accent mb-2 w-full"
+              onClick={() => {
+                void downloadPost("/api/connectivity/installer", "Install-DHD-Connectivity-Agent.bat").catch((err) =>
+                  setError(err instanceof Error ? err.message : String(err)),
+                );
+              }}
+            >
+              Download installer
+            </button>
+            <button
+              className="btn w-full"
+              onClick={() => {
+                setAddPcOpen(false);
+                setEditing("new");
+              }}
+            >
+              Add manually (advanced)
+            </button>
+          </div>
+        </div>
       ) : null}
       {editing ? (
         <HostForm

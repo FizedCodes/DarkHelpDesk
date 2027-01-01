@@ -1,6 +1,7 @@
 package encode
 
 import (
+	"strings"
 	"time"
 
 	"darkhelpdesk/streamer/internal/diag"
@@ -205,7 +206,7 @@ func (e *fallbackEncoder) stepDownLocked(encoder Encoder, srcW, srcH int, src []
 			e.openOtherHardwareLocked()
 		}
 		if e.otherHW != nil && !e.otherBanned {
-			e.fallbackReason = "matched hardware failed: " + reason
+			e.fallbackReason = friendlyOtherAdapterReason(e.hardware, e.otherHW)
 			e.logStepLocked("matched hardware -> other-adapter NVENC (share then readback)", reason)
 			e.ladder.NoteMatchedHWFailure()
 			encoder = e.otherHW
@@ -221,7 +222,7 @@ func (e *fallbackEncoder) stepDownLocked(encoder Encoder, srcW, srcH int, src []
 		stepped = true
 	}
 	if !stepped && e.softwareH264 != nil && !e.usingSoftware {
-		e.fallbackReason = "hardware failed: " + reason
+		e.fallbackReason = "Hardware encoder failed – using software"
 		e.logStepLocked("hardware -> Microsoft software H.264", reason)
 		if e.ladder.Rung == RungOtherHWCPU {
 			e.ladder.NoteOtherHWFailure()
@@ -382,10 +383,12 @@ func (e *fallbackEncoder) stepUpOneLevelLocked() bool {
 			e.usingSoftware = false
 			e.ladder.Rung = RungOtherHWCPU
 			e.ladder.OtherFailed = false
+			releaseSoftwareBuffers(e.softwareH264)
 		} else if !e.matchedBanned {
 			e.usingSoftware = false
 			e.ladder.Rung = RungMatchedHWCPU
 			e.ladder.MatchedFailed = false
+			releaseSoftwareBuffers(e.softwareH264)
 		} else {
 			return false
 		}
@@ -607,6 +610,28 @@ func (e *fallbackEncoder) applyStartupBlacklistLocked() {
 	}
 }
 
+func friendlyOtherAdapterReason(matched, other Encoder) string {
+	from := "Quick Sync"
+	if matched != nil {
+		if reporter, ok := matched.(PathReporter); ok {
+			path := reporter.Path()
+			if path != "" && path != "QSV" && !strings.Contains(strings.ToLower(path), "intel") && !strings.Contains(strings.ToLower(path), "quick") {
+				from = "Matched encoder"
+			}
+		}
+	}
+	to := "NVIDIA"
+	if other != nil {
+		if reporter, ok := other.(PathReporter); ok && reporter.Path() != "" && reporter.Path() != "NVENC" {
+			to = reporter.Path()
+		}
+	}
+	if from == "Quick Sync" {
+		return "Quick Sync unavailable – using " + to
+	}
+	return from + " unavailable – using " + to
+}
+
 func encoderPathSoftware(enc Encoder) bool {
 	if enc == nil {
 		return true
@@ -639,6 +664,15 @@ func (e *fallbackEncoder) promoteOtherAdapterLocked() {
 	e.gpuConvertOff = true
 	e.usingSoftware = false
 	diag.Printf("ladder promote other-adapter hardware captureLUID=%#x", e.captureLUID)
+}
+
+func releaseSoftwareBuffers(enc Encoder) {
+	if enc == nil {
+		return
+	}
+	if releaser, ok := enc.(interface{ ReleaseBuffers() }); ok {
+		releaser.ReleaseBuffers()
+	}
 }
 
 func prepareSoftwareEncoder(enc Encoder) {

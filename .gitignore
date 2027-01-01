@@ -3,6 +3,7 @@ dist/
 .env
 config/hosts.json
 config/dashboard.json
+config/connectivity.json
 config/viewer-prefs.json
 config/server-tools.json
 data/
@@ -15,6 +16,14 @@ tools/vnc/*
 !tools/vnc/README.md
 tools/webrtc/*
 !tools/webrtc/README.md
+tools/connectivity/*
+!tools/connectivity/README.md
+agent/dhd-connectivity-agent.exe
 streamer/dhd-webrtc.exe
+config/dc2-registry.json
+config/dc2-authorized_keys
+config/dc2-keys/
+config/dhd-enroll-ssh
+config/dhd-enroll-ssh.pub
 
 
