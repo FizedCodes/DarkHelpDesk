@@ -309,6 +309,20 @@ func (t *threadCapturer) ReadPCM(captureMic bool, micDevice string, micVolume in
 	return chunks[0], nil
 }
 
+func (t *threadCapturer) ReadSplitChunks(captureMic bool, micDevice string, micVolume int, master int, muted bool) ([]SplitChunk, error) {
+	var chunks []SplitChunk
+	var err error
+	t.dispatch(t.capture, func() {
+		if t.inner == nil {
+			return
+		}
+		t.applyPendingSettings()
+		chunks, err = t.inner.ReadSplitChunks(captureMic, micDevice, micVolume, master, muted)
+	})
+	t.cachePeaks()
+	return chunks, err
+}
+
 func (t *threadCapturer) ReadPCMChunks(captureMic bool, micDevice string, micVolume int, master int, muted bool) ([][]int16, error) {
 	var chunks [][]int16
 	var err error

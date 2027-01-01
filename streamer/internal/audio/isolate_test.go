@@ -68,7 +68,7 @@ func TestVoiceIsolationSuppressesSteadyNoiseAndKeepsVoiceBand(t *testing.T) {
 	noiseInRMS := rmsTail(noise, CanonicalRate/4)
 	noiseOutRMS := rmsTail(noiseOut, CanonicalRate/4)
 	if noiseOutRMS > noiseInRMS*0.7 {
-		t.Fatalf("spectral suppressor should attenuate steady noise, in=%.1f out=%.1f", noiseInRMS, noiseOutRMS)
+		t.Fatalf("spectral suppressor should attenuate steady noise, in=%.4f out=%.4f", noiseInRMS, noiseOutRMS)
 	}
 
 	voiceIso := NewVoiceIsolator()

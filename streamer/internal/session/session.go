@@ -1783,6 +1783,8 @@ func (s *Server) pumpAudio(writer *packetWriter, done <-chan struct{}) {
 	defer ticker.Stop()
 	gate := audio.AudioSendGate{}
 	encoder := audio.NewADPCMEncoder()
+	micEncoder := audio.NewADPCMEncoder()
+	var micLimiter *audio.Limiter
 	lastRate := audio.CanonicalRate
 	var sentWindow int
 	windowAt := time.Now()
@@ -1809,39 +1811,69 @@ func (s *Server) pumpAudio(writer *packetWriter, done <-chan struct{}) {
 			}
 			if rate != lastRate {
 				encoder.Reset()
+				micEncoder.Reset()
 				lastRate = rate
 			}
 			stats := captureStatsOf(s.audio)
-			for _, pcm := range chunks {
-				if flags.Current().AudioLimiter {
-					if s.limiter == nil {
-						s.limiter = audio.NewLimiter()
+			split := readSplitChunks(s.audio, snap.CaptureMic, snap.MicDevice, snap.MicVolume, snap.Master, snap.Muted)
+			if split != nil {
+				for _, chunk := range split {
+					desktop := prepareAudioPCM(chunk.Desktop, rate, low, s)
+					mic := chunk.Mic
+					if len(mic) > 0 {
+						mic = prepareMicPCM(mic, rate, low, &micLimiter)
 					}
-					pcm = s.limiter.Apply(pcm)
-				}
-				if low {
-					pcm = audio.DownsampleStereo(pcm)
-				}
-				need := rate / 50 * audio.CanonicalChannels
-				if len(pcm) < need {
-					padded := make([]int16, need)
-					copy(padded, pcm)
-					pcm = padded
-				}
-				send, keepalive := gate.ShouldSend(pcm, snap.Muted, snap.CaptureMic)
-				if !send {
+					send, keepalive := gate.ShouldSend(desktop, snap.Muted, snap.CaptureMic)
+					if !send {
+						if stats != nil {
+							stats.SuppressedPackets.Add(1)
+						}
+						continue
+					}
+					if keepalive {
+						desktop = audio.SilentPCM(desktop)
+					}
+					writer.sendAudioADPCM(encoder.Encode(rate, audio.CanonicalChannels, desktop))
+					if snap.CaptureMic && len(mic) > 0 {
+						writer.sendMicADPCM(micEncoder.Encode(rate, audio.CanonicalChannels, mic))
+					}
+					sentWindow++
 					if stats != nil {
-						stats.SuppressedPackets.Add(1)
+						stats.SentPackets.Add(1)
 					}
-					continue
 				}
-				if keepalive {
-					pcm = audio.SilentPCM(pcm)
-				}
-				writer.sendAudioADPCM(encoder.Encode(rate, audio.CanonicalChannels, pcm))
-				sentWindow++
-				if stats != nil {
-					stats.SentPackets.Add(1)
+			} else {
+				for _, pcm := range chunks {
+					if flags.Current().AudioLimiter {
+						if s.limiter == nil {
+							s.limiter = audio.NewLimiter()
+						}
+						pcm = s.limiter.Apply(pcm)
+					}
+					if low {
+						pcm = audio.DownsampleStereo(pcm)
+					}
+					need := rate / 50 * audio.CanonicalChannels
+					if len(pcm) < need {
+						padded := make([]int16, need)
+						copy(padded, pcm)
+						pcm = padded
+					}
+					send, keepalive := gate.ShouldSend(pcm, snap.Muted, snap.CaptureMic)
+					if !send {
+						if stats != nil {
+							stats.SuppressedPackets.Add(1)
+						}
+						continue
+					}
+					if keepalive {
+						pcm = audio.SilentPCM(pcm)
+					}
+					writer.sendAudioADPCM(encoder.Encode(rate, audio.CanonicalChannels, pcm))
+					sentWindow++
+					if stats != nil {
+						stats.SentPackets.Add(1)
+					}
 				}
 			}
 			if time.Since(windowAt) >= time.Second {
@@ -1861,6 +1893,56 @@ func (s *Server) pumpAudio(writer *packetWriter, done <-chan struct{}) {
 			}
 		}
 	}
+}
+
+func prepareMicPCM(pcm []int16, rate int, low bool, limiter **audio.Limiter) []int16 {
+	if flags.Current().AudioLimiter {
+		if *limiter == nil {
+			*limiter = audio.NewLimiter()
+		}
+		pcm = (*limiter).Apply(pcm)
+	}
+	if low {
+		pcm = audio.DownsampleStereo(pcm)
+	}
+	need := rate / 50 * audio.CanonicalChannels
+	if len(pcm) < need {
+		padded := make([]int16, need)
+		copy(padded, pcm)
+		pcm = padded
+	}
+	return pcm
+}
+
+func prepareAudioPCM(pcm []int16, rate int, low bool, s *Server) []int16 {
+	if flags.Current().AudioLimiter {
+		if s.limiter == nil {
+			s.limiter = audio.NewLimiter()
+		}
+		pcm = s.limiter.Apply(pcm)
+	}
+	if low {
+		pcm = audio.DownsampleStereo(pcm)
+	}
+	need := rate / 50 * audio.CanonicalChannels
+	if len(pcm) < need {
+		padded := make([]int16, need)
+		copy(padded, pcm)
+		pcm = padded
+	}
+	return pcm
+}
+
+func readSplitChunks(capturer audio.Capturer, captureMic bool, micDevice string, micVolume int, master int, muted bool) []audio.SplitChunk {
+	reader, ok := capturer.(audio.SplitChunkReader)
+	if !ok {
+		return nil
+	}
+	chunks, err := reader.ReadSplitChunks(captureMic, micDevice, micVolume, master, muted)
+	if err != nil || len(chunks) == 0 {
+		return []audio.SplitChunk{{}}
+	}
+	return chunks
 }
 
 func readAudioChunks(capturer audio.Capturer, captureMic bool, micDevice string, micVolume int, master int, muted bool) [][]int16 {

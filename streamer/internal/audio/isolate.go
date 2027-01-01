@@ -16,27 +16,30 @@ const (
 // STFT spectral suppression of steady fan / AC noise. Latency is one hop (~5–11 ms)
 // plus the 20 ms capture chunk, staying inside the requested 10–20 ms budget.
 type VoiceIsolator struct {
-	hpL, hpR biquad
-	in       []float64
-	out      []float64
-	win      []float64
-	noise    []float64
-	smooth   []float64
-	gain     []float64
-	hist     [][]float64
-	histPos  int
-	inN      int
-	outN     int
-	outR     int
-	primed   bool
-	re       []float64
-	im       []float64
-	frame    []float64
-	ola      []float64
-	twRe     []float64
-	twIm     []float64
-	hopCount int
-	light    bool
+	hpL, hpR  biquad
+	in        []float64
+	out       []float64
+	win       []float64
+	noise     []float64
+	smooth    []float64
+	gain      []float64
+	hist      [][]float64
+	histPos   int
+	inN       int
+	outN      int
+	outR      int
+	primed    bool
+	re        []float64
+	im        []float64
+	frame     []float64
+	ola       []float64
+	twRe      []float64
+	twIm      []float64
+	hopCount  int
+	light     bool
+	prevGain  []float64
+	prevGamma []float64
+	noiseRMS  float64
 }
 
 type biquad struct {
@@ -47,19 +50,21 @@ type biquad struct {
 
 func NewVoiceIsolator() *VoiceIsolator {
 	v := &VoiceIsolator{
-		in:     make([]float64, isolateFFTSize*4),
-		out:    make([]float64, isolateFFTSize*4),
-		win:    hannWindow(isolateFFTSize),
-		noise:  make([]float64, isolateFFTSize/2+1),
-		smooth: make([]float64, isolateFFTSize/2+1),
-		gain:   make([]float64, isolateFFTSize/2+1),
-		hist:   make([][]float64, isolateNoiseWin),
-		re:     make([]float64, isolateFFTSize),
-		im:     make([]float64, isolateFFTSize),
-		frame:  make([]float64, isolateFFTSize),
-		ola:    make([]float64, isolateFFTSize),
-		twRe:   make([]float64, isolateFFTSize/2),
-		twIm:   make([]float64, isolateFFTSize/2),
+		in:        make([]float64, isolateFFTSize*4),
+		out:       make([]float64, isolateFFTSize*4),
+		win:       hannWindow(isolateFFTSize),
+		noise:     make([]float64, isolateFFTSize/2+1),
+		smooth:    make([]float64, isolateFFTSize/2+1),
+		gain:      make([]float64, isolateFFTSize/2+1),
+		hist:      make([][]float64, isolateNoiseWin),
+		re:        make([]float64, isolateFFTSize),
+		im:        make([]float64, isolateFFTSize),
+		frame:     make([]float64, isolateFFTSize),
+		ola:       make([]float64, isolateFFTSize),
+		twRe:      make([]float64, isolateFFTSize/2),
+		twIm:      make([]float64, isolateFFTSize/2),
+		prevGain:  make([]float64, isolateFFTSize/2+1),
+		prevGamma: make([]float64, isolateFFTSize/2+1),
 	}
 	for i := 0; i < isolateFFTSize/2; i++ {
 		ang := -2 * math.Pi * float64(i) / float64(isolateFFTSize)
@@ -70,6 +75,7 @@ func NewVoiceIsolator() *VoiceIsolator {
 	v.hpR = butterworthHighpass(isolateHPHz, isolateSampleRate)
 	for i := range v.gain {
 		v.gain[i] = 1
+		v.prevGain[i] = 1
 	}
 	for i := range v.hist {
 		v.hist[i] = make([]float64, isolateFFTSize/2+1)
@@ -117,6 +123,22 @@ func (v *VoiceIsolator) Reset() {
 	v.primed = false
 	v.hopCount = 0
 	v.histPos = 0
+	v.noiseRMS = 0
+	for i := range v.noise {
+		v.noise[i] = 0
+		v.smooth[i] = 0
+		v.gain[i] = 1
+		v.prevGain[i] = 1
+		v.prevGamma[i] = 1
+	}
+}
+
+// NoiseRMS is the tracked stationary floor, used by the noise-aware AGC.
+func (v *VoiceIsolator) NoiseRMS() float64 {
+	if v == nil {
+		return 0
+	}
+	return v.noiseRMS
 }
 
 // Highpass applies the 150 Hz rumble filter only.
@@ -225,6 +247,14 @@ func (v *VoiceIsolator) suppressFrame() {
 	v.histPos = (v.histPos + 1) % isolateNoiseWin
 	v.hopCount++
 	refreshMin := v.hopCount%4 == 0
+	var noiseEnergy, frameEnergy float64
+	rawGain := make([]float64, bins)
+	for k := 0; k < bins; k++ {
+		frameEnergy += v.smooth[k]
+		noiseEnergy += v.noise[k]
+	}
+	frameSpeech := noiseEnergy > 0 && frameEnergy > noiseEnergy*2.2
+	noiseEnergy = 0
 	for k := 0; k < bins; k++ {
 		min := v.noise[k]
 		if refreshMin || min == 0 {
@@ -238,32 +268,69 @@ func (v *VoiceIsolator) suppressFrame() {
 		if min <= 0 {
 			min = v.smooth[k]
 		}
+		// Minimum-statistics bias: the window minimum sits slightly below the mean noise power.
+		min *= 1.12
 		power := v.smooth[k]
-		speechLike := v.noise[k] > 0 && power > v.noise[k]*3.5
+		if min > power {
+			min = power
+		}
+		speechLike := frameSpeech || (v.noise[k] > 0 && power > v.noise[k]*3.2)
 		if v.noise[k] == 0 {
 			v.noise[k] = min
 		} else if !speechLike {
-			v.noise[k] = 0.75*v.noise[k] + 0.25*min
+			v.noise[k] = 0.82*v.noise[k] + 0.18*min
+		} else {
+			// Freeze the floor under speech so a quiet far voice is not learned as noise.
+			v.noise[k] = 0.998*v.noise[k] + 0.002*min
 		}
-		overSub := isolateOverSub
-		floor := isolateFloor
+		if v.noise[k] > power {
+			v.noise[k] = power
+		}
+		noiseEnergy += v.noise[k]
+		overSub := 2.3
+		floor := 0.025
 		if v.light {
-			overSub = 1.15
-			floor = 0.35
+			overSub = 1.55
+			floor = 0.045
 		}
 		noise := v.noise[k] * overSub
-		sub := power - noise
-		if sub < 0 {
-			sub = 0
+		gamma := 1.0
+		if noise > 1e-12 {
+			gamma = power / noise
 		}
-		gain := 1.0
-		if power > 1e-12 {
-			gain = sub / power
+		inst := gamma - 1
+		if inst < 0 {
+			inst = 0
+		}
+		xi := 0.96*v.prevGain[k]*v.prevGain[k]*v.prevGamma[k] + 0.04*inst
+		gain := xi / (xi + 1)
+		if frameSpeech && gamma > 2.2 && gain < 0.92 {
+			gain = 0.92
 		}
 		if gain < floor {
 			gain = floor
 		}
-		v.gain[k] = 0.65*v.gain[k] + 0.35*gain
+		if gain > 1 {
+			gain = 1
+		}
+		rawGain[k] = gain
+		v.prevGamma[k] = gamma
+	}
+	if bins > 0 {
+		v.noiseRMS = math.Sqrt(noiseEnergy / float64(bins))
+	}
+	for k := 0; k < bins; k++ {
+		gain := rawGain[k]
+		if k > 0 && k+1 < bins {
+			gain = 0.2*rawGain[k-1] + 0.6*rawGain[k] + 0.2*rawGain[k+1]
+		}
+		// Smooth harder when the gain falls, and open quickly when speech returns.
+		coeff := 0.45
+		if gain > v.gain[k] {
+			coeff = 0.7
+		}
+		v.gain[k] += (gain - v.gain[k]) * coeff
+		v.prevGain[k] = v.gain[k]
 		g := v.gain[k]
 		v.re[k] *= g
 		v.im[k] *= g

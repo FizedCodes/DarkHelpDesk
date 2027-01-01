@@ -14,6 +14,8 @@ export const MediaKind = {
   audioADPCM: 6,
   videoH264Monitor: 7,
   jpegMonitor: 8,
+  micAudio: 9,
+  micADPCM: 10,
 } as const;
 
 export interface MediaFrame {
@@ -66,6 +68,8 @@ export class ChunkAssembler {
     if (!isChunkPacket(data)) {
       if (data[0] === MediaKind.audio) return { kind: MediaKind.audio, payload: data.subarray(1) };
       if (data[0] === MediaKind.audioADPCM) return { kind: MediaKind.audioADPCM, payload: data.subarray(1) };
+      if (data[0] === MediaKind.micAudio) return { kind: MediaKind.micAudio, payload: data.subarray(1) };
+      if (data[0] === MediaKind.micADPCM) return { kind: MediaKind.micADPCM, payload: data.subarray(1) };
       return { kind: MediaKind.jpeg, payload: data };
     }
     const kind = data[4] ?? MediaKind.jpeg;

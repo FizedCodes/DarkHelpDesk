@@ -154,12 +154,12 @@ func (p *VoiceProcessor) ProcessMic(mic []int16, volume int, boost bool, enabled
 	if p.noiseRMS == 0 {
 		p.noiseRMS = level
 	} else if level < p.noiseRMS {
-		p.noiseRMS = 0.8*p.noiseRMS + 0.2*level
-	} else {
-		p.noiseRMS = 0.98*p.noiseRMS + 0.02*level
+		p.noiseRMS = 0.85*p.noiseRMS + 0.15*level
+	} else if level < p.noiseRMS*1.8 {
+		p.noiseRMS = 0.995*p.noiseRMS + 0.005*level
 	}
-	nearNoise := level < 0.01 && level <= math.Max(voiceNoiseFloor*0.6, p.noiseRMS*1.35)
-	if level > 0.0008 && !nearNoise {
+	speech := level > math.Max(0.01, p.noiseRMS*2.6)
+	if speech {
 		want := voiceTargetRMS / level
 		if want < voiceMinAGC {
 			want = voiceMinAGC
@@ -167,15 +167,27 @@ func (p *VoiceProcessor) ProcessMic(mic []int16, volume int, boost bool, enabled
 		if want > voiceMaxAGC {
 			want = voiceMaxAGC
 		}
-		coeff := 0.08
+		coeff := 0.04
 		if want < p.agcGain {
-			coeff = 0.22
+			coeff = 0.12
 		}
 		p.agcGain += (want - p.agcGain) * coeff
+	} else if p.agcGain > 1 {
+		// Non-speech must not raise gain. A slow release keeps the fan from swelling in pauses.
+		p.agcGain += (1 - p.agcGain) * 0.015
+	}
+	expand := 1.0
+	speechThresh := math.Max(0.012, p.noiseRMS*2.2)
+	if !speech && level > 0 && level < speechThresh {
+		ratio := level / speechThresh
+		expand = ratio * ratio
+		if expand < 0.12 {
+			expand = 0.12
+		}
 	}
 	out := make([]int16, len(balanced))
 	for i, sample := range balanced {
-		x := float64(sample) / 32768 * p.agcGain * gain
+		x := float64(sample) / 32768 * p.agcGain * gain * expand
 		ax := math.Abs(x)
 		if ax > voiceCompressThr {
 			over := ax - voiceCompressThr

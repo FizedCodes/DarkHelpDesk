@@ -50,6 +50,17 @@ func (s *stubCapturer) ReadPCMChunks(captureMic bool, micDevice string, micVolum
 	return [][]int16{pcm}, nil
 }
 
+func (s *stubCapturer) ReadSplitChunks(captureMic bool, _ string, micVolume int, master int, muted bool) ([]SplitChunk, error) {
+	s.tick++
+	desktop := make([]int16, 48000/50*2)
+	desktop[0] = 800
+	mic := make([]int16, len(desktop))
+	if captureMic {
+		mic[0] = int16(float64(1200) * float64(MicGain(micVolume, micVolume > 100)))
+	}
+	return []SplitChunk{{Desktop: ApplyDesktopGain(desktop, master, muted), Mic: mic}}, nil
+}
+
 func (s *stubCapturer) Close() {}
 
 func (s *stubCapturer) AudioCounters() (int, int, int) { return 0, 0, 0 }

@@ -21,6 +21,8 @@ const (
 	TypeAudioADPCM   byte = 6
 	TypeVideoMonitor byte = 7
 	TypeJPEGMonitor  byte = 8
+	TypeMicAudio     byte = 9
+	TypeMicADPCM     byte = 10
 )
 
 type Message struct {

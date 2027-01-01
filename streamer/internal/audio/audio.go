@@ -29,6 +29,17 @@ type ChunkReader interface {
 	ReadPCMChunks(captureMic bool, micDevice string, micVolume int, master int, muted bool) ([][]int16, error)
 }
 
+// SplitChunk is one 20 ms desktop chunk and the matching processed mic chunk.
+type SplitChunk struct {
+	Desktop []int16
+	Mic     []int16
+}
+
+// SplitChunkReader emits desktop and mic separately so the viewer can process the mic alone.
+type SplitChunkReader interface {
+	ReadSplitChunks(captureMic bool, micDevice string, micVolume int, master int, muted bool) ([]SplitChunk, error)
+}
+
 // CaptureStatsReporter exposes the 10 s mic/desktop health counters.
 type CaptureStatsReporter interface {
 	CaptureStats() *CaptureStats

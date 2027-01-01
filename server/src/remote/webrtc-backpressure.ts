@@ -27,7 +27,7 @@ export interface VideoBackpressureState {
 }
 
 export function isAudioMediaKind(kind: number): boolean {
-  return kind === MediaKind.audio || kind === MediaKind.audioADPCM;
+  return kind === MediaKind.audio || kind === MediaKind.audioADPCM || kind === MediaKind.micAudio || kind === MediaKind.micADPCM;
 }
 
 export function isVideoMediaKind(kind: number): boolean {

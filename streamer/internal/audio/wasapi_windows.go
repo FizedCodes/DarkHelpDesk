@@ -59,6 +59,8 @@ type wasapiCapturer struct {
 	autoDuck       bool
 	voiceIsolation bool
 	isolationMode  string
+	lastDesktop    []int16
+	lastMic        []int16
 	voice          *VoiceProcessor
 	isolator       *VoiceIsolator
 	rnnoise        *RNNoiseIsolator
@@ -96,6 +98,10 @@ func (silentCapturer) SetCaptureMic(bool) {}
 func (silentCapturer) ReadPCMChunks(captureMic bool, micDevice string, micVolume int, master int, muted bool) ([][]int16, error) {
 	pcm, err := silentCapturer{}.ReadPCM(captureMic, micDevice, micVolume, master, muted)
 	return [][]int16{pcm}, err
+}
+func (silentCapturer) ReadSplitChunks(captureMic bool, micDevice string, micVolume int, master int, muted bool) ([]SplitChunk, error) {
+	pcm, err := silentCapturer{}.ReadPCM(captureMic, micDevice, micVolume, master, muted)
+	return []SplitChunk{{Desktop: pcm}}, err
 }
 func (silentCapturer) Close()                      {}
 func (silentCapturer) CaptureStats() *CaptureStats { return &CaptureStats{} }
@@ -1069,6 +1075,28 @@ func (c *wasapiCapturer) ReadPCMChunks(captureMic bool, micDevice string, micVol
 	return out, nil
 }
 
+func (c *wasapiCapturer) ReadSplitChunks(captureMic bool, micDevice string, micVolume int, master int, muted bool) ([]SplitChunk, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_ = captureMic
+	_ = micDevice
+	c.followDefaultDevices(c.micDevice)
+	c.drainCaptureLocked()
+	c.recoverDesktopLocked()
+	c.recoverMicLocked()
+	desktopChunks := c.takeDesktopChunksLocked(master, muted)
+	out := make([]SplitChunk, 0, len(desktopChunks))
+	for _, canonical := range desktopChunks {
+		desktop, mic := c.splitMicLocked(canonical, micVolume)
+		out = append(out, SplitChunk{Desktop: desktop, Mic: mic})
+	}
+	if len(out) == 0 {
+		desktop, mic := c.splitMicLocked(make([]int16, CanonicalChunkFrames*CanonicalChannels), micVolume)
+		out = append(out, SplitChunk{Desktop: desktop, Mic: mic})
+	}
+	return out, nil
+}
+
 func (c *wasapiCapturer) drainCaptureLocked() {
 	if len(c.autoMix) > 0 {
 		for _, item := range c.autoMix {
@@ -1237,6 +1265,8 @@ func (c *wasapiCapturer) mixMicLocked(canonical []int16, micVolume int) []int16 
 		c.autoMicLock = false
 		c.voice.desktopPk = peakAbs(canonical)
 		c.voice.micPk = 0
+		c.lastDesktop = canonical
+		c.lastMic = nil
 		return MixVoiceAndDesktop(canonical, nil)
 	}
 	if c.micPipe == nil {
@@ -1259,7 +1289,14 @@ func (c *wasapiCapturer) mixMicLocked(canonical []int16, micVolume int) []int16 
 	if c.stats != nil {
 		c.stats.NotePeaks(micPk, desk)
 	}
+	c.lastDesktop = ducked
+	c.lastMic = processed
 	return MixVoiceAndDesktop(ducked, processed)
+}
+
+func (c *wasapiCapturer) splitMicLocked(canonical []int16, micVolume int) (desktop, mic []int16) {
+	_ = c.mixMicLocked(canonical, micVolume)
+	return c.lastDesktop, c.lastMic
 }
 
 func (c *wasapiCapturer) CaptureStats() *CaptureStats { return c.stats }

@@ -13,19 +13,45 @@ func TestBalanceSingleSidedStereoCopiesVoiceToBothEars(t *testing.T) {
 
 func TestVoiceAGCRaisesQuietMicWithoutHardClip(t *testing.T) {
 	proc := NewVoiceProcessor()
-	quiet := make([]int16, CanonicalChunkFrames*2)
-	for i := range quiet {
-		quiet[i] = 400
+	noise := make([]int16, CanonicalChunkFrames*2)
+	for i := range noise {
+		noise[i] = 80
+	}
+	for i := 0; i < 8; i++ {
+		_ = proc.ProcessMic(noise, 80, false, true)
+	}
+	speech := make([]int16, CanonicalChunkFrames*2)
+	for i := range speech {
+		speech[i] = 900
 	}
 	var processed []int16
 	for i := 0; i < 24; i++ {
-		processed = proc.ProcessMic(quiet, 80, false, true)
+		processed = proc.ProcessMic(speech, 80, false, true)
 	}
-	if peakAbs(processed) <= 400 {
-		t.Fatalf("AGC should raise a quiet mic, peak=%d", peakAbs(processed))
+	if peakAbs(processed) <= 900 {
+		t.Fatalf("AGC should raise speech above the noise floor, peak=%d", peakAbs(processed))
 	}
 	if peakAbs(processed) > 32767 {
 		t.Fatal("processed mic clipped past int16")
+	}
+}
+
+func TestAGCDoesNotRaiseGainOnStationaryFan(t *testing.T) {
+	proc := NewVoiceProcessor()
+	fan := noiseStereo(CanonicalChunkFrames*2, 1800, 3)
+	var first, last float64
+	for i := 0; i < 30; i++ {
+		out := proc.ProcessMic(fan, 80, false, true)
+		if i == 4 {
+			first = rmsStereo(out)
+		}
+		last = rmsStereo(out)
+	}
+	if proc.agcGain > 1.15 {
+		t.Fatalf("AGC raised gain on stationary fan, gain=%.2f", proc.agcGain)
+	}
+	if last > first*1.25 {
+		t.Fatalf("fan swelled during pauses, first=%.4f last=%.4f", first, last)
 	}
 }
 

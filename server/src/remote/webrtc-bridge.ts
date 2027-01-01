@@ -506,6 +506,10 @@ async function handleWebrtc(
           sendMedia(MediaKind.audio, packet.payload);
         } else if (packet.kind === PacketType.audioADPCM) {
           sendMedia(MediaKind.audioADPCM, packet.payload);
+        } else if (packet.kind === PacketType.micAudio) {
+          sendMedia(MediaKind.micAudio, packet.payload);
+        } else if (packet.kind === PacketType.micADPCM) {
+          sendMedia(MediaKind.micADPCM, packet.payload);
         }
       }
     } catch (err) {

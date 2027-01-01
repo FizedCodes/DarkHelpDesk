@@ -7,11 +7,11 @@ import { monitorStatRow, routeMonitorIdentity, sortMonitorsByPhysical, streamerM
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-describe("v1.24.22 preview encoding and hybrid encoder LUID", () => {
-  it("bumps the app and streamer to 1.24.22", async () => {
-    expect(APP_VERSION).toBe("1.24.22");
+describe("v1.24.23 preview encoding and hybrid encoder LUID", () => {
+  it("bumps the app and streamer to 1.24.23", async () => {
+    expect(APP_VERSION).toBe("1.24.23");
     const version = await readFile(path.join(root, "streamer/internal/version/version.go"), "utf8");
-    expect(version).toContain('Number = "1.24.22"');
+    expect(version).toContain('Number = "1.24.23"');
   });
 
   it("keys tile stats by capture order when physical order disagrees", () => {

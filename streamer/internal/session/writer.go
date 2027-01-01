@@ -153,6 +153,10 @@ func (w *packetWriter) sendAudioADPCM(payload []byte) {
 	w.sendAudioKind(protocol.TypeAudioADPCM, payload)
 }
 
+func (w *packetWriter) sendMicADPCM(payload []byte) {
+	w.sendAudioKind(protocol.TypeMicADPCM, payload)
+}
+
 func (w *packetWriter) setViewerHidden(hidden bool) {
 	w.stateMu.Lock()
 	w.viewerHidden = hidden

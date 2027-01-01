@@ -188,6 +188,9 @@ export async function attachWebrtcViewer(options: {
   let roomBoostOn = false;
   let htmlAudioRoute: HtmlAudioRoute | null = null;
   let player: PcmPlayer | null = null;
+  let micPlayer: PcmPlayer | null = null;
+  let splitMic = false;
+  let desktopGain: GainNode | null = null;
   let localMuted = false;
   let bytes = 0;
   let received = 0;
@@ -696,7 +699,13 @@ export async function attachWebrtcViewer(options: {
   };
 
   const applyLocalGain = () => {
-    if (gain) gain.gain.setTargetAtTime(clientLocalGain(localMuted), audioCtx?.currentTime ?? 0, 0.015);
+    const now = audioCtx?.currentTime ?? 0;
+    if (splitMic) {
+      if (gain) gain.gain.setTargetAtTime(1, now, 0.015);
+      if (desktopGain) desktopGain.gain.setTargetAtTime(clientLocalGain(localMuted), now, 0.015);
+      return;
+    }
+    if (gain) gain.gain.setTargetAtTime(clientLocalGain(localMuted), now, 0.015);
   };
 
   const ensureAudio = () => {
@@ -712,15 +721,20 @@ export async function attachWebrtcViewer(options: {
         preferHtmlAudio: shouldPreferBufferAudioPlayer(),
       });
     }
+    if (!desktopGain && gain) {
+      desktopGain = audioCtx.createGain();
+      desktopGain.gain.value = 1;
+      desktopGain.connect(gain);
+    }
     if (!roomBoost && gain) {
       roomBoost = createRoomBoost(audioCtx, gain);
       roomBoost.setEnabled(roomBoostOn);
     }
-    if (!player && roomBoost) {
-      player = createBufferSourcePlayer(audioCtx, roomBoost.input);
+    if (!player && roomBoost && desktopGain) {
+      player = createBufferSourcePlayer(audioCtx, splitMic ? desktopGain : roomBoost.input);
       setDesktopAudioPlayerMode("Buffer");
       if (!shouldPreferBufferAudioPlayer()) {
-        void createDesktopAudioPlayer(audioCtx, roomBoost.input).then((next) => {
+        void createDesktopAudioPlayer(audioCtx, splitMic ? desktopGain : roomBoost.input).then((next) => {
           if (closed) {
             next.close();
             return;
@@ -730,17 +744,27 @@ export async function attachWebrtcViewer(options: {
         });
       }
     }
+    if (!micPlayer && roomBoost) {
+      micPlayer = createBufferSourcePlayer(audioCtx, roomBoost.input);
+    }
     return audioCtx;
   };
 
-  const playPcm = (payload: Uint8Array, adpcm = false) => {
+  const playPcm = (payload: Uint8Array, adpcm = false, mic = false) => {
     if (shouldPauseAudio({ hidden: pageHidden || readBackgrounded(), hiddenTabEnabled: featureFlags().hiddenTab })) return;
     if (!featureFlags().hiddenTab && awaitingLiveKeyframe) return;
     const packet = adpcm ? decodeAdpcmFrame(payload) : parsePcm16Frame(payload);
     if (!packet) return;
+    if (mic && !splitMic) {
+      splitMic = true;
+      player?.close();
+      player = null;
+    }
     noteDesktopAudioPacket(packet);
     ensureAudio();
-    player?.play(packet);
+    applyLocalGain();
+    if (mic) micPlayer?.play(packet);
+    else player?.play(packet);
   };
 
   const canvasForMonitor = (monitorIndex: number): HTMLCanvasElement => {
@@ -1019,7 +1043,7 @@ export async function attachWebrtcViewer(options: {
     const target = mediaDecodeTarget(frame.kind);
     if (target === "audio") {
       bytes += frame.payload.byteLength;
-      playPcm(frame.payload, frame.kind === MediaKind.audioADPCM);
+      playPcm(frame.payload, frame.kind === MediaKind.audioADPCM || frame.kind === MediaKind.micADPCM, frame.kind === MediaKind.micAudio || frame.kind === MediaKind.micADPCM);
       return;
     }
     if (target === "h264") {
@@ -1049,7 +1073,7 @@ export async function attachWebrtcViewer(options: {
     const target = mediaDecodeTarget(frame.kind);
     if (target !== "audio") return;
     bytes += frame.payload.byteLength;
-    playPcm(frame.payload, frame.kind === MediaKind.audioADPCM);
+    playPcm(frame.payload, frame.kind === MediaKind.audioADPCM || frame.kind === MediaKind.micADPCM, frame.kind === MediaKind.micAudio || frame.kind === MediaKind.micADPCM);
   };
 
   const closeAudioSocket = () => {
@@ -1582,6 +1606,8 @@ export async function attachWebrtcViewer(options: {
       clearIceGrace();
       player?.close();
       player = null;
+      micPlayer?.close();
+      micPlayer = null;
       htmlAudioRoute?.cleanup();
       htmlAudioRoute = null;
       resetDesktopAudioDiagnostics();
