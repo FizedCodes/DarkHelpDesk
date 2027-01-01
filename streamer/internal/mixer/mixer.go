@@ -30,6 +30,8 @@ type State struct {
 	AutoDuck       bool
 	VoiceIsolation bool
 	IsolationMode  string
+	SeparateMic    bool
+	NoiseAwareAGC  bool
 	MasterTouched  bool
 	DetectedMic    string
 	OutputDevice   string
@@ -54,6 +56,8 @@ type Snapshot struct {
 	AutoDuck       bool
 	VoiceIsolation bool
 	IsolationMode  string
+	SeparateMic    bool
+	NoiseAwareAGC  bool
 	MasterTouched  bool
 	DetectedMic    string
 	OutputDevice   string
@@ -84,6 +88,8 @@ func (s *State) Snapshot() Snapshot {
 		AutoDuck:       s.AutoDuck,
 		VoiceIsolation: s.VoiceIsolation,
 		IsolationMode:  s.IsolationMode,
+		SeparateMic:    s.SeparateMic,
+		NoiseAwareAGC:  s.NoiseAwareAGC,
 		MasterTouched:  s.MasterTouched,
 		DetectedMic:    s.DetectedMic,
 		OutputDevice:   s.OutputDevice,
@@ -139,6 +145,18 @@ func (s *State) SetVoiceIsolation(enabled bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.VoiceIsolation = enabled
+}
+
+func (s *State) SetSeparateMic(enabled bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.SeparateMic = enabled
+}
+
+func (s *State) SetNoiseAwareAGC(enabled bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.NoiseAwareAGC = enabled
 }
 
 func (s *State) SetVoiceIsolationMode(mode string) {

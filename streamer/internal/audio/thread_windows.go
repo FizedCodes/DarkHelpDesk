@@ -19,7 +19,8 @@ type tickSettings struct {
 	agc       bool
 	duck      bool
 	isolation bool
-	mode      string
+	mode       string
+	noiseAware bool
 }
 
 type threadCapturer struct {
@@ -187,6 +188,7 @@ func (t *threadCapturer) applyPendingSettings() {
 	settings := t.settings
 	t.settingMu.Unlock()
 	t.inner.ApplyTickSettings(settings.boost, settings.agc, settings.duck, settings.isolation, settings.mode)
+	t.inner.SetNoiseAwareAGC(settings.noiseAware)
 }
 
 func (t *threadCapturer) Refresh() ([]mixer.Session, []mixer.Mic, error) {
@@ -283,6 +285,12 @@ func (t *threadCapturer) SetVoiceIsolation(enabled bool) {
 func (t *threadCapturer) SetVoiceIsolationMode(mode string) {
 	t.settingMu.Lock()
 	t.settings.mode = mode
+	t.settingMu.Unlock()
+}
+
+func (t *threadCapturer) SetNoiseAwareAGC(enabled bool) {
+	t.settingMu.Lock()
+	t.settings.noiseAware = enabled
 	t.settingMu.Unlock()
 }
 

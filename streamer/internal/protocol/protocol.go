@@ -45,6 +45,9 @@ type Message struct {
 	AutoDuck           *bool             `json:"autoDuck,omitempty"`
 	VoiceIsolation     *bool             `json:"voiceIsolation,omitempty"`
 	VoiceIsolationMode string            `json:"voiceIsolationMode,omitempty"`
+	SeparateMic        *bool             `json:"separateMic,omitempty"`
+	NoiseAwareAGC      *bool             `json:"noiseAwareAgc,omitempty"`
+	AudioDiag          string            `json:"audioDiag,omitempty"`
 	RNNoiseAvailable   *bool             `json:"rnnoiseAvailable,omitempty"`
 	DetectedMic        string            `json:"detectedMic,omitempty"`
 	MicRawChannels     int               `json:"micRawChannels,omitempty"`

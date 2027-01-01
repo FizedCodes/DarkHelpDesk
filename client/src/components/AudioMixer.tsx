@@ -33,6 +33,8 @@ export interface MixerState {
   voiceIsolation: boolean;
   voiceIsolationMode: IsolationMode;
   roomBoost?: boolean;
+  separateMic?: boolean;
+  noiseAwareAgc?: boolean;
   micRawChannels?: number;
   micArray?: boolean;
   rnnoiseAvailable?: boolean;
@@ -62,6 +64,8 @@ export const DEFAULT_MIXER: MixerState = {
   voiceIsolation: true,
   voiceIsolationMode: "light",
   roomBoost: false,
+  separateMic: false,
+  noiseAwareAgc: false,
   micDevice: "auto",
   outputDevice: "auto",
   sessions: [],
@@ -275,6 +279,24 @@ export function AudioMixer({
             onChange={(e) => onChange({ ...state, roomBoost: e.target.checked })}
           />
           Room boost
+        </label>
+        <label className="mb-2 flex items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            checked={Boolean(state.separateMic)}
+            disabled={!state.captureMic}
+            onChange={(e) => onChange({ ...state, separateMic: e.target.checked })}
+          />
+          Separate mic stream (beta)
+        </label>
+        <label className="mb-2 flex items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            checked={Boolean(state.noiseAwareAgc)}
+            disabled={!state.captureMic || !state.micAgc}
+            onChange={(e) => onChange({ ...state, noiseAwareAgc: e.target.checked })}
+          />
+          Noise-aware AGC (beta)
         </label>
         <p className="mb-3 text-xs text-[var(--muted)]">
           Room boost runs in this browser on the received audio. Isolation turns off, distant speech is lifted, and a limiter keeps the level from clipping.

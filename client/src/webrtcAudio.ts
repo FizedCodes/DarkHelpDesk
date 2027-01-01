@@ -227,6 +227,7 @@ export interface PcmPlayer {
   play: (packet: PcmPacket) => void;
   close: () => void;
   flush?: () => void;
+  lastStart?: () => number;
 }
 
 export type DesktopAudioPlayerMode = "Buffer" | "Worklet";
@@ -770,11 +771,13 @@ export function resamplePcmPacket(packet: PcmPacket, outputRate: number, state?:
   return resampleStereoToRate(pcmPacketToStereoFloat(packet), packet.sampleRate, outputRate, state ?? createPcmResamplerState());
 }
 
-export function createBufferSourcePlayer(ctx: AudioContext, destination: AudioNode): PcmPlayer {
+export function createBufferSourcePlayer(ctx: AudioContext, destination: AudioNode, alignTo?: () => number): PcmPlayer {
   let nextPlayTime = 0;
+  let scheduledStart = 0;
   const sources = new Set<AudioBufferSourceNode>();
   const jitterOn = featureFlags().audioJitter;
   return {
+    lastStart: () => scheduledStart,
     play: (packet) => {
       const framesCount = packet.samples.length / packet.channels;
       if (framesCount <= 0) return;
@@ -799,12 +802,18 @@ export function createBufferSourcePlayer(ctx: AudioContext, destination: AudioNo
       src.connect(destination);
       sources.add(src);
       src.onended = () => sources.delete(src);
-      nextPlayTime = schedulePlayTime({
-        currentTime: ctx.currentTime,
-        nextPlayTime,
-        startLead: jitterOn ? 0.06 : 0.05,
-        jitterHold: jitterOn ? 0.08 : 0.04,
-      });
+      const aligned = alignTo?.() ?? 0;
+      if (aligned > ctx.currentTime) {
+        nextPlayTime = aligned;
+      } else {
+        nextPlayTime = schedulePlayTime({
+          currentTime: ctx.currentTime,
+          nextPlayTime,
+          startLead: jitterOn ? 0.06 : 0.05,
+          jitterHold: jitterOn ? 0.08 : 0.04,
+        });
+      }
+      scheduledStart = nextPlayTime;
       src.start(nextPlayTime);
       nextPlayTime = advancePlayTime(nextPlayTime, buffer.duration);
       if (jitterOn) {

@@ -89,6 +89,7 @@ func (silentCapturer) SetMicBoost(bool)             {}
 func (silentCapturer) SetVoiceFX(bool, bool)        {}
 func (silentCapturer) SetVoiceIsolation(bool)       {}
 func (silentCapturer) SetVoiceIsolationMode(string) {}
+func (silentCapturer) SetNoiseAwareAGC(bool)        {}
 func (silentCapturer) Peaks() (int, int)            { return 0, 0 }
 func (silentCapturer) DetectedMic() string          { return "" }
 func (silentCapturer) ReadPCM(bool, string, int, int, bool) ([]int16, error) {
@@ -1043,6 +1044,15 @@ func (c *wasapiCapturer) ApplyTickSettings(boost, agc, duck, isolation bool, mod
 	if c.isolator == nil {
 		c.isolator = NewVoiceIsolator()
 	}
+}
+
+func (c *wasapiCapturer) SetNoiseAwareAGC(enabled bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.voice == nil {
+		c.voice = NewVoiceProcessor()
+	}
+	c.voice.SetNoiseAwareAGC(enabled)
 }
 
 func (c *wasapiCapturer) ReadPCM(captureMic bool, micDevice string, micVolume int, master int, muted bool) ([]int16, error) {

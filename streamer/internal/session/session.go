@@ -571,6 +571,9 @@ func (s *Server) handleMessage(writer *packetWriter, msg protocol.Message) {
 		if msg.AudioReport {
 			diag.Printf("viewer audio bufferMs=%d underruns=%d concealMs=%d resyncs=%d rtt=%.0f loss=%d", msg.AudioBufferMs, msg.AudioUnderruns, msg.AudioConcealMs, msg.AudioResyncs, msg.RTTMs, msg.PacketLoss)
 		}
+		if msg.AudioDiag != "" {
+			diag.Printf("[audio] viewer %s", msg.AudioDiag)
+		}
 	case "processes":
 		body, _ := json.Marshal(hoststats.SampleProcesses())
 		writer.sendJSON(protocol.Message{Type: "processes", Body: string(body)})
@@ -677,11 +680,18 @@ func (s *Server) handleMessage(writer *packetWriter, msg protocol.Message) {
 		if msg.VoiceIsolationMode != "" {
 			s.mixer.SetVoiceIsolationMode(msg.VoiceIsolationMode)
 		}
+		if msg.SeparateMic != nil {
+			s.mixer.SetSeparateMic(*msg.SeparateMic)
+		}
+		if msg.NoiseAwareAGC != nil {
+			s.mixer.SetNoiseAwareAGC(*msg.NoiseAwareAGC)
+		}
 		s.audio.SetMicBoost(msg.MicBoost)
 		snap := s.mixer.Snapshot()
 		s.audio.SetVoiceFX(snap.MicAGC, snap.AutoDuck)
 		s.audio.SetVoiceIsolation(snap.VoiceIsolation)
 		s.audio.SetVoiceIsolationMode(snap.IsolationMode)
+		s.audio.SetNoiseAwareAGC(snap.NoiseAwareAGC)
 	case "mixer-refresh":
 		s.refreshMixer()
 		s.writeMixer(writer)
@@ -1785,6 +1795,10 @@ func (s *Server) pumpAudio(writer *packetWriter, done <-chan struct{}) {
 	encoder := audio.NewADPCMEncoder()
 	micEncoder := audio.NewADPCMEncoder()
 	var micLimiter *audio.Limiter
+	var desktopClock audio.TrackClock
+	var micClock audio.TrackClock
+	var desktopFrames uint64
+	var micFrames uint64
 	lastRate := audio.CanonicalRate
 	var sentWindow int
 	windowAt := time.Now()
@@ -1799,9 +1813,7 @@ func (s *Server) pumpAudio(writer *packetWriter, done <-chan struct{}) {
 			s.audio.SetVoiceFX(snap.MicAGC, snap.AutoDuck)
 			s.audio.SetVoiceIsolation(snap.VoiceIsolation)
 			s.audio.SetVoiceIsolationMode(snap.IsolationMode)
-			chunks := readAudioChunks(s.audio, snap.CaptureMic, snap.MicDevice, snap.MicVolume, snap.Master, snap.Muted)
-			desktopPeak, micPeak := s.audio.Peaks()
-			s.mixer.SetPeaks(desktopPeak, micPeak)
+			s.audio.SetNoiseAwareAGC(snap.NoiseAwareAGC)
 			rate := audio.CanonicalRate
 			s.mu.Lock()
 			low := s.opt.LowData
@@ -1812,11 +1824,17 @@ func (s *Server) pumpAudio(writer *packetWriter, done <-chan struct{}) {
 			if rate != lastRate {
 				encoder.Reset()
 				micEncoder.Reset()
+				desktopClock = audio.TrackClock{}
+				micClock = audio.TrackClock{}
 				lastRate = rate
 			}
 			stats := captureStatsOf(s.audio)
-			split := readSplitChunks(s.audio, snap.CaptureMic, snap.MicDevice, snap.MicVolume, snap.Master, snap.Muted)
-			if split != nil {
+			// Default is the v1.24.22 mixed path. ReadSplitChunks drains the same
+			// WASAPI FIFOs, so the two readers must never run in the same tick.
+			if snap.SeparateMic {
+				split := readSplitChunks(s.audio, snap.CaptureMic, snap.MicDevice, snap.MicVolume, snap.Master, snap.Muted)
+				desktopPeak, micPeak := s.audio.Peaks()
+				s.mixer.SetPeaks(desktopPeak, micPeak)
 				for _, chunk := range split {
 					desktop := prepareAudioPCM(chunk.Desktop, rate, low, s)
 					mic := chunk.Mic
@@ -1833,9 +1851,13 @@ func (s *Server) pumpAudio(writer *packetWriter, done <-chan struct{}) {
 					if keepalive {
 						desktop = audio.SilentPCM(desktop)
 					}
+					desktopClock.Advance(len(desktop) / audio.CanonicalChannels)
 					writer.sendAudioADPCM(encoder.Encode(rate, audio.CanonicalChannels, desktop))
+					desktopFrames++
 					if snap.CaptureMic && len(mic) > 0 {
+						micClock.Advance(len(mic) / audio.CanonicalChannels)
 						writer.sendMicADPCM(micEncoder.Encode(rate, audio.CanonicalChannels, mic))
+						micFrames++
 					}
 					sentWindow++
 					if stats != nil {
@@ -1843,6 +1865,9 @@ func (s *Server) pumpAudio(writer *packetWriter, done <-chan struct{}) {
 					}
 				}
 			} else {
+				chunks := readAudioChunks(s.audio, snap.CaptureMic, snap.MicDevice, snap.MicVolume, snap.Master, snap.Muted)
+				desktopPeak, micPeak := s.audio.Peaks()
+				s.mixer.SetPeaks(desktopPeak, micPeak)
 				for _, pcm := range chunks {
 					if flags.Current().AudioLimiter {
 						if s.limiter == nil {
@@ -1869,7 +1894,9 @@ func (s *Server) pumpAudio(writer *packetWriter, done <-chan struct{}) {
 					if keepalive {
 						pcm = audio.SilentPCM(pcm)
 					}
+					desktopClock.Advance(len(pcm) / audio.CanonicalChannels)
 					writer.sendAudioADPCM(encoder.Encode(rate, audio.CanonicalChannels, pcm))
+					desktopFrames++
 					sentWindow++
 					if stats != nil {
 						stats.SentPackets.Add(1)
@@ -1883,13 +1910,26 @@ func (s *Server) pumpAudio(writer *packetWriter, done <-chan struct{}) {
 			}
 			if time.Since(lastAudioLog) >= 10*time.Second {
 				lastAudioLog = time.Now()
-				if stats != nil {
-					if writer != nil {
-						drops, _, _, _ := writer.AudioStats()
+				drops, micDrops := uint64(0), uint64(0)
+				if writer != nil {
+					drops, _, _, _ = writer.AudioStats()
+					micDrops = writer.MicDrops()
+					if stats != nil {
 						stats.QueueDrops.Store(drops)
 					}
+				}
+				path := "mixed"
+				if snap.SeparateMic {
+					path = "split"
+				}
+				micUnder, deskUnder := uint64(0), uint64(0)
+				if stats != nil {
+					micUnder = stats.MicUnderruns.Load()
+					deskUnder = stats.DesktopUnderruns.Load()
 					diag.Printf("%s sentPps=%d", stats.Line(), s.mixer.Snapshot().AudioSentPps)
 				}
+				diag.Printf("[audio] path=%s rate=%d desktopFrames=%d micFrames=%d desktopTs=%d micTs=%d queueDrop=%d micDrop=%d micUnderrun=%d deskUnderrun=%d noiseAware=%v",
+					path, rate, desktopFrames, micFrames, desktopClock.Samples(), micClock.Samples(), drops, micDrops, micUnder, deskUnder, snap.NoiseAwareAGC)
 			}
 		}
 	}
@@ -2060,6 +2100,8 @@ func (s *Server) writeMixer(writer *packetWriter) {
 	agc := snap.MicAGC
 	duck := snap.AutoDuck
 	iso := snap.VoiceIsolation
+	splitMic := snap.SeparateMic
+	noiseAware := snap.NoiseAwareAGC
 	rnn := audio.RNNoiseAvailable()
 	micChannels := 0
 	if stats := captureStatsOf(s.audio); stats != nil {
@@ -2079,6 +2121,8 @@ func (s *Server) writeMixer(writer *packetWriter) {
 		AutoDuck:           &duck,
 		VoiceIsolation:     &iso,
 		VoiceIsolationMode: snap.IsolationMode,
+		SeparateMic:        &splitMic,
+		NoiseAwareAGC:      &noiseAware,
 		RNNoiseAvailable:   &rnn,
 		DetectedMic:        snap.DetectedMic,
 		MicRawChannels:     micChannels,

@@ -60,6 +60,7 @@ import {
 import { startViewerHeartbeat, type HeartbeatClock } from "./viewerHeartbeat";
 import { createPipVideoTrack, pipVideoSupport, requestViewerPip } from "./pipVideo";
 import { readViewerAudioCounters } from "./webrtcAudio";
+import { formatAudioDiag, readRtcAudioStats, type ViewerAudioDiag } from "./audioDiag";
 import { AUDIO_WS_RETRY_MS, shouldRetryAudioSocket, webrtcViewerSocketUrl } from "./webrtcAudioChannel";
 import {
   ICE_GRACE_MS,
@@ -109,6 +110,7 @@ export interface WebrtcViewerHandle {
   setClickToTrack: (enabled: boolean) => void;
   setLocalMuted: (muted: boolean) => void;
   setRoomBoost: (enabled: boolean) => void;
+  setSeparateMic: (enabled: boolean) => void;
   setDecodePaused: (paused: boolean) => void;
   setNetworkRtt: (rttMs: number) => void;
   suppressZoomModifierKeys: (keys: string[], holdMs?: number) => void;
@@ -155,6 +157,7 @@ export async function attachWebrtcViewer(options: {
     audioUnderruns?: number;
     audioConcealed?: number;
     audioBufferMs?: number;
+    audioDiag?: string;
     viewerDecodeMs?: number;
     viewerDropped?: number;
     rttMs?: number;
@@ -296,6 +299,10 @@ export async function attachWebrtcViewer(options: {
   let viewerRttMs = 0;
   let networkRttMs = 0;
   let audioReportAt = 0;
+  let audioDiagAt = 0;
+  let desktopAudioPackets = 0;
+  let micAudioPackets = 0;
+  let audioDiagText = "";
   let iceGraceTimer: number | null = null;
   const noteBeat = () => {
     lastBeat = Date.now();
@@ -425,6 +432,7 @@ export async function attachWebrtcViewer(options: {
       audioUnderruns: Math.max(audioUnderruns, viewerAudio.underruns),
       audioConcealed: Math.max(audioConcealed, viewerAudio.concealedGaps),
       audioBufferMs: viewerAudio.bufferDepthMs || audioBufferMs,
+      audioDiag: audioDiagText,
       viewerDecodeMs,
       viewerDropped,
       rttMs: viewerRttMs,
@@ -745,7 +753,7 @@ export async function attachWebrtcViewer(options: {
       }
     }
     if (!micPlayer && roomBoost) {
-      micPlayer = createBufferSourcePlayer(audioCtx, roomBoost.input);
+      micPlayer = createBufferSourcePlayer(audioCtx, roomBoost.input, () => player?.lastStart?.() ?? 0);
     }
     return audioCtx;
   };
@@ -755,12 +763,12 @@ export async function attachWebrtcViewer(options: {
     if (!featureFlags().hiddenTab && awaitingLiveKeyframe) return;
     const packet = adpcm ? decodeAdpcmFrame(payload) : parsePcm16Frame(payload);
     if (!packet) return;
-    if (mic && !splitMic) {
-      splitMic = true;
-      player?.close();
-      player = null;
-    }
-    noteDesktopAudioPacket(packet);
+    if (mic) micAudioPackets += 1;
+    else desktopAudioPackets += 1;
+    // A split streamer puts the mic on its own packets. Play those packets even
+    // when the beta toggle is off, or a 1.24.24 streamer would arrive with no mic.
+    if (mic && !splitMic) splitMic = true;
+    if (!mic) noteDesktopAudioPacket(packet);
     ensureAudio();
     applyLocalGain();
     if (mic) micPlayer?.play(packet);
@@ -1279,6 +1287,22 @@ export async function attachWebrtcViewer(options: {
       viewerFps: lastFps,
       droppedPreKey,
     });
+    if (!audioDiagAt || Date.now() - audioDiagAt >= 2000) {
+      audioDiagAt = Date.now();
+      void pc.getStats().then((stats) => {
+        const rtcTracks = readRtcAudioStats(stats);
+        const diag: ViewerAudioDiag = {
+          at: Date.now(),
+          rtcTracks,
+          rtcAudio: rtcTracks.length > 0 ? "present" : "none",
+          desktopPackets: desktopAudioPackets,
+          micPackets: micAudioPackets,
+          path: splitMic ? "split" : "mixed",
+        };
+        audioDiagText = formatAudioDiag(diag);
+        sendControl({ type: "viewer-stats", audioReport: true, audioDiag: audioDiagText });
+      }).catch(() => undefined);
+    }
     if (!audioReportAt || Date.now() - audioReportAt >= 10000) {
       audioReportAt = Date.now();
       const audio = readViewerAudioCounters();
@@ -1556,6 +1580,10 @@ export async function attachWebrtcViewer(options: {
       roomBoostOn = enabled;
       ensureAudio();
       roomBoost?.setEnabled(enabled);
+    },
+    setSeparateMic: (_enabled: boolean) => {
+      // Playback follows mic packets when a streamer sends them. The toggle only
+      // asks the streamer to split; it must not hide mic packets from an older split streamer.
     },
     setNetworkRtt: (rttMs: number) => {
       if (rttMs > 0) networkRttMs = rttMs;

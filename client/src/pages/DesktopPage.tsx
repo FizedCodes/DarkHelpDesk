@@ -224,6 +224,7 @@ export function DesktopPage({
     slowBy?: string;
     viewerLayout?: boolean;
     rttMs?: number;
+    audioDiag?: string;
   } | null>(null);
   const [hostActiveMonitor, setHostActiveMonitor] = useState<number | null>(null);
   const [labStreamerHash, setLabStreamerHash] = useState<string | null>(null);
@@ -568,7 +569,10 @@ export function DesktopPage({
             autoDuck: restored.autoDuck,
             voiceIsolation: restored.roomBoost ? false : restored.voiceIsolation,
             voiceIsolationMode: restored.voiceIsolationMode,
+            separateMic: Boolean(restored.separateMic),
+            noiseAwareAgc: Boolean(restored.noiseAwareAgc),
           });
+          live.setSeparateMic(Boolean(restored.separateMic));
           live.send({ type: "mixer-output", outputDevice: restored.outputDevice });
           live.setMaster(restored.master, restored.muted);
           live.setRoomBoost(Boolean(restored.roomBoost));
@@ -875,7 +879,10 @@ export function DesktopPage({
       autoDuck: restore.autoDuck,
       voiceIsolation: restore.roomBoost ? false : restore.voiceIsolation,
       voiceIsolationMode: restore.voiceIsolationMode,
+      separateMic: Boolean(restore.separateMic),
+      noiseAwareAgc: Boolean(restore.noiseAwareAgc),
     });
+    handle.setSeparateMic(Boolean(restore.separateMic));
     handle.send({ type: "mixer-output", outputDevice: restore.outputDevice });
     handle.setMaster(restore.master, restore.muted);
     handle.setRoomBoost(Boolean(restore.roomBoost));
@@ -1150,6 +1157,8 @@ export function DesktopPage({
             ? payloadMixer.voiceIsolationMode
             : prev.voiceIsolationMode,
         roomBoost: keepSaved ? saved.roomBoost : prev.roomBoost,
+        separateMic: keepSaved ? Boolean(saved.separateMic) : Boolean(prev.separateMic),
+        noiseAwareAgc: keepSaved ? Boolean(saved.noiseAwareAgc) : Boolean(prev.noiseAwareAgc),
         micRawChannels: payloadMixer.micRawChannels ?? prev.micRawChannels,
         micArray: payloadMixer.micArray ?? prev.micArray,
         rnnoiseAvailable: payloadMixer.rnnoiseAvailable ?? prev.rnnoiseAvailable,
@@ -1201,6 +1210,8 @@ export function DesktopPage({
     if (next.voiceIsolation !== mixer.voiceIsolation) keys.push("voiceIsolation");
     if (next.voiceIsolationMode !== mixer.voiceIsolationMode) keys.push("voiceIsolationMode");
     if (Boolean(next.roomBoost) !== Boolean(mixer.roomBoost)) keys.push("roomBoost");
+    if (Boolean(next.separateMic) !== Boolean(mixer.separateMic)) keys.push("separateMic");
+    if (Boolean(next.noiseAwareAgc) !== Boolean(mixer.noiseAwareAgc)) keys.push("noiseAwareAgc");
     if (next.micDevice !== mixer.micDevice) keys.push("micDevice");
     if (next.outputDevice !== mixer.outputDevice) keys.push("outputDevice");
     if (JSON.stringify(next.sessions) !== JSON.stringify(mixer.sessions)) keys.push("sessions");
@@ -1208,6 +1219,7 @@ export function DesktopPage({
     const prev = mixer;
     setMixer({ ...next, error: undefined });
     webrtcRef.current?.setRoomBoost(Boolean(next.roomBoost));
+    webrtcRef.current?.setSeparateMic(Boolean(next.separateMic));
     if (selected?.id && prefsReadyRef.current) {
       savedMixerPrefsRef.current = mixerPrefsFromState(next, savedMixerPrefsRef.current);
       void saveViewerPrefs(selected.id, { mixer: savedMixerPrefsRef.current, splitRatio, fitMode });
@@ -2860,6 +2872,7 @@ export function DesktopPage({
                 </span>
               ) : null}
               {advStatistics && (live || status === "Stalled") && liveStats ? <span className={`status-pill ${catchingUp ? "status-pill-catching" : "status-pill-live"}`}>{formatLiveStats(liveStats.fps, liveStats.mbps, liveStats.codec ?? "JPEG", liveStats)}</span> : null}
+              {advStatistics && liveStats?.audioDiag ? <span className="status-pill" data-audio-diag="1">{liveStats.audioDiag}</span> : null}
               {audioSuspended ? (
                 <button
                   type="button"

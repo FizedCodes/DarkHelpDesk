@@ -237,6 +237,10 @@ async function handleWebrtc(
   let wsRelay = false;
   let replaced = false;
   let nextMessageId = 1;
+  let audioDesktopPackets = 0;
+  let audioMicPackets = 0;
+  let audioDropped = 0;
+  let audioLogAt = 0;
   const startedAt = Date.now();
   const highWater = 1_000_000;
   const lowWater = 256_000;
@@ -320,6 +324,13 @@ async function handleWebrtc(
       return;
     }
     if (isAudioMediaKind(kind)) {
+      if (kind === MediaKind.micAudio || kind === MediaKind.micADPCM) audioMicPackets += 1;
+      else audioDesktopPackets += 1;
+      const nowAudio = Date.now();
+      if (nowAudio - audioLogAt >= 2000) {
+        audioLogAt = nowAudio;
+        webrtcLog(`[audio] session=${sessionId} desktop=${audioDesktopPackets} mic=${audioMicPackets} dropped=${audioDropped}`);
+      }
       const audioWs = activeAudioSocket(sessionId);
       const route = decideAudioRoute({
         audioWsOpen: Boolean(audioWs && audioWs.readyState === audioWs.OPEN),
@@ -327,7 +338,10 @@ async function handleWebrtc(
         viewerHidden,
         hiddenTab,
       });
-      if (route.drop) return;
+      if (route.drop) {
+        audioDropped += 1;
+        return;
+      }
       if (route.target === "audio" && audioWs) {
         sendChunks(audioWs, kind, payload);
         return;
@@ -444,6 +458,9 @@ async function handleWebrtc(
         writeStreamer(msg);
         if (becameVisible) requestStreamerKeyframe("viewer-visible");
         return;
+      }
+      if (msg.type === "viewer-stats" && typeof (msg as { audioDiag?: string }).audioDiag === "string" && (msg as { audioDiag?: string }).audioDiag) {
+        webrtcLog(`[audio] session=${sessionId} ${(msg as { audioDiag?: string }).audioDiag}`);
       }
       if (msg.type === "keyframe") {
         const now = Date.now();

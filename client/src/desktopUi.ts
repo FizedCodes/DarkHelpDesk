@@ -627,6 +627,8 @@ export interface MixerDeltaState {
   voiceIsolation?: boolean;
   voiceIsolationMode?: string;
   roomBoost?: boolean;
+  separateMic?: boolean;
+  noiseAwareAgc?: boolean;
   micDevice: string;
   outputDevice: string;
   sessions: MixerDeltaSession[];
@@ -646,7 +648,9 @@ export function mixerDeltaMessages(prev: MixerDeltaState, next: MixerDeltaState)
     Boolean(next.autoDuck) !== Boolean(prev.autoDuck) ||
     Boolean(next.voiceIsolation) !== Boolean(prev.voiceIsolation) ||
     (next.voiceIsolationMode ?? "light") !== (prev.voiceIsolationMode ?? "light") ||
-    Boolean(next.roomBoost) !== Boolean(prev.roomBoost)
+    Boolean(next.roomBoost) !== Boolean(prev.roomBoost) ||
+    Boolean(next.separateMic) !== Boolean(prev.separateMic) ||
+    Boolean(next.noiseAwareAgc) !== Boolean(prev.noiseAwareAgc)
   ) {
     messages.push({
       type: "mixer-mic",
@@ -658,6 +662,8 @@ export function mixerDeltaMessages(prev: MixerDeltaState, next: MixerDeltaState)
       autoDuck: next.autoDuck !== false,
       voiceIsolation: next.roomBoost ? false : next.voiceIsolation !== false,
       voiceIsolationMode: next.voiceIsolationMode === "standard" || next.voiceIsolationMode === "strong" ? next.voiceIsolationMode : "light",
+      separateMic: Boolean(next.separateMic),
+      noiseAwareAgc: Boolean(next.noiseAwareAgc),
     });
   }
   if (next.outputDevice !== prev.outputDevice) {

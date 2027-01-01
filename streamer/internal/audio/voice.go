@@ -28,8 +28,18 @@ type VoiceProcessor struct {
 	speaking  bool
 	desktopPk int
 	micPk     int
-	micHoldPk int
-	noiseRMS  float64
+	micHoldPk  int
+	noiseRMS   float64
+	noiseAware bool
+}
+
+// SetNoiseAwareAGC keeps the v1.24.24 speech detector and downward expander off
+// unless the viewer opts in. The default path is the v1.24.22 AGC.
+func (p *VoiceProcessor) SetNoiseAwareAGC(enabled bool) {
+	if p == nil {
+		return
+	}
+	p.noiseAware = enabled
 }
 
 func NewVoiceProcessor() *VoiceProcessor {
@@ -151,38 +161,62 @@ func (p *VoiceProcessor) ProcessMic(mic []int16, volume int, boost bool, enabled
 		return out
 	}
 	level := rmsStereo(balanced)
-	if p.noiseRMS == 0 {
-		p.noiseRMS = level
-	} else if level < p.noiseRMS {
-		p.noiseRMS = 0.85*p.noiseRMS + 0.15*level
-	} else if level < p.noiseRMS*1.8 {
-		p.noiseRMS = 0.995*p.noiseRMS + 0.005*level
-	}
-	speech := level > math.Max(0.01, p.noiseRMS*2.6)
-	if speech {
-		want := voiceTargetRMS / level
-		if want < voiceMinAGC {
-			want = voiceMinAGC
-		}
-		if want > voiceMaxAGC {
-			want = voiceMaxAGC
-		}
-		coeff := 0.04
-		if want < p.agcGain {
-			coeff = 0.12
-		}
-		p.agcGain += (want - p.agcGain) * coeff
-	} else if p.agcGain > 1 {
-		// Non-speech must not raise gain. A slow release keeps the fan from swelling in pauses.
-		p.agcGain += (1 - p.agcGain) * 0.015
-	}
 	expand := 1.0
-	speechThresh := math.Max(0.012, p.noiseRMS*2.2)
-	if !speech && level > 0 && level < speechThresh {
-		ratio := level / speechThresh
-		expand = ratio * ratio
-		if expand < 0.12 {
-			expand = 0.12
+	if p.noiseAware {
+		if p.noiseRMS == 0 {
+			p.noiseRMS = level
+		} else if level < p.noiseRMS {
+			p.noiseRMS = 0.85*p.noiseRMS + 0.15*level
+		} else if level < p.noiseRMS*1.8 {
+			p.noiseRMS = 0.995*p.noiseRMS + 0.005*level
+		}
+		speech := level > math.Max(0.01, p.noiseRMS*2.6)
+		if speech {
+			want := voiceTargetRMS / level
+			if want < voiceMinAGC {
+				want = voiceMinAGC
+			}
+			if want > voiceMaxAGC {
+				want = voiceMaxAGC
+			}
+			coeff := 0.04
+			if want < p.agcGain {
+				coeff = 0.12
+			}
+			p.agcGain += (want - p.agcGain) * coeff
+		} else if p.agcGain > 1 {
+			p.agcGain += (1 - p.agcGain) * 0.015
+		}
+		speechThresh := math.Max(0.012, p.noiseRMS*2.2)
+		if !speech && level > 0 && level < speechThresh {
+			ratio := level / speechThresh
+			expand = ratio * ratio
+			if expand < 0.12 {
+				expand = 0.12
+			}
+		}
+	} else {
+		if p.noiseRMS == 0 {
+			p.noiseRMS = level
+		} else if level < p.noiseRMS {
+			p.noiseRMS = 0.8*p.noiseRMS + 0.2*level
+		} else {
+			p.noiseRMS = 0.98*p.noiseRMS + 0.02*level
+		}
+		nearNoise := level < 0.01 && level <= math.Max(voiceNoiseFloor*0.6, p.noiseRMS*1.35)
+		if level > 0.0008 && !nearNoise {
+			want := voiceTargetRMS / level
+			if want < voiceMinAGC {
+				want = voiceMinAGC
+			}
+			if want > voiceMaxAGC {
+				want = voiceMaxAGC
+			}
+			coeff := 0.08
+			if want < p.agcGain {
+				coeff = 0.22
+			}
+			p.agcGain += (want - p.agcGain) * coeff
 		}
 	}
 	out := make([]int16, len(balanced))

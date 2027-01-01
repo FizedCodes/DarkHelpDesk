@@ -82,12 +82,15 @@ type packetWriter struct {
 	audioDrops       uint64
 	audioGaps        uint64
 	audioUnderruns   uint64
+	micDrops         uint64
+	mic              chan outboundPacket
 }
 
 func newPacketWriter(conn net.Conn) *packetWriter {
 	w := &packetWriter{
 		conn:        conn,
 		audio:       make(chan outboundPacket, audioQueuePackets()),
+		mic:         make(chan outboundPacket, audioQueuePackets()),
 		json:        make(chan outboundPacket, 8),
 		videoNotify: make(chan struct{}, 1),
 		congest:     newCongestionController(),
@@ -154,7 +157,29 @@ func (w *packetWriter) sendAudioADPCM(payload []byte) {
 }
 
 func (w *packetWriter) sendMicADPCM(payload []byte) {
-	w.sendAudioKind(protocol.TypeMicADPCM, payload)
+	if w == nil {
+		return
+	}
+	pkt := outboundPacket{kind: protocol.TypeMicADPCM, payload: payload, queuedAt: time.Now()}
+	select {
+	case w.mic <- pkt:
+		return
+	default:
+	}
+	timer := time.NewTimer(time.Duration(AudioQueueMs()) * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case w.mic <- pkt:
+	case <-timer.C:
+		atomic.AddUint64(&w.micDrops, 1)
+	}
+}
+
+func (w *packetWriter) MicDrops() uint64 {
+	if w == nil {
+		return 0
+	}
+	return atomic.LoadUint64(&w.micDrops)
 }
 
 func (w *packetWriter) setViewerHidden(hidden bool) {
@@ -332,7 +357,7 @@ func (w *packetWriter) sendJSON(msg protocol.Message) {
 }
 
 func (w *packetWriter) audioQueued() bool {
-	return len(w.audio) > 0
+	return len(w.audio) > 0 || len(w.mic) > 0
 }
 
 func (w *packetWriter) videoPending() bool {
@@ -402,7 +427,14 @@ func (w *packetWriter) drainAudio() bool {
 				return false
 			}
 		default:
-			return true
+			select {
+			case pkt := <-w.mic:
+				if !w.write(pkt) {
+					return false
+				}
+			default:
+				return true
+			}
 		}
 	}
 }
@@ -446,6 +478,10 @@ func (w *packetWriter) run(done <-chan struct{}) {
 			if w.congest != nil {
 				w.congest.observeAudioWait(wait)
 			}
+			if !w.write(pkt) {
+				return
+			}
+		case pkt := <-w.mic:
 			if !w.write(pkt) {
 				return
 			}

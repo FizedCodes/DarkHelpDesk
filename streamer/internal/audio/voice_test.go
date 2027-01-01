@@ -38,6 +38,7 @@ func TestVoiceAGCRaisesQuietMicWithoutHardClip(t *testing.T) {
 
 func TestAGCDoesNotRaiseGainOnStationaryFan(t *testing.T) {
 	proc := NewVoiceProcessor()
+	proc.SetNoiseAwareAGC(true)
 	fan := noiseStereo(CanonicalChunkFrames*2, 1800, 3)
 	var first, last float64
 	for i := 0; i < 30; i++ {

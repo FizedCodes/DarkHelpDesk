@@ -25,6 +25,8 @@ export interface MixerPrefs {
   voiceIsolation: boolean;
   voiceIsolationMode: IsolationMode;
   roomBoost: boolean;
+  separateMic: boolean;
+  noiseAwareAgc: boolean;
   micDevice: string;
   outputDevice: string;
   sessions: Record<string, MixerSessionPref>;
@@ -52,6 +54,8 @@ export const DEFAULT_MIXER_PREFS: MixerPrefs = {
   voiceIsolation: true,
   voiceIsolationMode: "light",
   roomBoost: false,
+  separateMic: false,
+  noiseAwareAgc: false,
   micDevice: "auto",
   outputDevice: "auto",
   sessions: {},
@@ -87,6 +91,8 @@ export function migrateMixerPrefs(saved?: Partial<MixerPrefs> | null): MixerPref
     voiceIsolation: src.voiceIsolation ?? DEFAULT_MIXER_PREFS.voiceIsolation,
     voiceIsolationMode: src.voiceIsolationMode == null ? "light" : normalizeIsolationMode(src.voiceIsolationMode, "light"),
     roomBoost: Boolean(src.roomBoost),
+    separateMic: Boolean(src.separateMic),
+    noiseAwareAgc: Boolean(src.noiseAwareAgc),
     micDevice: src.micDevice || "auto",
     outputDevice: src.outputDevice || "auto",
     sessions,
@@ -134,6 +140,8 @@ export function mixerPrefsFromState(state: MixerState, previous?: Partial<MixerP
     voiceIsolation: state.voiceIsolation !== false,
     voiceIsolationMode: normalizeIsolationMode(state.voiceIsolationMode),
     roomBoost: Boolean(state.roomBoost),
+    separateMic: Boolean(state.separateMic),
+    noiseAwareAgc: Boolean(state.noiseAwareAgc),
     micDevice: state.micDevice || "auto",
     outputDevice: state.outputDevice || "auto",
     sessions,
@@ -160,6 +168,8 @@ export function applyMixerPrefs(base: MixerState, prefs?: Partial<MixerPrefs> | 
     voiceIsolation: prefs.voiceIsolation ?? base.voiceIsolation,
     voiceIsolationMode: prefs.voiceIsolationMode == null ? normalizeIsolationMode(base.voiceIsolationMode) : normalizeIsolationMode(prefs.voiceIsolationMode),
     roomBoost: prefs.roomBoost ?? base.roomBoost ?? false,
+    separateMic: prefs.separateMic ?? base.separateMic ?? false,
+    noiseAwareAgc: prefs.noiseAwareAgc ?? base.noiseAwareAgc ?? false,
     micDevice: prefs.micDevice ?? base.micDevice,
     outputDevice: prefs.outputDevice ?? base.outputDevice,
     sessions,
