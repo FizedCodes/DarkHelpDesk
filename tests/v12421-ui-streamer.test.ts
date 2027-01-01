@@ -23,11 +23,11 @@ import {
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-describe("v1.24.25 view restore, console completion, and toolbar", () => {
-  it("bumps the app and streamer to 1.24.25", async () => {
-    expect(APP_VERSION).toBe("1.24.25");
+describe("v1.24.26 view restore, console completion, and toolbar", () => {
+  it("bumps the app and streamer to 1.24.26", async () => {
+    expect(APP_VERSION).toBe("1.24.26");
     const version = await readFile(path.join(root, "streamer/internal/version/version.go"), "utf8");
-    expect(version).toContain('Number = "1.24.25"');
+    expect(version).toContain('Number = "1.24.26"');
   });
 
   it("saves Dual, layout, and pin, shows Single on the primary monitor, then restores that view", () => {
@@ -113,7 +113,7 @@ describe("v1.24.25 view restore, console completion, and toolbar", () => {
     expect(page).toContain("restoreDesktopView(savedViewRef.current)");
     expect(page).toContain('option value="native">Native layout');
     expect(page).toContain('label="Desktop audio"');
-    expect(page).toContain("pressed={!localMuted && !mixer.muted}");
+    expect(page).toContain("pressed={!mixer.muted}");
     expect(page).toContain("viewerZoomShortcut(event, !viewOnlyRef.current)");
     expect(page).not.toContain('label="Speaker mute"');
     expect(page).not.toContain('label="Zoom in"');

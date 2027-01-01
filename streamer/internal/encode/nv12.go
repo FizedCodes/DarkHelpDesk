@@ -343,14 +343,63 @@ func BitrateForQualityScaled(slider int, lowData bool, width int, scale float64)
 	if scale < 1 {
 		bitrate = int(float64(bitrate) * scale)
 	}
-	floor := 350_000 + slider*40_000
-	if lowData {
-		floor = 250_000 + slider*20_000
-	}
+	floor := QualityBitrateFloor(slider, lowData)
 	if bitrate < floor {
 		bitrate = floor
 	}
+	if bitrate > cap {
+		bitrate = cap
+	}
 	return bitrate
+}
+
+// QualityBitrateFloor is the lowest encoder target for the quality slider.
+// Quality 6 keeps about 3 Mbps so 1080p text stays readable after ABR or a tile share.
+func QualityBitrateFloor(slider int, lowData bool) int {
+	slider = clampSlider(slider)
+	floors := [...]int{0, 800_000, 1_200_000, 1_600_000, 2_000_000, 2_500_000, 3_000_000, 4_000_000, 5_000_000, 6_000_000}
+	floor := floors[slider]
+	if lowData {
+		cap := 1_800_000
+		if floor > cap {
+			floor = cap
+		}
+		low := 400_000 + slider*80_000
+		if low < floor {
+			floor = low
+		}
+	}
+	return floor
+}
+
+// BackgroundBitrateFloor is the lowest target for a non-priority tile.
+func BackgroundBitrateFloor(slider int, lowData bool) int {
+	floor := QualityBitrateFloor(slider, lowData) * 2 / 5
+	if lowData {
+		if floor < 300_000 {
+			return 300_000
+		}
+		return floor
+	}
+	if floor < 1_200_000 {
+		return 1_200_000
+	}
+	return floor
+}
+
+// MaxQPForQuality caps H.264 QP so static text stays sharp. Lower is sharper.
+func MaxQPForQuality(slider int) int {
+	slider = clampSlider(slider)
+	switch {
+	case slider >= 8:
+		return 24
+	case slider >= 6:
+		return 28
+	case slider >= 4:
+		return 32
+	default:
+		return 36
+	}
 }
 
 // QualityVsSpeed maps the 1-9 slider onto AVEncCommonQualityVsSpeed.

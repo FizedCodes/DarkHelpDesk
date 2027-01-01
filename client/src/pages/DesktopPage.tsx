@@ -220,11 +220,14 @@ export function DesktopPage({
     activeMonitor?: number | null;
     fpsCap?: Record<string, number>;
     idle?: Record<string, boolean>;
-    monitorStats?: Record<string, { fps?: number; bitrateKbps?: number; idle?: boolean; encoder?: string; convertPath?: string; fallbackReason?: string; adapterVendor?: number }>;
+    monitorStats?: Record<string, { fps?: number; bitrateKbps?: number; targetKbps?: number; idle?: boolean; encoder?: string; convertPath?: string; fallbackReason?: string; adapterVendor?: number }>;
     slowBy?: string;
     viewerLayout?: boolean;
     rttMs?: number;
     audioDiag?: string;
+    targetKbps?: number;
+    bitrateScale?: number;
+    abrState?: string;
   } | null>(null);
   const [hostActiveMonitor, setHostActiveMonitor] = useState<number | null>(null);
   const [labStreamerHash, setLabStreamerHash] = useState<string | null>(null);
@@ -232,11 +235,11 @@ export function DesktopPage({
   const [localMuted, setLocalMuted] = useState(false);
   const setDesktopAudioOn = (on: boolean) => {
     const muted = !on;
-    setLocalMuted(muted);
-    webrtcRef.current?.setLocalMuted(muted);
+    setLocalMuted(false);
+    webrtcRef.current?.setLocalMuted(false);
     setMixer((prev) => ({ ...prev, muted, masterTouched: true }));
     webrtcRef.current?.send({ type: "mixer-master", master: mixerRef.current.master, muted });
-    if (selected?.id) void saveViewerPrefs(selected.id, { desktopAudio: on });
+    if (selected?.id) void saveViewerPrefs(selected.id, { desktopAudio: on, mixer: mixerPrefsFromState({ ...mixerRef.current, muted, masterTouched: true }, savedMixerPrefsRef.current) });
   };
   const [clipboardOpen, setClipboardOpen] = useState(false);
   const savedMonitorRef = useRef("all");
@@ -590,12 +593,14 @@ export function DesktopPage({
       if (typeof prefs.theaterPlayer === "boolean") setTheaterPlayerMode(prefs.theaterPlayer);
       if (prefs.bottomMargin != null) setBottomMargin(clampBottomMargin(prefs.bottomMargin));
       if (typeof prefs.desktopAudio === "boolean") {
-        setLocalMuted(!prefs.desktopAudio);
-        webrtcRef.current?.setLocalMuted(!prefs.desktopAudio);
+        setLocalMuted(false);
+        webrtcRef.current?.setLocalMuted(false);
         setMixer((prev) => ({ ...prev, muted: !prefs.desktopAudio, masterTouched: true }));
+        webrtcRef.current?.send({ type: "mixer-master", master: mixerRef.current.master, muted: !prefs.desktopAudio });
       } else if (prefs.mixer?.muted) {
-        setLocalMuted(true);
-        webrtcRef.current?.setLocalMuted(true);
+        setLocalMuted(false);
+        webrtcRef.current?.setLocalMuted(false);
+        webrtcRef.current?.send({ type: "mixer-master", master: mixerRef.current.master, muted: true });
       }
       prefsReadyRef.current = true;
     });
@@ -799,6 +804,24 @@ export function DesktopPage({
         setLiveStats({ fps: 0, mbps: 0, codec: "H.264" });
       },
       onLive: () => restoreLive(generation, true),
+      onControlOpen: () => {
+        if (!reconnectRef.current?.isCurrent(generation)) return;
+        const restore = mixerRef.current;
+        handle.send({ type: "mixer-master", master: restore.master, muted: restore.muted });
+        handle.send({
+          type: "mixer-mic",
+          captureMic: restore.captureMic,
+          micVolume: restore.micVolume,
+          micDevice: restore.micDevice,
+          micBoost: restore.micBoost,
+          micAgc: restore.micAgc,
+          autoDuck: restore.autoDuck,
+          voiceIsolation: restore.voiceIsolation,
+          voiceIsolationMode: restore.voiceIsolationMode,
+          separateMic: false,
+          noiseAwareAgc: false,
+        });
+      },
       onFrame: () => restoreLive(generation, true),
       onStatus: (payload) => {
         if (!reconnectRef.current?.isCurrent(generation)) return;
@@ -1120,6 +1143,8 @@ export function DesktopPage({
       mics?: MixerState["mics"];
       outputs?: MixerState["outputs"];
       captureMic?: boolean;
+      micOn?: boolean;
+      micAck?: boolean;
       micVolume?: number;
       micDevice?: string;
       micBoost?: boolean;
@@ -1150,7 +1175,13 @@ export function DesktopPage({
         ...prev,
         mics: payloadMixer.mics ?? prev.mics,
         outputs: payloadMixer.outputs ?? prev.outputs,
-        captureMic: mixerControlHeld(holds, "captureMic", now) || keepSaved ? (keepSaved && !mixerControlHeld(holds, "captureMic", now) ? saved.captureMic : prev.captureMic) : (payloadMixer.captureMic ?? prev.captureMic),
+        captureMic: typeof payloadMixer.micOn === "boolean" && (payloadMixer.micAck || !mixerControlHeld(holds, "captureMic", now))
+          ? payloadMixer.micOn
+          : mixerControlHeld(holds, "captureMic", now)
+            ? prev.captureMic
+            : keepSaved
+              ? saved.captureMic
+              : (payloadMixer.captureMic ?? prev.captureMic),
         micVolume: mixerControlHeld(holds, "micVolume", now) || keepSaved ? (keepSaved && !mixerControlHeld(holds, "micVolume", now) ? saved.micVolume : prev.micVolume) : (payloadMixer.micVolume ?? prev.micVolume),
         micDevice: mixerControlHeld(holds, "micDevice", now) || keepSaved ? (keepSaved && !mixerControlHeld(holds, "micDevice", now) ? saved.micDevice : prev.micDevice) : (payloadMixer.micDevice ?? prev.micDevice),
         micBoost: mixerControlHeld(holds, "micBoost", now) || keepSaved ? (keepSaved && !mixerControlHeld(holds, "micBoost", now) ? saved.micBoost : prev.micBoost) : (payloadMixer.micBoost ?? prev.micBoost),
@@ -1227,8 +1258,9 @@ export function DesktopPage({
     setMixer({ ...next, error: undefined });
     webrtcRef.current?.setListenMode(next.listenMode === "room" ? "room" : "voice");
     if (next.muted !== prev.muted) {
-      setLocalMuted(next.muted);
-      webrtcRef.current?.setLocalMuted(next.muted);
+      setLocalMuted(false);
+      webrtcRef.current?.setLocalMuted(false);
+      webrtcRef.current?.send({ type: "mixer-master", master: next.master, muted: next.muted });
     }
     if (selected?.id && prefsReadyRef.current) {
       savedMixerPrefsRef.current = mixerPrefsFromState(next, savedMixerPrefsRef.current);
@@ -1323,7 +1355,7 @@ export function DesktopPage({
   }, [status, connecting]);
 
   useEffect(() => {
-    webrtcRef.current?.setLocalMuted(localMuted);
+    webrtcRef.current?.setLocalMuted(false);
   }, [localMuted]);
 
   useEffect(() => {
@@ -2763,6 +2795,7 @@ export function DesktopPage({
                         idle: monitorStatRow(liveStats?.idle, item.id, captureIndexOf(item.id)),
                         active: outlineMonitor === captureIndexOf(item.id),
                         bitrateKbps: monitorStatRow(liveStats?.monitorStats, item.id, captureIndexOf(item.id))?.bitrateKbps,
+                        targetKbps: monitorStatRow(liveStats?.monitorStats, item.id, captureIndexOf(item.id))?.targetKbps,
                         encoder: monitorStatRow(liveStats?.monitorStats, item.id, captureIndexOf(item.id))?.encoder
                           ?? monitorStatRow(liveStats?.monitorPaths, item.id, captureIndexOf(item.id)),
                         convertPath: monitorStatRow(liveStats?.monitorStats, item.id, captureIndexOf(item.id))?.convertPath,
@@ -3001,9 +3034,9 @@ export function DesktopPage({
         <RdChip
           icon="speaker"
           label="Desktop audio"
-          pressed={!localMuted && !mixer.muted}
-          title={!localMuted && !mixer.muted ? "Remote desktop audio on" : "Remote desktop audio off"}
-          onClick={() => setDesktopAudioOn(localMuted)}
+          pressed={!mixer.muted}
+          title={!mixer.muted ? "Remote desktop audio on" : "Remote desktop audio off"}
+          onClick={() => setDesktopAudioOn(mixer.muted)}
         />
         <RdChip icon="eye" label="View-Only" pressed={viewOnly} onClick={() => setViewOnly((prev) => !prev)} />
       </div>

@@ -244,6 +244,16 @@ func (t *threadCapturer) CloseMic() {
 	})
 }
 
+func (t *threadCapturer) MicCapturing() bool {
+	on := false
+	t.dispatch(t.capture, func() {
+		if t.inner != nil {
+			on = t.inner.MicCapturing()
+		}
+	})
+	return on
+}
+
 func (t *threadCapturer) SetCaptureMic(on bool) {
 	t.dispatch(t.capture, func() {
 		if t.inner != nil {

@@ -125,5 +125,12 @@ func MonitorBitrateTarget(slider int, lowData bool, width int, congestion, share
 	if share <= 0 {
 		share = 1
 	}
-	return BitrateForQualityScaled(slider, lowData, width, congestion*share)
+	bitrate := BitrateForQualityScaled(slider, lowData, width, congestion*share)
+	if share < 1 {
+		floor := BackgroundBitrateFloor(slider, lowData)
+		if bitrate < floor {
+			bitrate = floor
+		}
+	}
+	return bitrate
 }

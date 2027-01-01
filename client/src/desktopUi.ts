@@ -43,6 +43,9 @@ export function formatLiveStats(
     idle?: Record<string, boolean>;
     slowBy?: string;
     viewerLayout?: boolean;
+    targetKbps?: number;
+    bitrateScale?: number;
+    abrState?: string;
   },
 ): string {
   const layout = extra?.viewerLayout ?? true;
@@ -55,7 +58,11 @@ export function formatLiveStats(
   const perMonitor = layout ? "" : formatMonitorFps(extra?.fpsByMonitor, extra?.monitorPaths, extra?.fpsCap, extra?.idle, extra?.activeMonitor);
   const overall = displayOverallFps(fps, extra?.fpsByMonitor);
   const fpsLabel = Object.keys(extra?.fpsByMonitor ?? {}).length > 1 ? `main ${overall} FPS` : `${overall} FPS`;
-  const base = `${fpsLabel}${perMonitor} · ${mbps.toFixed(1)} Mbps · ${codec}${path}${capture}${version}`;
+  const target = extra?.targetKbps != null && extra.targetKbps > 0 ? ` · target ${(extra.targetKbps / 1000).toFixed(1)} Mbps` : "";
+  const abr = extra?.abrState
+    ? ` · ABR ${extra.abrState}${extra.bitrateScale != null ? ` ${extra.bitrateScale.toFixed(2)}` : ""}`
+    : "";
+  const base = `${fpsLabel}${perMonitor} · ${mbps.toFixed(1)} Mbps${target}${abr} · ${codec}${path}${capture}${version}`;
   if (extra?.received == null && extra?.decoded == null) {
     return base;
   }
@@ -424,6 +431,7 @@ export function formatMonitorTileLabel(options: {
   idle?: boolean;
   active?: boolean;
   bitrateKbps?: number;
+  targetKbps?: number;
   encoder?: string;
   convertPath?: string;
   fallbackReason?: string;
@@ -433,6 +441,7 @@ export function formatMonitorTileLabel(options: {
   if (options.cap != null) bits.push(`cap ${options.cap}`);
   bits.push(options.active ? "active" : options.idle ? "idle" : "live");
   if (options.bitrateKbps != null) bits.push(`${Math.max(0, Math.round(options.bitrateKbps))} kbps`);
+  if (options.targetKbps != null && options.targetKbps > 0) bits.push(`target ${Math.max(0, Math.round(options.targetKbps))} kbps`);
   const path = formatMonitorEncodePath(options.encoder, options.convertPath);
   if (path) bits.push(path);
   if (options.adapter) bits.push(options.adapter);

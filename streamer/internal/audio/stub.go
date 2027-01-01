@@ -5,7 +5,8 @@ package audio
 import "darkhelpdesk/streamer/internal/mixer"
 
 type stubCapturer struct {
-	tick int
+	tick    int
+	micOpen bool
 }
 
 func openPlatform() (Capturer, error) { return &stubCapturer{}, nil }
@@ -18,8 +19,7 @@ func (s *stubCapturer) Outputs() []mixer.Mic {
 	return []mixer.Mic{{ID: "default", Name: "Default Output"}}
 }
 func (s *stubCapturer) SetOutput(string) error       { return nil }
-func (s *stubCapturer) SetMicDevice(string) error    { return nil }
-func (s *stubCapturer) CloseMic()                    {}
+func (s *stubCapturer) SetMicDevice(string) error    { s.micOpen = true; return nil }
 func (s *stubCapturer) SetApp(int, int, bool) error  { return nil }
 func (s *stubCapturer) SetMicBoost(bool)             {}
 func (s *stubCapturer) SetVoiceFX(bool, bool)        {}
@@ -41,7 +41,11 @@ func (s *stubCapturer) ReadPCM(captureMic bool, _ string, micVolume int, master 
 	return ApplyDesktopGain(desktop, master, muted), nil
 }
 
-func (s *stubCapturer) SetCaptureMic(bool) {}
+func (s *stubCapturer) SetCaptureMic(on bool) { s.micOpen = on }
+
+func (s *stubCapturer) MicCapturing() bool { return s.micOpen }
+
+func (s *stubCapturer) CloseMic() { s.micOpen = false }
 
 func (s *stubCapturer) ReadPCMChunks(captureMic bool, micDevice string, micVolume int, master int, muted bool) ([][]int16, error) {
 	pcm, err := s.ReadPCM(captureMic, micDevice, micVolume, master, muted)

@@ -10,11 +10,11 @@ import (
 const (
 	congestedVideoWrite = 18 * time.Millisecond
 	fastVideoWrite      = 8 * time.Millisecond
-	minBitrateScale     = 0.35
+	minBitrateScale     = 0.50
 	bitrateDecrease     = 0.75
-	bitrateRecoverStep  = 0.04
+	bitrateRecoverStep  = 0.12
 	fastWritesToRecover = 4
-	bitrateHold         = time.Second
+	bitrateHold         = 500 * time.Millisecond
 	bitrateRecoverEvery = 200 * time.Millisecond
 )
 

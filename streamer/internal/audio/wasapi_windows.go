@@ -618,6 +618,14 @@ func (c *wasapiCapturer) CloseMic() {
 	c.autoMicLock = false
 }
 
+func (c *wasapiCapturer) MicCapturing() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.captureMicOn && c.micOpen
+}
+
+func (silentCapturer) MicCapturing() bool { return false }
+
 func (c *wasapiCapturer) SetCaptureMic(on bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

@@ -62,6 +62,10 @@ func TestAllocateCursorBitrateSharesFollowsActiveMonitor(t *testing.T) {
 	if active != BitrateForQuality(6, false, 1920) {
 		t.Fatalf("active target=%d want PR #19 q6 %d", active, BitrateForQuality(6, false, 1920))
 	}
+	background := MonitorBitrateTarget(6, false, 1920, 0.2, busy[1])
+	if background < BackgroundBitrateFloor(6, false) {
+		t.Fatalf("background target=%d below floor %d", background, BackgroundBitrateFloor(6, false))
+	}
 }
 
 type fakeCodecAPI struct {

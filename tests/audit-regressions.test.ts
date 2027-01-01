@@ -51,7 +51,7 @@ describe("audit regression fixes", () => {
   it("marks WebRTC and VNC live only after the first frame and resets stats", async () => {
     const session = await readFile(path.join(root, "client/src/webrtcSession.ts"), "utf8");
     expect(session).toContain("if (!live) markLive(transport)");
-    expect(session).toContain("channel.onopen = () => {\n    transport = \"webrtc\";\n    options.onTransport?.(\"webrtc\");\n    requestKeyframe();\n  }");
+    expect(session).toContain("channel.onopen = () => {\n    transport = \"webrtc\";\n    options.onTransport?.(\"webrtc\");\n    requestKeyframe();\n    options.onControlOpen?.();\n  }");
     expect(session).not.toContain('channel.onopen = () => markLive("webrtc")');
     expect(session).toContain("firstFrameKeyframeTimer");
     expect(session).toContain("received");

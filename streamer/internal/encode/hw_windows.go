@@ -16,6 +16,8 @@ import (
 )
 
 var peakVBROnce sync.Once
+var cbrOnce sync.Once
+var maxQPOnce sync.Once
 
 const (
 	mfVersion                      = 0x00020070
@@ -58,6 +60,7 @@ type mfEncoder struct {
 	nv12Buf           []byte
 	loggedSPS         bool
 	qualityVsSpeed    int
+	qualitySlider     int
 	lowData           bool
 	fps               int
 	configuredFPS     int
@@ -222,10 +225,10 @@ func (e *mfEncoder) Path() string {
 func (e *mfEncoder) TargetBitrate() int {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.bitrateReadback > 0 {
-		return e.bitrateReadback
+	if e.bitrate > 0 {
+		return e.bitrate
 	}
-	return e.bitrate
+	return e.bitrateReadback
 }
 
 func (e *mfEncoder) logEncoderPath() {
@@ -364,6 +367,7 @@ func (e *mfEncoder) Encode(width, height int, bgra []byte, quality int) (Encoded
 	if slider > 9 {
 		slider = 6
 	}
+	e.qualitySlider = slider
 	scale := e.bitrateScale
 	if scale <= 0 {
 		scale = 1
@@ -381,7 +385,7 @@ func (e *mfEncoder) Encode(width, height int, bgra []byte, quality int) (Encoded
 			return Encoded{}, err
 		}
 	} else if e.bitrate != bitrate {
-		e.bitrateReadback = applyRateControl(e.transform, bitrate)
+		e.bitrateReadback = applyRateControl(e.transform, bitrate, MaxQPForQuality(slider))
 		e.bitrate = bitrate
 	}
 	convertStart := time.Now()
@@ -596,7 +600,7 @@ func (e *mfEncoder) configure(width, height, bitrate, qualityVsSpeed int) error 
 		return fmt.Errorf("SetInputType 0x%x", hr)
 	}
 	_ = codecSetBool(e.transform, guidAVEncCommonLowLatency, true)
-	e.bitrateReadback = applyRateControl(e.transform, bitrate)
+	e.bitrateReadback = applyRateControl(e.transform, bitrate, MaxQPForQuality(e.qualitySlider))
 	applyLowLatencyCodecAPI(e.transform, qualityVsSpeed)
 	if e.async && e.qsvMatched() {
 		// QSV only: subscribe before START_OF_STREAM. NVENC keeps the previous order.
@@ -1472,26 +1476,44 @@ func codecGetUint(transform uintptr, key windows.GUID) (uint32, error) {
 	return uint32(v.Val), nil
 }
 
-func applyRateControl(transform uintptr, bitrate int) int {
+func applyRateControl(transform uintptr, bitrate int, maxQP int) int {
 	peak := MaxBitRateForTarget(bitrate)
+	mode := "PeakConstrainedVBR"
 	if err := codecSetUint(transform, guidAVEncCommonRateControlMode, 1); err != nil { // PeakConstrainedVBR
 		peakVBROnce.Do(func() {
 			diag.Printf("ICodecAPI PeakConstrainedVBR unavailable: %v", err)
 		})
-		_ = codecSetUint(transform, guidAVEncCommonMeanBitRate, uint32(bitrate))
-	} else {
-		_ = codecSetUint(transform, guidAVEncCommonMeanBitRate, uint32(bitrate))
+		// NVENC often rejects PeakConstrainedVBR (0x80070057 / 0x80004001) and then
+		// ignores a bare mean-bitrate set. CBR is the fallback that actually spends the target.
+		if err := codecSetUint(transform, guidAVEncCommonRateControlMode, 0); err != nil {
+			cbrOnce.Do(func() {
+				diag.Printf("ICodecAPI CBR unavailable: %v", err)
+			})
+			mode = "mean"
+		} else {
+			mode = "CBR"
+		}
+	}
+	_ = codecSetUint(transform, guidAVEncCommonMeanBitRate, uint32(bitrate))
+	if mode == "PeakConstrainedVBR" {
 		if err := codecSetUint(transform, guidAVEncCommonMaxBitRate, uint32(peak)); err != nil {
 			diag.Printf("ICodecAPI AVEncCommonMaxBitRate unavailable: %v", err)
 		}
 	}
+	if maxQP > 0 {
+		if err := codecSetUint(transform, guidAVEncVideoMaxQP, uint32(maxQP)); err != nil {
+			maxQPOnce.Do(func() {
+				diag.Printf("ICodecAPI AVEncVideoMaxQP unavailable: %v", err)
+			})
+		}
+	}
 	readback, err := codecGetUint(transform, guidAVEncCommonMeanBitRate)
 	if err != nil {
-		diag.Printf("ICodecAPI rate control PeakConstrainedVBR mean=%d max=%d readback=unavailable err=%v", bitrate, peak, err)
+		diag.Printf("ICodecAPI rate control %s mean=%d max=%d qp=%d readback=unavailable err=%v", mode, bitrate, peak, maxQP, err)
 		return bitrate
 	}
-	diag.Printf("ICodecAPI rate control PeakConstrainedVBR mean=%d max=%d readback=%d", bitrate, peak, readback)
-	if readback == 0 {
+	diag.Printf("ICodecAPI rate control %s mean=%d max=%d qp=%d readback=%d", mode, bitrate, peak, maxQP, readback)
+	if readback == 0 || int(readback) < bitrate/2 {
 		return bitrate
 	}
 	return int(readback)
@@ -1668,6 +1690,7 @@ var (
 	guidAVEncCommonQualityVsSpeed    = guid(0x98332df8, 0x03cd, 0x476b, 0x89, 0xfa, 0x3f, 0x9e, 0x44, 0x2d, 0xec, 0x9f)
 	guidAVEncCommonRateControlMode   = guid(0x1c0608e9, 0x370c, 0x4710, 0x8a, 0x58, 0xcb, 0x61, 0x81, 0xc4, 0xd4, 0x23)
 	guidAVEncCommonMaxBitRate        = guid(0x9651eae4, 0x39b9, 0x4ebf, 0x85, 0xef, 0xd7, 0xf4, 0x44, 0xec, 0x74, 0x65)
+	guidAVEncVideoMaxQP              = guid(0x3daf6f66, 0xa6a7, 0x45e0, 0xa8, 0xe5, 0xf2, 0x74, 0x3f, 0x46, 0xa3, 0xa2)
 	guidMFSaD3D11Aware               = guid(0x206b4fc8, 0xfcf9, 0x4c51, 0xaf, 0xe3, 0x97, 0x64, 0x36, 0x9e, 0x33, 0xa0)
 	guidMFTFriendlyName              = guid(0x314ffbae, 0x5b41, 0x4c95, 0x9c, 0x19, 0x4e, 0x7d, 0x58, 0x6f, 0xac, 0xe3)
 	guidMFTEnumAdapterLUID           = guid(0x1d39518c, 0xe220, 0x4da8, 0xa0, 0x7c, 0x39, 0xc1, 0x3c, 0x1c, 0x5d, 0x0e)

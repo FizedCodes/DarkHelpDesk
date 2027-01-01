@@ -87,6 +87,11 @@ type Message struct {
 	Idle               map[string]bool   `json:"idle,omitempty"`
 	MonitorStats       map[string]any    `json:"monitorStats,omitempty"`
 	SlowBy             string            `json:"slowBy,omitempty"`
+	TargetKbps         int               `json:"targetKbps,omitempty"`
+	BitrateScale       float64           `json:"bitrateScale,omitempty"`
+	AbrState           string            `json:"abrState,omitempty"`
+	MicOn              *bool             `json:"micOn,omitempty"`
+	MicAck             bool              `json:"micAck,omitempty"`
 	StageDiag          map[string]any    `json:"stageDiag,omitempty"`
 	FeatureFlags       map[string]bool   `json:"featureFlags,omitempty"`
 	AudioUnderruns     int               `json:"audioUnderruns,omitempty"`

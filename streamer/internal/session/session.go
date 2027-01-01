@@ -73,6 +73,9 @@ type Server struct {
 	encoderLog         map[int]string
 	bytesWindow        map[int]uint64
 	targetKbps         map[int]int
+	abrScale           float64
+	abrState           string
+	micAck             bool
 	activeTrack        *capture.ActiveMonitorTracker
 	hostActive         int
 	viewerPriority     int
@@ -146,6 +149,9 @@ func New(opt Options) (*Server, error) {
 	enc := encode.Open()
 	_ = aud.SetOutput("auto")
 	_ = aud.SetMicDevice("auto")
+	if ctl, ok := aud.(audio.MicController); ok {
+		ctl.SetCaptureMic(true)
+	}
 	mix := mixer.New()
 	diag.Printf("session ready codec=%s output=auto mic=auto captureMic=%v", enc.Codec(), mix.Snapshot().CaptureMic)
 	srv := &Server{
@@ -619,6 +625,7 @@ func (s *Server) handleMessage(writer *packetWriter, msg protocol.Message) {
 			vol = *msg.Master
 		}
 		s.mixer.SetMaster(vol, muted)
+		s.writeMixer(writer)
 	case "mixer-app":
 		muted := false
 		if msg.Muted != nil {
@@ -647,20 +654,32 @@ func (s *Server) handleMessage(writer *packetWriter, msg protocol.Message) {
 		deviceChanged := msg.MicDevice != "" && msg.MicDevice != prev.MicDevice
 		if !msg.CaptureMic {
 			s.audio.CloseMic()
+			if ctl, ok := s.audio.(audio.MicController); ok {
+				ctl.SetCaptureMic(false)
+			}
 			if deviceChanged {
 				if err := s.audio.SetMicDevice(msg.MicDevice); err != nil {
 					s.reportMixerError(writer, "mic device="+msg.MicDevice, err)
 					return
 				}
+				s.audio.CloseMic()
 			}
 			diag.Printf("mic closed capture=false device=%s boost=%v volume=%d", msg.MicDevice, msg.MicBoost, msg.MicVolume)
-		} else if !prev.CaptureMic || deviceChanged {
-			if err := s.audio.SetMicDevice(msg.MicDevice); err != nil {
-				s.reportMixerError(writer, "mic switch device="+msg.MicDevice, err)
-				return
+		} else {
+			if ctl, ok := s.audio.(audio.MicController); ok {
+				ctl.SetCaptureMic(true)
+			}
+			needOpen := !prev.CaptureMic || deviceChanged || !s.micCapturing()
+			if needOpen {
+				if err := s.audio.SetMicDevice(msg.MicDevice); err != nil {
+					s.reportMixerError(writer, "mic switch device="+msg.MicDevice, err)
+					return
+				}
 			}
 			diag.Printf("mic capture=%v device=%s boost=%v volume=%d", msg.CaptureMic, msg.MicDevice, msg.MicBoost, msg.MicVolume)
 		}
+		_ = prev
+		_ = deviceChanged
 		s.mixer.ClearError()
 		s.mixer.SetMicBoost(msg.CaptureMic, msg.MicVolume, msg.MicDevice, msg.MicBoost)
 		if msg.MicAGC != nil || msg.AutoDuck != nil {
@@ -692,6 +711,7 @@ func (s *Server) handleMessage(writer *packetWriter, msg protocol.Message) {
 		s.audio.SetVoiceIsolation(snap.VoiceIsolation)
 		s.audio.SetVoiceIsolationMode(snap.IsolationMode)
 		s.audio.SetNoiseAwareAGC(snap.NoiseAwareAGC)
+		s.writeMixerAck(writer)
 	case "reset-encoder-blacklist":
 		encode.ClearBlacklist()
 		diag.Printf("encoder blacklist cleared")
@@ -991,6 +1011,10 @@ func (s *Server) pumpMediaSerial(writer *packetWriter, done <-chan struct{}) {
 					share = shares[i]
 				}
 				encode.SetBitrateScale(encoder, writer.BitrateScale()*share)
+				s.mu.Lock()
+				s.abrScale = writer.BitrateScale()
+				s.abrState = writer.ABRState()
+				s.mu.Unlock()
 				s.maybeResetKeyframeStall(mon.Index, encoder)
 				if encode.Watchdog(encoder) {
 					s.requestMonitorKeyframe(mon.Index)
@@ -2094,6 +2118,8 @@ func (s *Server) writeMixer(writer *packetWriter) {
 		OutputDevice:       snap.OutputDevice,
 		Master:             &master,
 		Muted:              &muted,
+		MicOn:              micOnPtr(s.micCapturing()),
+		MicAck:             s.micAckFlag(),
 		DesktopPeak:        snap.DesktopPeak,
 		MicPeak:            snap.MicPeak,
 		MicPeakDb:          audio.PeakDb(snap.MicPeak),
@@ -2102,6 +2128,31 @@ func (s *Server) writeMixer(writer *packetWriter) {
 		Error:              snap.Error,
 	})
 }
+
+func (s *Server) writeMixerAck(writer *packetWriter) {
+	s.mu.Lock()
+	s.micAck = true
+	s.mu.Unlock()
+	s.writeMixer(writer)
+	s.mu.Lock()
+	s.micAck = false
+	s.mu.Unlock()
+}
+
+func (s *Server) micAckFlag() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.micAck
+}
+
+func (s *Server) micCapturing() bool {
+	if reporter, ok := s.audio.(interface{ MicCapturing() bool }); ok {
+		return reporter.MicCapturing()
+	}
+	return s.mixer.Snapshot().CaptureMic
+}
+
+func micOnPtr(on bool) *bool { return &on }
 
 func (s *Server) reportMixerError(writer *packetWriter, op string, err error) {
 	diag.Errorf("%s failed: %v", op, err)
@@ -2450,6 +2501,7 @@ func (s *Server) attachDiag(msg *protocol.Message) {
 			"encoder": snap.Encoder, "convertPath": snap.ConvertPath,
 			"fallbackReason": s.fallbackReason[index], "shareMs": snap.ShareMs,
 			"adapterVendor": s.monitorVendor[index],
+			"targetKbps":    s.targetKbps[index],
 		}
 		stats[key] = row
 		if index >= 0 && index < len(monitors) && monitors[index].ID != "" {
@@ -2467,7 +2519,22 @@ func (s *Server) attachDiag(msg *protocol.Message) {
 	s.sentWindow = map[int]int{}
 	s.sentBytesWin = map[int]int{}
 	s.statsAt = now
+	targetSum := 0
+	for _, kbps := range s.targetKbps {
+		targetSum += kbps
+	}
+	abrScale := s.abrScale
+	abrState := s.abrState
 	s.mu.Unlock()
+	msg.TargetKbps = targetSum
+	msg.BitrateScale = abrScale
+	if msg.BitrateScale <= 0 {
+		msg.BitrateScale = 1
+	}
+	msg.AbrState = abrState
+	if msg.AbrState == "" {
+		msg.AbrState = "steady"
+	}
 	s.mu.Lock()
 	if s.lastHostAt.IsZero() || time.Since(s.lastHostAt) >= 3*time.Second {
 		s.mu.Unlock()

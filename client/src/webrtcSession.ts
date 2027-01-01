@@ -127,6 +127,7 @@ export async function attachWebrtcViewer(options: {
   monitors?: DesktopMonitorRect[];
   layout?: "native" | "side";
   onLive: () => void;
+  onControlOpen?: () => void;
   onDisconnect: () => void;
   onMixer: (payload: unknown) => void;
   onMixerError?: (message: string) => void;
@@ -153,8 +154,11 @@ export async function attachWebrtcViewer(options: {
     activeMonitor?: number | null;
     fpsCap?: Record<string, number>;
     idle?: Record<string, boolean>;
-    monitorStats?: Record<string, { fps?: number; bitrateKbps?: number; idle?: boolean; encoder?: string; convertPath?: string; fallbackReason?: string; adapterVendor?: number }>;
+    monitorStats?: Record<string, { fps?: number; bitrateKbps?: number; targetKbps?: number; idle?: boolean; encoder?: string; convertPath?: string; fallbackReason?: string; adapterVendor?: number }>;
     slowBy?: string;
+    targetKbps?: number;
+    bitrateScale?: number;
+    abrState?: string;
     audioUnderruns?: number;
     audioConcealed?: number;
     audioBufferMs?: number;
@@ -250,7 +254,10 @@ export async function attachWebrtcViewer(options: {
   let hostActiveMonitor: number | null = null;
   let fpsCap: Record<string, number> = {};
   let idleMonitors: Record<string, boolean> = {};
-  let monitorStats: Record<string, { fps?: number; bitrateKbps?: number; idle?: boolean; encoder?: string; convertPath?: string; fallbackReason?: string }> = {};
+  let monitorStats: Record<string, { fps?: number; bitrateKbps?: number; targetKbps?: number; idle?: boolean; encoder?: string; convertPath?: string; fallbackReason?: string }> = {};
+  let targetKbps = 0;
+  let bitrateScale = 1;
+  let abrState = "";
   let slowBy = "";
   let audioUnderruns = 0;
   let audioConcealed = 0;
@@ -428,6 +435,9 @@ export async function attachWebrtcViewer(options: {
     options.onStats?.({
       ...snapshot,
       catchingUp,
+      targetKbps,
+      bitrateScale,
+      abrState,
       monitorStats,
       slowBy,
       audioUnderruns: Math.max(audioUnderruns, viewerAudio.underruns),
@@ -615,7 +625,7 @@ export async function attachWebrtcViewer(options: {
     }, ICE_GRACE_MS);
   };
 
-  const handleJson = (payload: { type?: string; codec?: string; reason?: string; error?: string; locked?: boolean; captureWarning?: string; monitors?: DesktopMonitorRect[]; encodePath?: string; capturePath?: string; streamerVersion?: string; streamerHash?: string; monitorPaths?: Record<string, string>; activeMonitor?: number; fpsCap?: Record<string, number>; idle?: Record<string, boolean>; monitorStats?: Record<string, { fps?: number; bitrateKbps?: number; idle?: boolean; encoder?: string; convertPath?: string; fallbackReason?: string; adapterVendor?: number }>; slowBy?: string; featureFlags?: Record<string, boolean>; audioUnderruns?: number; audioConcealed?: number; audioBufferMs?: number }) => {
+  const handleJson = (payload: { type?: string; codec?: string; reason?: string; error?: string; locked?: boolean; captureWarning?: string; monitors?: DesktopMonitorRect[]; encodePath?: string; capturePath?: string; streamerVersion?: string; streamerHash?: string; monitorPaths?: Record<string, string>; activeMonitor?: number; fpsCap?: Record<string, number>; idle?: Record<string, boolean>; monitorStats?: Record<string, { fps?: number; bitrateKbps?: number; targetKbps?: number; idle?: boolean; encoder?: string; convertPath?: string; fallbackReason?: string; adapterVendor?: number }>; slowBy?: string; targetKbps?: number; bitrateScale?: number; abrState?: string; featureFlags?: Record<string, boolean>; audioUnderruns?: number; audioConcealed?: number; audioBufferMs?: number }) => {
     noteActivity();
     const kind = classifyWebrtcJson(payload);
     if (payload.monitors && payload.monitors.length > 0) {
@@ -636,6 +646,9 @@ export async function attachWebrtcViewer(options: {
       }
     }
     if (payload.slowBy) slowBy = payload.slowBy;
+    if (typeof payload.targetKbps === "number") targetKbps = payload.targetKbps;
+    if (typeof payload.bitrateScale === "number") bitrateScale = payload.bitrateScale;
+    if (payload.abrState) abrState = payload.abrState;
     if (typeof payload.audioUnderruns === "number") audioUnderruns = payload.audioUnderruns;
     if (typeof payload.audioConcealed === "number") audioConcealed = payload.audioConcealed;
     if (typeof payload.audioBufferMs === "number") audioBufferMs = payload.audioBufferMs;
@@ -1144,6 +1157,7 @@ export async function attachWebrtcViewer(options: {
     transport = "webrtc";
     options.onTransport?.("webrtc");
     requestKeyframe();
+    options.onControlOpen?.();
   };
   channel.onclose = () => {
     if (closed) return;
@@ -1567,12 +1581,14 @@ export async function attachWebrtcViewer(options: {
       sendControl(payload);
     },
     setMaster: (_volume: number, _muted: boolean) => {
-      // Host PCM already includes master volume/mute. Keep the client GainNode at unity unless locally muted.
+      // Desktop volume and mute are applied in the streamer mix. The viewer gain stays at unity so the mic remains audible.
+      localMuted = false;
       ensureAudio();
       applyLocalGain();
     },
-    setLocalMuted: (muted: boolean) => {
-      localMuted = muted;
+    setLocalMuted: (_muted: boolean) => {
+      // Desktop mute is streamer-side. Do not zero the mixed stream, which also carries the mic.
+      localMuted = false;
       ensureAudio();
       applyLocalGain();
     },

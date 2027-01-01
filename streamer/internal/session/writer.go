@@ -109,6 +109,20 @@ func (w *packetWriter) BitrateScale() float64 {
 	return w.congest.bitrateScale()
 }
 
+func (w *packetWriter) ABRState() string {
+	if w == nil || w.congest == nil {
+		return "steady"
+	}
+	scale, congested, _, _, _ := w.congest.snapshot()
+	if congested {
+		return "congested"
+	}
+	if scale < 0.99 {
+		return "recovering"
+	}
+	return "steady"
+}
+
 func (w *packetWriter) SetFrameBudget(budget int) {
 	if w == nil {
 		return

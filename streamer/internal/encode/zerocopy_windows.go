@@ -124,6 +124,7 @@ func (e *mfEncoder) encodeZeroCopyOnDevice(width, height int, texture uintptr, q
 	if slider > 9 {
 		slider = 6
 	}
+	e.qualitySlider = slider
 	scale := e.bitrateScale
 	if scale <= 0 {
 		scale = 1
@@ -135,7 +136,7 @@ func (e *mfEncoder) encodeZeroCopyOnDevice(width, height int, texture uintptr, q
 			return Encoded{}, err
 		}
 	} else if e.bitrate != bitrate {
-		e.bitrateReadback = applyRateControl(e.transform, bitrate)
+		e.bitrateReadback = applyRateControl(e.transform, bitrate, MaxQPForQuality(slider))
 		e.bitrate = bitrate
 	}
 	if !e.hardware || !transformD3D11Aware(e.transform) || !e.d3dAttached {
@@ -183,6 +184,7 @@ func (e *mfEncoder) encodeZeroCopy(width, height int, texture, device uintptr, q
 	if slider > 9 {
 		slider = 6
 	}
+	e.qualitySlider = slider
 	scale := e.bitrateScale
 	if scale <= 0 {
 		scale = 1
@@ -211,7 +213,7 @@ func (e *mfEncoder) encodeZeroCopy(width, height int, texture, device uintptr, q
 			return Encoded{}, fmt.Errorf("timed out waiting for MFT event %d", meTransformNeedInput)
 		}
 	} else if e.bitrate != bitrate {
-		e.bitrateReadback = applyRateControl(e.transform, bitrate)
+		e.bitrateReadback = applyRateControl(e.transform, bitrate, MaxQPForQuality(slider))
 		e.bitrate = bitrate
 	}
 	if !e.allowOtherHW && e.encoderLUID != 0 && capLUID != 0 && e.encoderLUID != capLUID {

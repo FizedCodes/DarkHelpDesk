@@ -45,6 +45,29 @@ func TestCongestionControllerDropsDeltaFramesAndThrottlesBitrate(t *testing.T) {
 	}
 }
 
+func TestCongestionRecoversWithinAFewSeconds(t *testing.T) {
+	c := newCongestionController()
+	now := time.Now()
+	c.now = func() time.Time { return now }
+	c.observeVideoWrite(25*time.Millisecond, false, 0)
+	scale, _, _, _, _ := c.snapshot()
+	if scale >= 1 {
+		t.Fatal("slow write must cut bitrate")
+	}
+	deadline := now.Add(4 * time.Second)
+	for now.Before(deadline) {
+		now = now.Add(200 * time.Millisecond)
+		c.observeVideoWrite(3*time.Millisecond, false, 0)
+	}
+	recovered, congested, _, _, _ := c.snapshot()
+	if congested {
+		t.Fatal("fast writes should clear congestion")
+	}
+	if recovered < 0.99 {
+		t.Fatalf("ABR scale=%v should recover to 1 within a few seconds", recovered)
+	}
+}
+
 func TestAudioQueueNeverTriggersBackoff(t *testing.T) {
 	c := newCongestionController()
 	now := time.Now()

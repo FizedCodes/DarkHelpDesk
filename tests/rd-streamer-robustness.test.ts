@@ -41,7 +41,7 @@ describe("streamer robustness bundle", () => {
     expect(session).toContain("NewFairnessController");
     expect(session).toContain("JPEGFallbackMaxFPS");
     expect(session).toContain("JPEGFallbackMaxWidth");
-    expect(hw).toContain("applyRateControl(e.transform, bitrate)");
+    expect(hw).toContain("applyRateControl(e.transform, bitrate, MaxQPForQuality(slider))");
     expect(hw).not.toContain("e.bitrate != bitrate || e.qualityVsSpeed");
   });
 
@@ -93,7 +93,7 @@ describe("streamer robustness bundle", () => {
     expect(sessionSrc).toContain("writer.IsCongested()");
     expect(sessionSrc).toContain("targetKbps=");
     expect(sessionSrc).toContain("sentKbps=");
-    expect(version).toContain('Number = "1.24.25"');
+    expect(version).toContain('Number = "1.24.26"');
     expect(congestion).toContain("queued audio alone is not congestion");
     expect(nv12).toContain("return 60");
     expect(thread).toContain("call.setFPS");

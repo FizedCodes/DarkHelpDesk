@@ -38,7 +38,7 @@ func TestBitrateShareReallocationUsesLiveScaleWithoutReconfigure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(hw), "applyRateControl(e.transform, bitrate)") {
+	if !strings.Contains(string(hw), "applyRateControl(e.transform, bitrate, MaxQPForQuality(slider))") {
 		t.Fatal("live bitrate must use CODECAPI rate control")
 	}
 	if !strings.Contains(string(hw), "e.configuredFPS != e.frameRate()") {
