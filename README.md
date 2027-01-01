@@ -130,7 +130,7 @@ Windows OpenSSH runs every command through `cmd.exe /c`, which rejects command l
 
 The owner's Windows PCs run a LocalSystem service named **DHD Connectivity Agent** (`DHDConnectivityAgent`). It starts at boot, health-checks Tailscale and ZeroTier, and keeps a warm outbound IPv6 reverse tunnel to Lab. Mesh stays preferred. The agent never restarts mesh software on its own; **Reconnect mesh** on the Fleet card is the only restart path.
 
-Build the service binary with `scripts/build-connectivity-agent.sh`, then use **Install DHD Connectivity Agent** on a Fleet card. Copy the zip to the target PC and double-click `Install-DHD-Connectivity-Agent.bat` once. **Uninstall DHD Connectivity Agent** stays in the UI.
+Build the service binary with `scripts/build-connectivity-agent.sh`, then use **Install DHD Connectivity Agent** on the selected Fleet PC. Copy the downloaded `Install-DHD-Connectivity-Agent.bat` to the target PC and double-click it once. **Uninstall DHD Connectivity Agent** stays in the UI.
 
 Lab IPv6, sshd, and router notes are in `docs/CONNECTIVITY-AGENT.md`. Do not reconfigure Lab from this repo.
 

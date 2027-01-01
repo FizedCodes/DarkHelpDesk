@@ -31,8 +31,8 @@ func Decide(meshUp bool, ipv6 IPv6State) Snapshot {
 	if ipv6 == IPv6Up {
 		live++
 	}
-	if live > 2 {
-		live = 2
+	if live > 3 {
+		live = 3
 	}
 	session := "none"
 	if meshUp {

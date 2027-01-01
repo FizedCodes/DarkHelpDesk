@@ -9,11 +9,9 @@ import { Lightbox } from "../components/Lightbox";
 import { LogView } from "../components/LogView";
 import { ProgressBanner } from "../components/ProgressBanner";
 import { FIXES_STAGES, LAN_SCAN_STAGES, SCREENSHOT_STAGES, StageLoader } from "../components/StageLoader";
-import { HeadlessOnboardModal } from "../components/HeadlessOnboardModal";
 import { LanDiscoveryPanel } from "../components/LanDiscoveryPanel";
 import { LanExpiryBadge } from "../components/LanExpiryBadge";
 import { RevokeSupportModal } from "../components/RevokeSupportModal";
-import { SetupScriptModal } from "../components/SetupScriptModal";
 import { useLanFleet } from "../components/useLanFleet";
 import { useRelay } from "../components/RelayContext";
 import { useSilent } from "../components/SilentContext";
@@ -239,12 +237,6 @@ export function FleetPage() {
           <button className="btn" onClick={() => void lan.scanLan()} disabled={lan.scanning}>
             {lan.scanning ? "Scanning..." : "Scan LAN"}
           </button>
-          <button className="btn" onClick={() => lan.setSetupOpen(true)}>
-            Setup Script (.bat)
-          </button>
-          <button className="btn" onClick={() => lan.openOnboard()}>
-            Headless Onboard
-          </button>
           <button className="btn" onClick={() => void discover()} disabled={discovering}>
             {discovering ? "Discovering..." : "Sync / Discover from ZeroTier"}
           </button>
@@ -276,12 +268,12 @@ export function FleetPage() {
                 void confirm({
                   title: `Install DHD Connectivity Agent for ${active.name}?`,
                   message:
-                    "This downloads a per-PC installer bundle. Copy it to the selected PC and double-click Install-DHD-Connectivity-Agent.bat once. The Windows service starts at boot, health-checks the mesh, and keeps a warm IPv6 reverse-SSH tunnel to Lab.",
+                    "This downloads one self-contained Install-DHD-Connectivity-Agent.bat for the selected PC. Copy that file to the PC and double-click it once. The Windows service starts at boot, health-checks the mesh, and keeps a warm IPv6 reverse-SSH tunnel to Lab.",
                   target: `${active.name} · ${active.hostname}`,
                   confirmLabel: "Download installer",
                 }).then((ok) => {
                   if (ok) {
-                    void downloadPost(`/api/hosts/${active.id}/dc2/installer`, `DHD-Connectivity-Agent-${active.hostname}.zip`).catch((err) =>
+                    void downloadPost(`/api/hosts/${active.id}/dc2/installer`, "Install-DHD-Connectivity-Agent.bat").catch((err) =>
                       setError(err instanceof Error ? err.message : String(err)),
                     );
                   }
@@ -289,6 +281,29 @@ export function FleetPage() {
               }}
             >
               Install DHD Connectivity Agent
+            </button>
+            <button
+              className="btn"
+              onClick={() => {
+                void confirm({
+                  title: `Finish onboarding on ${active.name}?`,
+                  message:
+                    "This uses the existing link to install Tailscale and ZeroTier on the selected PC. Mesh is not restarted automatically.",
+                  target: `${active.name} · ${active.hostname}`,
+                  confirmLabel: "Finish onboarding",
+                }).then((ok) => {
+                  if (ok) {
+                    void api<{ ok: boolean; skipped?: string[] }>(`/api/hosts/${active.id}/connectivity/finish-onboarding`, { method: "POST" })
+                      .then((data) => {
+                        setError(data.skipped?.length ? data.skipped.join(" ") : null);
+                        void reloadHosts();
+                      })
+                      .catch((err) => setError(err instanceof Error ? err.message : String(err)));
+                  }
+                });
+              }}
+            >
+              Finish onboarding (add mesh leg)
             </button>
             <button
               className="btn"
@@ -463,6 +478,7 @@ export function FleetPage() {
                     {host.dc2?.sessionPath === "mesh" ? <span className="badge">Session: mesh</span> : null}
                     {host.dc2?.sessionPath === "ipv6" ? <span className="badge">Session: IPv6</span> : null}
                     {host.dc2?.provisioned ? <span className="badge">Agent ready</span> : null}
+                    {host.dc2?.zerotierPending ? <span className="badge">ZeroTier pending approval</span> : null}
                     {devices[host.id]?.lidClosed === true ? <span className="badge">Lid Closed</span> : null}
                     {devices[host.id]?.displayOff === true && devices[host.id]?.lidClosed !== true ? <span className="badge">Display Off</span> : null}
                   </div>
@@ -474,16 +490,6 @@ export function FleetPage() {
                   {host.notes ? <div>Notes: {host.notes}</div> : null}
                 </div>
                 <div className="mt-4 flex flex-wrap gap-2" onClick={(e) => e.stopPropagation()}>
-                  <button
-                    className="btn"
-                    onClick={() => {
-                      void downloadPost(`/api/hosts/${host.id}/dc2/installer`, `DHD-Connectivity-Agent-${host.hostname}.zip`).catch((err) =>
-                        setError(err instanceof Error ? err.message : String(err)),
-                      );
-                    }}
-                  >
-                    Install DHD Connectivity Agent
-                  </button>
                   <button
                     className="btn"
                     onClick={() => {
@@ -615,7 +621,6 @@ export function FleetPage() {
           sshUser={lan.sshUser}
           onSshUser={lan.setSshUser}
           onAdd={(device) => void lan.addLanHost(device)}
-          onHeadless={(device) => lan.openOnboard(`${device.ip}:22`, lan.sshUser)}
           onClose={lan.closeDevices}
         />
       ) : null}
@@ -738,21 +743,6 @@ export function FleetPage() {
       ) : null}
 
       {lightbox ? <Lightbox src={lightbox} onClose={() => setLightbox(null)} /> : null}
-      {lan.setupOpen ? <SetupScriptModal onClose={() => lan.setSetupOpen(false)} /> : null}
-      {lan.onboardOpen ? (
-        <HeadlessOnboardModal
-          initialTarget={lan.onboardTarget}
-          initialUsername={lan.onboardUsername}
-          sshKeyPath={lan.sshKeyPath}
-          onClose={lan.closeOnboard}
-          onLinked={reloadHosts}
-          onOpenConsole={(host) => {
-            setHost(host.id);
-            openDock("console");
-            lan.closeOnboard();
-          }}
-        />
-      ) : null}
       {lan.revokeHost ? (
         <RevokeSupportModal host={lan.revokeHost} onClose={() => lan.setRevokeHost(null)} onDone={reloadHosts} />
       ) : null}

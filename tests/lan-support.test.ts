@@ -30,15 +30,7 @@ import {
 import { parseHostInput } from "../server/src/hosts/schema.js";
 import { HostStore } from "../server/src/hosts/store.js";
 import {
-  buildOnboardApplyScript,
-  parseOnboardInventory,
-  parseOnboardTarget,
-} from "../server/src/pendingOnboard.js";
-import {
   dedupeAuthorizedKeys,
-  escapeBatEcho,
-  generateHeadlessBat,
-  generateSetupBat,
   lanExpiryWatcherSource,
   normalizePublicKeyLine,
   PLACEHOLDER_PUBLIC_KEY,
@@ -170,62 +162,15 @@ describe("LAN discovery filtering and ARP parsing", () => {
   });
 });
 
-describe("3-mode setup script", () => {
-  const script = generateSetupBat({
-    labLanIp: "192.168.1.20",
-    labZeroTierIp: "10.241.72.5",
-    zerotierNetworkId: "2873fd00f2a7b6d9",
-    publicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDarkTechLabPublicKeyPlaceholder",
-  });
-  const text = script.replace(/\r\n/g, "\n");
-  const lan = text.slice(text.indexOf(":ModeLan"), text.indexOf(":ModeZT"));
-  const zt = text.slice(text.indexOf(":ModeZT"), text.indexOf(":ModeTS"));
-  const tailscale = text.slice(text.indexOf(":ModeTS"), text.indexOf(":Finish"));
-
-  it("includes all three modes, public-key-only SSH, and a 10 second close", () => {
-    expect(text).toContain("[1] Local Network (LAN) - 30-Day Auto-Expiry (Software KVM)");
-    expect(text).toContain("[2] ZeroTier (Remote Support - Isolated)");
-    expect(text).not.toContain("—");
-    expect(text).toContain("[3] Tailscale (Personal / Trusted)");
-    expect(text).toContain("PasswordAuthentication no");
-    expect(text).toContain("PubkeyAuthentication yes");
-    expect(text).toContain("timeout /t 10");
-    expect(text.trimEnd().endsWith("exit")).toBe(true);
-    expect(text).not.toMatch(/uninstall/i);
-    expect(text).not.toContain("[4]");
+describe("LAN support helpers", () => {
+  it("normalizes the Lab public key and keeps the 30-day expiry watcher", () => {
     expect(normalizePublicKeyLine("ssh-ed25519 AAAA comment")).toContain("darktech-lab-key");
-  });
-
-  it("keeps the 30-day expiry watcher inside LAN mode only", () => {
     expect(lanExpiryWatcherSource()).toContain("FromDays(30)");
     expect(lanExpiryWatcherSource()).toContain("administrators_authorized_keys");
     expect(lanExpiryWatcherSource()).toContain(".ssh\\authorized_keys");
     expect(lanExpiryWatcherSource()).toContain("DarkTech-SSH-LAN");
     expect(lanExpiryWatcherSource()).toContain("DarkTech-LAN-Expiry");
-    expect(lan).toContain("check-expiry.ps1");
-    expect(lan).toContain("lan-last-seen.txt");
-    expect(lan).toContain(`echo ${escapeBatEcho("if ($age -ge [timespan]::FromDays(30)) {")}`);
-    expect(lan).toContain("remoteip=%LAB_LAN_IP%/32");
-    expect(text).toContain("icacls 'C:\\ProgramData\\ssh\\administrators_authorized_keys' /grant 'SYSTEM:(F)'");
-    expect(text).toContain("icacls 'C:\\ProgramData\\ssh\\administrators_authorized_keys' /grant 'Administrators:(F)'");
-    expect(zt).not.toContain("check-expiry");
-    expect(zt).not.toContain("FromDays");
-    expect(text).toContain("2873fd00f2a7b6d9");
-    expect(zt).toContain("join %ZT_NETWORK_ID%");
-    expect(zt).toContain("DarkTech-SSH-ZT");
-    expect(zt).toContain("DarkTech-SSH-ZT-BlockPeers");
-    expect(text).toContain(zerotierPeerBlockRange("10.241.72.5"));
-    expect(tailscale).not.toContain("check-expiry");
-    expect(tailscale).not.toContain("lan-last-seen");
-    expect(tailscale).toContain("100.64.0.0/10");
-    expect(tailscale).toContain("DarkTech-SSH-TS");
-    const echoed = lan
-      .split("\n")
-      .filter((line) => line.startsWith("echo ") || line === "echo.")
-      .map((line) => (line === "echo." ? "" : line.slice(5).replace(/\^(.)/g, "$1")))
-      .join("\n");
-    expect(echoed).toContain("FromDays(30)");
-    expect(echoed).toContain("Remove-Item -LiteralPath 'C:\\ProgramData\\DarkTech'");
+    expect(zerotierPeerBlockRange("10.241.72.5")).toContain("10.241.");
   });
 });
 
@@ -341,7 +286,7 @@ describe("dashboard revoke support", () => {
     expect(removed).toEqual(["pc"]);
   });
 
-  it("serves discovery, the setup script, and uninstall over HTTP", async () => {
+  it("serves discovery and uninstall over HTTP", async () => {
     const { ctx, app } = await makeTempEnv();
     ctx.discoverLan = async () => ({
       interfaces: [{ name: "Ethernet", address: "192.168.1.20", netmask: "255.255.255.0", cidr: 24 }],
@@ -357,12 +302,6 @@ describe("dashboard revoke support", () => {
     expect(discovered.body.devices[0].sshOpen).toBe(true);
     const discoveredGet = await request(app).get("/api/lan/discover");
     expect(discoveredGet.status).toBe(200);
-
-    const preview = await request(app).get("/api/setup-script").query({ labLanIp: "192.168.1.20", zerotierNetworkId: "2873fd00f2a7b6d9" });
-    expect(preview.status).toBe(200);
-    expect(preview.body.filename).toBe("DarkTech-Support-Setup.bat");
-    expect(preview.body.script).toContain("PasswordAuthentication no");
-    expect(preview.body.script).not.toMatch(/uninstall/i);
 
     const created = await request(app)
       .post("/api/hosts")
@@ -388,7 +327,7 @@ describe("dashboard revoke support", () => {
 });
 
 describe("fleet wiring", () => {
-  it("adds LAN hosts directly and shows scan, setup, and revoke actions", async () => {
+  it("adds LAN hosts directly and shows scan and revoke actions", async () => {
     const input = lanHostInput(
       { ip: "192.168.1.50", mac: "aa:bb:cc:dd:ee:01", hostname: "MEDIA-PC.lan", sshOpen: true, alreadyInFleet: false, existingHostId: null },
       "alex",
@@ -412,16 +351,18 @@ describe("fleet wiring", () => {
       expect(source).not.toContain("friend PC");
     }
     expect(fleet).toContain("Scan LAN");
-    expect(fleet).toContain("Setup Script (.bat)");
-    expect(fleet).toContain("Headless Onboard");
+    expect(fleet).toContain("Install DHD Connectivity Agent");
+    expect(fleet).not.toContain("Setup Script (.bat)");
+    expect(fleet).not.toContain("Headless Onboard");
     expect(fleet).toContain("Revoke / Uninstall");
     expect(fleet).toContain("LAN_SCAN_STAGES");
     expect(mobile).toContain("Scan LAN");
-    expect(mobile).toContain("Setup Script (.bat)");
-    expect(mobile).toContain("Headless Onboard");
+    expect(mobile).toContain("Install DHD Connectivity Agent");
+    expect(mobile).not.toContain("Setup Script (.bat)");
+    expect(mobile).not.toContain("Headless Onboard");
     expect(mobile).toContain("Revoke / Uninstall");
     expect(panel).toContain("Add as LAN Host");
-    expect(panel).toContain("Headless Setup");
+    expect(panel).not.toContain("Headless Setup");
     expect(panel).toContain("SSH Ready");
     expect(panel).toContain("No SSH");
     expect(panel).toContain("In Fleet");
@@ -444,214 +385,9 @@ describe("fleet wiring", () => {
     );
     expect(kept).toEqual(["ssh-ed25519 AAAAotherkey other-admin", PLACEHOLDER_PUBLIC_KEY]);
     expect(kept.filter((line) => line.includes(blob))).toHaveLength(1);
-    const script = generateSetupBat({
-      labLanIp: "192.168.1.20",
-      labZeroTierIp: "10.241.72.5",
-      zerotierNetworkId: "2873fd00f2a7b6d9",
-      publicKey: PLACEHOLDER_PUBLIC_KEY,
-    });
-    expect(script).toContain("-split");
-    expect(script).toContain("$blob");
-    expect(script).toContain("darktech-lab-key");
     expect(buildUninstallScript(PLACEHOLDER_PUBLIC_KEY)).toContain(blob);
     expect(lanExpiryWatcherSource(PLACEHOLDER_PUBLIC_KEY)).toContain(blob);
     expect(lanExpiryWatcherSource()).not.toContain("-notlike '**'");
-  });
-
-  it("preflights installed software and skips reinstall when it is already present", () => {
-    const text = generateSetupBat({
-      labLanIp: "192.168.1.20",
-      labZeroTierIp: "10.241.72.5",
-      zerotierNetworkId: "2873fd00f2a7b6d9",
-      publicKey: PLACEHOLDER_PUBLIC_KEY,
-    }).replace(/\r\n/g, "\n");
-    const preflight = text.slice(text.indexOf("\n:Preflight\n"), text.indexOf("\n:InstallOpenSsh\n"));
-    expect(text.indexOf("\n:Preflight\n")).toBeGreaterThan(0);
-    expect(text.indexOf("\n:Preflight\n")).toBeLessThan(text.indexOf("\n:InstallOpenSsh\n"));
-    expect(preflight).toContain("Get-Service sshd");
-    expect(preflight).toContain("listnetworks");
-    expect(preflight).toContain("tailscale status");
-    expect(preflight).toContain("InterfaceAlias");
-    expect(preflight).toContain("vEthernet^|WSL^|Hyper-V^|VirtualBox^|VMware^|ZeroTier^|Tailscale^|Loopback");
-    expect(preflight).not.toContain("winget");
-    expect(preflight).not.toContain("Add-WindowsCapability");
-    expect(text).toContain("OpenSSH Server already installed");
-    expect(text).toContain("Skipping capability install");
-    expect(text).toContain("ZeroTier already joined");
-    expect(text).toContain("Tailscale already connected");
-    expect(text).toContain("[Already installed - link to DarkHelpDesk]");
-    expect(text).toContain("[1] Local Network (LAN) - 30-Day Auto-Expiry (Software KVM)");
-    expect(text).not.toContain("—");
-  });
-
-  it("builds a headless quick-connect script with no mode menu", async () => {
-    const text = generateHeadlessBat({
-      labLanIp: "192.168.1.20",
-      labZeroTierIp: "10.241.72.5",
-      zerotierNetworkId: "2873fd00f2a7b6d9",
-      publicKey: PLACEHOLDER_PUBLIC_KEY,
-    }).replace(/\r\n/g, "\n");
-    expect(text).not.toContain("[1] Local Network");
-    expect(text).not.toContain("[2] ZeroTier");
-    expect(text).not.toContain("[3] Tailscale");
-    expect(text).not.toContain("Choose 1, 2, or 3");
-    expect(text).not.toMatch(/uninstall/i);
-    expect(text).toContain("DarkTech-SSH-LAN");
-    expect(text).toContain("ssh -o StrictHostKeyChecking=no -o ServerAliveInterval=30 -p 443 -R0:localhost:22 tcp@a.pinggy.io");
-    expect(text).not.toContain("—");
-    expect(text).not.toContain(" a.pinggy.io");
-    expect(text).toContain("$blob");
-    expect(text).toContain("PasswordAuthentication no");
-    expect(text).toContain("Hostname:");
-    expect(text.trimEnd().endsWith("exit")).toBe(true);
-
-    const { app } = await makeTempEnv();
-    const preview = await request(app).get("/api/setup-script").query({
-      labLanIp: "192.168.1.20",
-      zerotierNetworkId: "2873fd00f2a7b6d9",
-      variant: "headless",
-    });
-    expect(preview.status).toBe(200);
-    expect(preview.body.filename).toBe("DarkTech-Quick-Connect.bat");
-    expect(preview.body.variant).toBe("headless");
-    expect(preview.body.script).not.toContain("Choose 1, 2, or 3");
-  });
-
-  it("parses onboard inventory and links LAN, ZeroTier, and Tailscale without reinstalling", async () => {
-    expect(parseOnboardTarget("192.168.5.20:22")).toEqual({ host: "192.168.5.20", port: 22 });
-    expect(parseOnboardTarget("abcd.a.free.pinggy.link:12345")).toEqual({ host: "abcd.a.free.pinggy.link", port: 12345 });
-    const stdout = [
-      "HOSTNAME=MEDIA-PC",
-      "USERNAME=alex",
-      "LAN_IP=192.168.5.20",
-      "OPENSSH_INSTALLED=1",
-      "OPENSSH_RUNNING=1",
-      "ZEROTIER_INSTALLED=1",
-      "ZEROTIER_JOINED=1",
-      "ZEROTIER_IP=10.241.9.9",
-      "TAILSCALE_INSTALLED=1",
-      "TAILSCALE_CONNECTED=1",
-      "TAILSCALE_IP=100.64.1.8",
-    ].join("\n");
-    const inventory = parseOnboardInventory(stdout, [], "192.168.5.20");
-    expect(inventory).toMatchObject({
-      hostname: "MEDIA-PC",
-      username: "alex",
-      lanIp: "192.168.5.20",
-      openSshInstalled: true,
-      openSshRunning: true,
-      zerotierInstalled: true,
-      zerotierJoined: true,
-      zerotierIp: "10.241.9.9",
-      tailscaleInstalled: true,
-      tailscaleConnected: true,
-      tailscaleIp: "100.64.1.8",
-      alreadyInFleet: false,
-    });
-
-    const lanScript = buildOnboardApplyScript({
-      mode: "lan",
-      publicKey: PLACEHOLDER_PUBLIC_KEY,
-      labLanIp: "192.168.1.20",
-      labZeroTierIp: "10.241.72.5",
-      zerotierNetworkId: "2873fd00f2a7b6d9",
-    });
-    expect(lanScript).toContain("OpenSSH Server already installed");
-    expect(lanScript).toContain("if (-not $svc)");
-    expect(lanScript).toContain("Add-WindowsCapability");
-    expect(lanScript).toContain("FromDays(30)");
-    expect(lanScript).toContain("DarkTech-SSH-LAN");
-    expect(lanScript).not.toContain("winget install");
-
-    const ztScript = buildOnboardApplyScript({
-      mode: "zerotier",
-      publicKey: PLACEHOLDER_PUBLIC_KEY,
-      labLanIp: "192.168.1.20",
-      labZeroTierIp: "10.241.72.5",
-      zerotierNetworkId: "2873fd00f2a7b6d9",
-    });
-    expect(ztScript.indexOf("ZeroTier already installed")).toBeLessThan(ztScript.indexOf("winget install"));
-    expect(ztScript).toContain("ZeroTier already joined — linking to DarkHelpDesk");
-    expect(ztScript).toContain("DarkTech-SSH-ZT");
-
-    const tsScript = buildOnboardApplyScript({
-      mode: "tailscale",
-      publicKey: PLACEHOLDER_PUBLIC_KEY,
-      labLanIp: "192.168.1.20",
-      labZeroTierIp: "10.241.72.5",
-      zerotierNetworkId: "2873fd00f2a7b6d9",
-    });
-    expect(tsScript.indexOf("Tailscale already connected")).toBeLessThan(tsScript.indexOf("winget install"));
-    expect(tsScript).toContain("Tailscale already connected — linking to DarkHelpDesk");
-    expect(tsScript).toContain("100.64.0.0/10");
-
-    const { ctx, app } = await makeTempEnv();
-    const scripts: string[] = [];
-    ctx.onboardExec = async (_target, script) => {
-      scripts.push(script);
-      if (script.includes("HOSTNAME=")) return { stdout };
-      if (script.includes("ZEROTIER_IP=")) return { stdout: "ZEROTIER_IP=10.241.9.9\nONBOARD_APPLY_DONE\n" };
-      if (script.includes("TAILSCALE_IP=")) return { stdout: "TAILSCALE_IP=100.64.1.8\nONBOARD_APPLY_DONE\n" };
-      return { stdout: "LAN_IP=192.168.5.20\nONBOARD_APPLY_DONE\n" };
-    };
-
-    const probed = await request(app).post("/api/onboard/probe").send({ target: "192.168.5.20:22", username: "alex" });
-    expect(probed.status).toBe(200);
-    expect(probed.body.inventory.hostname).toBe("MEDIA-PC");
-    expect(probed.body.inventory.zerotierJoined).toBe(true);
-    expect(probed.body.notes).toContain("ZeroTier already installed & joined — ready to link");
-    expect(probed.body.notes).toContain("Tailscale already connected — ready to link");
-    expect(probed.body.notes).toContain("LAN ready — 30-day auto-expiry");
-
-    const lan = await request(app).post("/api/onboard/apply").send({
-      target: "192.168.5.20:22",
-      username: "alex",
-      mode: "lan",
-      labLanIp: "192.168.1.20",
-      inventory: probed.body.inventory,
-    });
-    expect(lan.status).toBe(201);
-    expect(lan.body.host.connectionMode).toBe("lan");
-    expect(lan.body.host.zerotierIp).toBe("192.168.5.20");
-    expect(lan.body.host.lanExpiryDays).toBe(30);
-    expect(scripts.some((script) => script.includes("DarkTech-SSH-LAN") && script.includes("already installed"))).toBe(true);
-
-    const zt = await request(app).post("/api/onboard/apply").send({
-      target: "abcd.a.free.pinggy.link:12345",
-      username: "alex",
-      mode: "zerotier",
-      labLanIp: "192.168.1.20",
-      inventory: probed.body.inventory,
-    });
-    expect(zt.status).toBe(200);
-    expect(zt.body.reused).toBe(true);
-    expect(zt.body.host.connectionMode).toBe("zerotier");
-    expect(zt.body.host.zerotierIp).toBe("10.241.9.9");
-    expect(zt.body.host.sshPort).toBe(22);
-
-    const ts = await request(app).post("/api/onboard/apply").send({
-      target: "abcd.a.free.pinggy.link:12345",
-      username: "alex",
-      mode: "tailscale",
-      labLanIp: "192.168.1.20",
-      inventory: probed.body.inventory,
-    });
-    expect(ts.status).toBe(200);
-    expect(ts.body.host.connectionMode).toBe("tailscale");
-    expect(ts.body.host.zerotierIp).toBe("100.64.1.8");
-
-    ctx.onboardExec = async () => {
-      throw new Error("connect ECONNREFUSED");
-    };
-    const failed = await request(app).post("/api/onboard/apply").send({
-      target: "192.168.5.21:22",
-      username: "alex",
-      mode: "lan",
-      labLanIp: "192.168.1.20",
-      inventory: { ...probed.body.inventory, lanIp: "192.168.5.21", hostname: "OTHER-PC" },
-    });
-    expect(failed.status).toBe(502);
-    expect((await ctx.hosts.list()).some((host) => host.zerotierIp === "192.168.5.21")).toBe(false);
   });
 
   it("persists lastConnectedAt through the host store", async () => {

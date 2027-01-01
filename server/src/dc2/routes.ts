@@ -9,12 +9,12 @@ export interface RouteSnapshot {
   wantIpv6Tunnel: boolean;
 }
 
-/** Mesh and the IPv6 reverse tunnel stay live in parallel. Cap is two paths. */
+/** LAN, mesh, and the IPv6 reverse tunnel stay live in parallel. Cap is three paths. */
 export function decideRoutes(meshUp: boolean, ipv6Tunnel: Ipv6TunnelState): RouteSnapshot {
   let livePaths = 0;
   if (meshUp) livePaths += 1;
   if (ipv6Tunnel === "up") livePaths += 1;
-  if (livePaths > 2) livePaths = 2;
+  if (livePaths > 3) livePaths = 3;
   let sessionPath: SessionPath = "none";
   if (meshUp) sessionPath = "mesh";
   else if (ipv6Tunnel === "up") sessionPath = "ipv6";

@@ -93,7 +93,7 @@ describe("streamer robustness bundle", () => {
     expect(sessionSrc).toContain("writer.IsCongested()");
     expect(sessionSrc).toContain("targetKbps=");
     expect(sessionSrc).toContain("sentKbps=");
-    expect(version).toContain('Number = "1.24.28"');
+    expect(version).toContain('Number = "1.24.29"');
     expect(congestion).toContain("queued audio alone is not congestion");
     expect(nv12).toContain("return 60");
     expect(thread).toContain("call.setFPS");

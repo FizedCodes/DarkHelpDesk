@@ -83,6 +83,7 @@ describe("Connectivity Agent keys, registry, and installer helpers", () => {
         createdAt: new Date().toISOString(),
         lastBundleAt: null,
         lastAgentStatus: null,
+        zerotierPending: false,
       },
       {
         labIpv6Host: "2600:4040:7cd9:7100::110",
@@ -207,7 +208,6 @@ describe("Reconnect mesh command path", () => {
 describe("Connectivity Agent installer scripts", () => {
   it("installs a real Windows service and does not impersonate svchost", async () => {
     const install = await fs.readFile(path.join(process.cwd(), "scripts", "connectivity", "Install-Agent.ps1"), "utf8");
-    const bat = await fs.readFile(path.join(process.cwd(), "scripts", "Install-DHD-Connectivity-Agent.bat"), "utf8");
     expect(install).toContain("DHD Connectivity Agent");
     expect(install).toContain("DHDConnectivityAgent");
     expect(install).toContain("OpenSSH.Client");
@@ -218,8 +218,9 @@ describe("Connectivity Agent installer scripts", () => {
     expect(install).toContain("reset= 86400");
     expect(install.toLowerCase()).not.toContain("svchost");
     expect(install).not.toContain("Register-ScheduledTask");
-    expect(bat).toContain("Start-Process");
-    expect(bat).toContain("Install-Agent.ps1");
+    expect(install).toContain("Detecting Tailscale, ZeroTier, IPv6, and Lab LAN...");
+    expect(install).toContain("[1] ZeroTier headless, joined to network 2873fd00f2a7b6d9");
+    expect(install).toContain("[2] Tailscale, joined to the tailnet");
   });
 
   it("uninstall stops the service and removes files and keys", async () => {
@@ -284,7 +285,7 @@ describe("Connectivity dashboard API and mesh vs IPv6 probe", () => {
     expect(JSON.stringify(listed.body)).not.toContain("ho44746");
   });
 
-  it("builds an installer zip that includes the service binary", async () => {
+  it("builds a single self-contained installer bat that includes the service binary", async () => {
     const { app, env } = await makeTempEnv();
     await fs.mkdir(env.dc2ToolsDir, { recursive: true });
     await fs.writeFile(path.join(env.dc2ToolsDir, "dhd-connectivity-agent.exe"), Buffer.from("MZ-fake"));
@@ -302,12 +303,11 @@ describe("Connectivity dashboard API and mesh vs IPv6 probe", () => {
         response.on("end", () => callback(null, Buffer.concat(chunks)));
       });
     expect(res.status).toBe(200);
-    expect(res.headers["content-type"]).toMatch(/zip/);
-    const zip = Buffer.from(res.body);
-    expect(zip.subarray(0, 2).toString()).toBe("PK");
-    expect(zip.includes(Buffer.from("dhd-connectivity-agent.exe"))).toBe(true);
-    expect(zip.includes(Buffer.from("Install-Agent.ps1"))).toBe(true);
-    expect(zip.includes(Buffer.from("agent.json"))).toBe(true);
+    expect(res.headers["content-disposition"]).toContain("Install-DHD-Connectivity-Agent.bat");
+    const bat = Buffer.from(res.body).toString("utf8");
+    expect(bat).toContain("@echo off");
+    expect(bat).toContain("::DHD-PAYLOAD-BEGIN");
+    expect(bat).toContain("Start-Process");
     const listed = await request(app).get("/api/hosts");
     expect(listed.body.hosts[0].dc2.provisioned).toBe(true);
     expect(listed.body.hosts[0].dc2.reverseSshPort).toBe(23000);

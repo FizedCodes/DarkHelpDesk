@@ -56,6 +56,7 @@ export interface FriendHost {
     ipv6Tunnel?: "up" | "down" | "unavailable" | null;
     sessionPath?: "mesh" | "ipv6" | "none" | null;
     lastSeen?: string | null;
+    zerotierPending?: boolean;
   };
 }
 
@@ -177,6 +178,9 @@ export interface AppSettings {
   dc2LabProbePort: number;
   dc2LabHostKeyConfigured: boolean;
   dc2SshUser: string;
+  dc2TailscaleAuthKeyConfigured?: boolean;
+  dc2TailscaleApiTokenConfigured?: boolean;
+  dc2ZerotierApiTokenConfigured?: boolean;
   tunnelPortStart: number;
   tunnelPortEnd: number;
   socks5Enabled: boolean;

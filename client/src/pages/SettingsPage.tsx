@@ -22,6 +22,9 @@ export function SettingsPage({ onSettingsSaved }: { onSettingsSaved?: () => void
   const [labTailscaleHost, setLabTailscaleHost] = useState("lab.mouse-rudd.ts.net");
   const [labProbePort, setLabProbePort] = useState(3844);
   const [labHostKey, setLabHostKey] = useState("");
+  const [tailscaleAuthKey, setTailscaleAuthKey] = useState("");
+  const [tailscaleApiToken, setTailscaleApiToken] = useState("");
+  const [zerotierApiToken, setZerotierApiToken] = useState("");
   const [dc2Info, setDc2Info] = useState<{ operatorChecklist: string[]; sshdSnippet: string; authorizedKeys: string } | null>(null);
 
   const load = async () => {
@@ -88,9 +91,15 @@ export function SettingsPage({ onSettingsSaved }: { onSettingsSaved?: () => void
           labTailscaleHost,
           labProbePort,
           labHostKey: labHostKey.trim() || undefined,
+          tailscaleAuthKey: tailscaleAuthKey.trim() || undefined,
+          tailscaleApiToken: tailscaleApiToken.trim() || undefined,
+          zerotierApiToken: zerotierApiToken.trim() || undefined,
         }),
       });
       setLabHostKey("");
+      setTailscaleAuthKey("");
+      setTailscaleApiToken("");
+      setZerotierApiToken("");
       setNotice("DHD Connectivity Agent settings saved.");
       await load();
     } catch (err) {
@@ -241,6 +250,36 @@ export function SettingsPage({ onSettingsSaved }: { onSettingsSaved?: () => void
               value={labHostKey}
               onChange={(e) => setLabHostKey(e.target.value)}
               placeholder={settings.dc2LabHostKeyConfigured ? "Leave blank to keep the saved pin" : "ssh-ed25519 AAAA..."}
+            />
+          </label>
+          <label className="text-sm">
+            Tailscale one-time auth key {settings.dc2TailscaleAuthKeyConfigured ? "(saved)" : ""}
+            <input
+              className="input mt-1"
+              type="password"
+              value={tailscaleAuthKey}
+              onChange={(e) => setTailscaleAuthKey(e.target.value)}
+              placeholder={settings.dc2TailscaleAuthKeyConfigured ? "Leave blank to keep the saved key" : "tskey-auth-..."}
+            />
+          </label>
+          <label className="text-sm">
+            Tailscale API token {settings.dc2TailscaleApiTokenConfigured ? "(saved)" : ""}
+            <input
+              className="input mt-1"
+              type="password"
+              value={tailscaleApiToken}
+              onChange={(e) => setTailscaleApiToken(e.target.value)}
+              placeholder={settings.dc2TailscaleApiTokenConfigured ? "Leave blank to keep the saved token" : "Used to mint a one-time key per installer"}
+            />
+          </label>
+          <label className="text-sm">
+            ZeroTier Central API token {settings.dc2ZerotierApiTokenConfigured ? "(saved)" : ""}
+            <input
+              className="input mt-1"
+              type="password"
+              value={zerotierApiToken}
+              onChange={(e) => setZerotierApiToken(e.target.value)}
+              placeholder={settings.dc2ZerotierApiTokenConfigured ? "Leave blank to keep the saved token" : "Auto-authorizes new ZeroTier members"}
             />
           </label>
         </div>

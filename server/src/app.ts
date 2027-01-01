@@ -41,8 +41,10 @@ import { noteLanConnection } from "./lanExpiry.js";
 import { registerLanRoutes } from "./lanRoutes.js";
 import { projectRoot } from "./env.js";
 import { Dc2Registry } from "./dc2/registry.js";
-import { ConnectivityStore, readLegacyDashboardConnectivity } from "./dc2/settings.js";
-import { buildInstallerBundle, buildUninstallBundle, resolveDc2Paths } from "./dc2/bundle.js";
+import { ConnectivityStore, readLegacyDashboardConnectivity, redactConnectivity } from "./dc2/settings.js";
+import { buildInstallerBat, buildUninstallBundle, resolveDc2Paths } from "./dc2/bundle.js";
+import { authorizeZeroTierMember, mintTailscaleAuthKey } from "./dc2/tailscale.js";
+import { ZEROTIER_NETWORK_ID } from "./dc2/detect.js";
 import { readLabHostPublicKey, readLabHostPublicKeys } from "./dc2/hostkey.js";
 import { looksLikeOpenSshPublicKey } from "./dc2/keys.js";
 import { labSshdSnippet, operatorChecklist } from "./dc2/sshd.js";
@@ -74,7 +76,6 @@ export interface AppContext {
   deviceCache: Map<string, { at: number; device: DeviceIdentity }>;
   inflight: Map<string, Promise<unknown>>;
   discoverLan: (hosts: FriendHost[]) => Promise<LanDiscoveryResult>;
-  onboardExec?: (target: { host: string; port: number; username: string }, script: string) => Promise<{ stdout: string }>;
   dc2: Dc2Registry;
   connectivity: ConnectivityStore;
 }
@@ -264,6 +265,9 @@ export function createApp(ctx: AppContext): express.Express {
         dc2LabProbePort: ctx.connectivity.get().labProbePort,
         dc2LabHostKeyConfigured: Boolean(ctx.connectivity.get().labHostKey),
         dc2SshUser: ctx.connectivity.get().sshUser,
+        dc2TailscaleAuthKeyConfigured: Boolean(ctx.connectivity.get().tailscaleAuthKey),
+        dc2TailscaleApiTokenConfigured: Boolean(ctx.connectivity.get().tailscaleApiToken),
+        dc2ZerotierApiTokenConfigured: Boolean(ctx.connectivity.get().zerotierApiToken || ctx.dashboard.get().zerotierApiToken),
         tunnelPortStart: ctx.env.tunnelPortStart,
         tunnelPortEnd: ctx.env.tunnelPortEnd,
         socks5Enabled: ctx.dashboard.get().socks5Enabled,
@@ -424,6 +428,7 @@ export function createApp(ctx: AppContext): express.Express {
             ipv6Tunnel: record ? ipv6Tunnel : null,
             sessionPath: record ? decided.sessionPath : null,
             lastSeen: status.lastSeen ?? record?.lastAgentStatus?.lastSeen ?? null,
+            zerotierPending: Boolean(record?.zerotierPending),
           },
         });
       }
@@ -829,6 +834,9 @@ export function createApp(ctx: AppContext): express.Express {
         labProbePort?: number;
         labHostKey?: string;
         sshUser?: string;
+        tailscaleAuthKey?: string;
+        tailscaleApiToken?: string;
+        zerotierApiToken?: string;
       } = {};
       if (typeof body.labIpv6Host === "string" && body.labIpv6Host.trim()) patch.labIpv6Host = body.labIpv6Host.trim();
       if (body.labIpv6Port !== undefined) {
@@ -860,6 +868,15 @@ export function createApp(ctx: AppContext): express.Express {
         patch.labHostKey = key;
       }
       if (typeof body.sshUser === "string" && body.sshUser.trim()) patch.sshUser = body.sshUser.trim();
+      if (typeof body.tailscaleAuthKey === "string" && body.tailscaleAuthKey.trim()) {
+        patch.tailscaleAuthKey = body.tailscaleAuthKey.trim();
+      }
+      if (typeof body.tailscaleApiToken === "string" && body.tailscaleApiToken.trim()) {
+        patch.tailscaleApiToken = body.tailscaleApiToken.trim();
+      }
+      if (typeof body.zerotierApiToken === "string" && body.zerotierApiToken.trim()) {
+        patch.zerotierApiToken = body.zerotierApiToken.trim();
+      }
       const prefs = await ctx.connectivity.set(patch);
       res.json({
         dc2LabIpv6Host: prefs.labIpv6Host,
@@ -869,6 +886,9 @@ export function createApp(ctx: AppContext): express.Express {
         dc2LabProbePort: prefs.labProbePort,
         dc2LabHostKeyConfigured: Boolean(prefs.labHostKey),
         dc2SshUser: prefs.sshUser,
+        dc2TailscaleAuthKeyConfigured: Boolean(prefs.tailscaleAuthKey),
+        dc2TailscaleApiTokenConfigured: Boolean(prefs.tailscaleApiToken),
+        dc2ZerotierApiTokenConfigured: Boolean(prefs.zerotierApiToken),
       });
     } catch (err) {
       next(err);
@@ -881,11 +901,7 @@ export function createApp(ctx: AppContext): express.Express {
       const records = await ctx.dc2.list();
       const authorizedKeys = await ctx.dc2.authorizedKeysFile();
       res.json({
-        settings: {
-          ...settings,
-          labHostKeyConfigured: Boolean(settings.labHostKey),
-          labHostKey: undefined,
-        },
+        settings: redactConnectivity(settings),
         hosts: records.map((record) => ({
           hostId: record.hostId,
           reverseSshPort: record.reverseSshPort,
@@ -920,14 +936,26 @@ export function createApp(ctx: AppContext): express.Express {
       const labHostKey = labHostKeys[0] || settings.labHostKey || (await readLabHostPublicKey(ctx.env.dc2LabHostKey));
       const record = await ctx.dc2.ensureHost(host.id, host.hostname);
       const paths = resolveDc2Paths(projectRoot());
-      const bundle = await buildInstallerBundle({
+      let tailscaleAuthKey = settings.tailscaleAuthKey;
+      if (!tailscaleAuthKey && settings.tailscaleApiToken) {
+        try {
+          tailscaleAuthKey = (await mintTailscaleAuthKey(settings.tailscaleApiToken)).key;
+        } catch {
+          tailscaleAuthKey = "";
+        }
+      }
+      const zerotierApiToken = settings.zerotierApiToken || ctx.dashboard.get().zerotierApiToken;
+      const bundle = await buildInstallerBat({
         host,
         record,
-        settings: { ...settings, labHostKey, labHostKeys },
+        settings: { ...settings, labHostKey, labHostKeys, tailscaleAuthKey, zerotierApiToken },
         scriptsDir: paths.scriptsDir,
         toolsDir: ctx.env.dc2ToolsDir || paths.toolsDir,
       });
-      await ctx.dc2.markBundled(host.id);
+      await ctx.dc2.markBundled(host.id, !zerotierApiToken);
+      if (settings.tailscaleAuthKey && tailscaleAuthKey === settings.tailscaleAuthKey) {
+        await ctx.connectivity.set({ tailscaleAuthKey: "" });
+      }
       const authorizedKeys = await ctx.dc2.authorizedKeysFile();
       await fsPromises.mkdir(path.dirname(ctx.env.dc2RegistryPath), { recursive: true });
       await fsPromises.writeFile(path.join(path.dirname(ctx.env.dc2RegistryPath), "dc2-authorized_keys"), authorizedKeys, {
@@ -937,9 +965,9 @@ export function createApp(ctx: AppContext): express.Express {
       const appendState = await appendAuthorizedKeyLine(LAB_AUTHORIZED_KEYS, bundle.authorizedKeyLine);
       res.setHeader("X-DHD-Authorized-Keys", appendState);
       res.setHeader("X-DHD-Authorized-Keys-Line", bundle.authorizedKeyLine);
-      res.setHeader("Content-Type", "application/zip");
+      res.setHeader("Content-Type", "application/octet-stream");
       res.setHeader("Content-Disposition", `attachment; filename="${bundle.filename}"`);
-      res.send(bundle.zip);
+      res.send(bundle.bat);
     } catch (err) {
       next(err);
     }
@@ -1011,6 +1039,68 @@ export function createApp(ctx: AppContext): express.Express {
         // Status refresh is best-effort after the reconnect result.
       }
       res.json({ ok: result.ok, result });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post("/api/hosts/:id/connectivity/finish-onboarding", async (req, res, next) => {
+    try {
+      const host = await requireHost(ctx, req.params.id);
+      const settings = ctx.connectivity.get();
+      let tailscaleAuthKey = settings.tailscaleAuthKey;
+      if (!tailscaleAuthKey && settings.tailscaleApiToken) {
+        try {
+          tailscaleAuthKey = (await mintTailscaleAuthKey(settings.tailscaleApiToken)).key;
+        } catch {
+          tailscaleAuthKey = "";
+        }
+      }
+      const zerotierApiToken = settings.zerotierApiToken || ctx.dashboard.get().zerotierApiToken;
+      const skipped: string[] = [];
+      if (!tailscaleAuthKey) skipped.push("Skipped Tailscale: no one-time auth key is configured.");
+      const script = [
+        "$ErrorActionPreference = 'Stop'",
+        tailscaleAuthKey
+          ? "if (-not (Get-Command tailscale -ErrorAction SilentlyContinue)) { $msi = Join-Path $env:TEMP 'tailscale-setup.msi'; Invoke-WebRequest -Uri 'https://pkgs.tailscale.com/stable/tailscale-setup-latest-amd64.msi' -OutFile $msi; Start-Process msiexec.exe -ArgumentList \"/i `\"$msi`\" /qn\" -Wait }; tailscale up --auth-key $env:DHD_TS_KEY --unattended | Out-Null; Write-Output 'tailscale-joined'"
+          : "Write-Output 'tailscale-skipped'",
+        "if (-not (Get-Service -Name ZeroTierOneService -ErrorAction SilentlyContinue)) { $msi = Join-Path $env:TEMP 'ZeroTierOne.msi'; Invoke-WebRequest -Uri 'https://download.zerotier.com/dist/ZeroTier%20One.msi' -OutFile $msi; Start-Process msiexec.exe -ArgumentList \"/i `\"$msi`\" /qn\" -Wait }",
+        "$cli = 'zerotier-cli'; if (Test-Path 'C:\\Program Files (x86)\\ZeroTier\\One\\zerotier-cli.bat') { $cli = 'C:\\Program Files (x86)\\ZeroTier\\One\\zerotier-cli.bat' } elseif (Test-Path 'C:\\Program Files\\ZeroTier\\One\\zerotier-cli.bat') { $cli = 'C:\\Program Files\\ZeroTier\\One\\zerotier-cli.bat' }",
+        "& $cli join 2873fd00f2a7b6d9 | Out-Null",
+        "$info = (& $cli info 2>$null | Select-Object -First 1)",
+        "Write-Output ('ZEROTIER_INFO=' + $info)",
+      ].join("; ");
+      const output = await ctx.ssh.withSsh(host, async (conn) => {
+        const prefix = tailscaleAuthKey ? `$env:DHD_TS_KEY = '${tailscaleAuthKey.replace(/'/g, "''")}'; ` : "";
+        return execCommand(conn, powershellCommand(prefix + script), { timeoutMs: 180_000 });
+      });
+      const infoLine = output.stdout.split(/\r?\n/).find((line) => line.startsWith("ZEROTIER_INFO=")) ?? "";
+      const nodeId = infoLine.replace("ZEROTIER_INFO=", "").trim().split(/\s+/)[2] ?? "";
+      let zerotierPending = !zerotierApiToken;
+      if (zerotierApiToken && nodeId) {
+        try {
+          await authorizeZeroTierMember(ZEROTIER_NETWORK_ID, nodeId, zerotierApiToken);
+          zerotierPending = false;
+        } catch {
+          zerotierPending = true;
+        }
+      }
+      if (zerotierPending) skipped.push("ZeroTier pending approval");
+      if (settings.tailscaleAuthKey && tailscaleAuthKey === settings.tailscaleAuthKey) {
+        await ctx.connectivity.set({ tailscaleAuthKey: "" });
+      }
+      await ctx.dc2.markBundled(host.id, zerotierPending);
+      const redacted = output.stdout
+        .split(tailscaleAuthKey || "\u0000")
+        .join("[redacted]")
+        .split(zerotierApiToken || "\u0000")
+        .join("[redacted]");
+      res.json({
+        ok: true,
+        skipped,
+        zerotierPending,
+        output: redacted,
+      });
     } catch (err) {
       next(err);
     }

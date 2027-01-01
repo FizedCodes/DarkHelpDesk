@@ -39,13 +39,13 @@ The IPv6 tunnel is kept up continuously:
 ssh -N -R 127.0.0.1:<labReversePort>:127.0.0.1:<hostSshPort> -p 47822 dhd-dc2@[Lab IPv6]
 ```
 
-Default Lab target: `[2600:4040:7cd9:7100::110]` port `47822`. The address or hostname is configurable in Settings and in the installer zip, because the ISP prefix can change. Those settings live in `config/connectivity.json`. Startup does not write them into `config/dashboard.json`.
+Default Lab target: `[2600:4040:7cd9:7100::110]` port `47822`. The address or hostname is configurable in Settings and in the installer bat, because the ISP prefix can change. Those settings live in `config/connectivity.json`. Startup does not write them into `config/dashboard.json`.
 
 SSH options: `ExitOnForwardFailure=yes`, `ServerAliveInterval=30`, `ServerAliveCountMax=3`, `StrictHostKeyChecking=yes`, `AddressFamily=inet6`, per-host key, reconnect with capped backoff.
 
 If the PC has no working IPv6, the agent reports `IPv6 unavailable` and retries occasionally without flooding the log.
 
-At most two live paths are used: mesh and IPv6.
+LAN, Tailscale, ZeroTier, and the IPv6 reverse tunnel stay live in parallel. Up to three live tunnels is allowed.
 
 Lab host keys are pinned in `known_hosts`:
 
@@ -74,7 +74,16 @@ If the Lab DHD server can write that file, it appends the line itself. Otherwise
 
 Fleet cards show mesh up/down, IPv6 tunnel up/down/unavailable, last seen, and which path the session is using.
 
-**Install DHD Connectivity Agent** downloads a per-PC zip: self-elevating `.bat`, service binary, config, and keypair. Double-click once on the target PC. Setup also installs or enables Windows OpenSSH Server if it is missing, so DHD still works over the mesh.
+**Install DHD Connectivity Agent** downloads one self-contained `Install-DHD-Connectivity-Agent.bat` for that PC. The bat embeds the service binary, config, per-host keypair, and Lab host-key pins. Double-click once on the target PC. Setup also installs or enables Windows OpenSSH Server if it is missing, so DHD still works over the mesh.
+
+The installer detects Tailscale, ZeroTier, IPv6, and Lab LAN, then chooses the legs:
+
+- Lab on the LAN: install and join Tailscale and ZeroTier, plus the IPv6 reverse tunnel if IPv6 works.
+- Lab remote and IPv6 works: set up the IPv6 reverse SSH link only. **Finish onboarding (add mesh leg)** later pushes Tailscale and ZeroTier over that link.
+- Lab remote, IPv6 off, mesh already installed: use the mesh already on the PC.
+- Lab remote, IPv6 off, no mesh: the installer asks for ZeroTier or Tailscale.
+
+Tailscale join uses a one-time pre-authorized auth key, or a Tailscale API token that mints one key per bat. ZeroTier auto-authorizes when a Central API token is saved in `config/connectivity.json`; otherwise the fleet shows **ZeroTier pending approval**. Those secrets stay in `config/connectivity.json` and are redacted in API responses and logs.
 
 **Reconnect mesh** is manual only. After a confirm dialog, Lab tells the agent (over whichever path is up, normally the IPv6 tunnel) to restart ZeroTier One and/or Tailscale, then shows the result. This is the only way the mesh gets restarted.
 
@@ -82,8 +91,8 @@ Fleet cards show mesh up/down, IPv6 tunnel up/down/unavailable, last seen, and w
 
 ## Operator steps
 
-1. Build the service binary with `scripts/build-connectivity-agent.sh` on the machine that generates installer zips.
-2. Confirm Lab IPv6 host/port in Settings. Update them if the ISP prefix changes, then regenerate installer zips.
-3. On each owner PC, download the zip and double-click `Install-DHD-Connectivity-Agent.bat` once.
-4. If Lab did not append the authorized_keys line, append the line from the zip README to `C:/ProgramData/ssh/dhd-dc2_authorized_keys` and keep the SYSTEM+Administrators ACL.
+1. Build the service binary with `scripts/build-connectivity-agent.sh` on the machine that generates installer bats.
+2. Confirm Lab IPv6 host/port and the Tailscale/ZeroTier secrets in Settings. Update them if the ISP prefix changes, then regenerate installer bats.
+3. On each owner PC, download `Install-DHD-Connectivity-Agent.bat` and double-click it once.
+4. If Lab did not append the authorized_keys line, append the line shown in Settings to `C:/ProgramData/ssh/dhd-dc2_authorized_keys` and keep the SYSTEM+Administrators ACL.
 5. Do not deploy or reconfigure Lab from this change.

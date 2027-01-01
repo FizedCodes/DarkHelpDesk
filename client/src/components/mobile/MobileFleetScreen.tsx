@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { api } from "../../api";
+import { api, downloadPost } from "../../api";
 import { formatLastCheck, formatLastSeen, formatLockPill } from "../../fleetFormat";
 import { mobileDrillHref } from "../../mobileShell";
 import type { DeviceIdentity, FriendHost, HostInput, ZeroTierMember } from "../../types";
@@ -9,12 +9,10 @@ import { useConfirm } from "../ConfirmDialog";
 import { HostForm } from "../HostForm";
 import { useHosts } from "../HostContext";
 import { LAN_SCAN_STAGES, StageLoader } from "../StageLoader";
-import { HeadlessOnboardModal } from "../HeadlessOnboardModal";
 import { LanDiscoveryPanel } from "../LanDiscoveryPanel";
 import { LanExpiryBadge } from "../LanExpiryBadge";
 import { ProgressBanner } from "../ProgressBanner";
 import { RevokeSupportModal } from "../RevokeSupportModal";
-import { SetupScriptModal } from "../SetupScriptModal";
 import { useLanFleet } from "../useLanFleet";
 
 export function MobileFleetScreen({
@@ -178,12 +176,6 @@ export function MobileFleetScreen({
           <button className="btn text-xs" onClick={() => void lan.scanLan()} disabled={lan.scanning}>
             {lan.scanning ? "Scanning..." : "Scan LAN"}
           </button>
-          <button className="btn text-xs" onClick={() => lan.setSetupOpen(true)}>
-            Setup Script (.bat)
-          </button>
-          <button className="btn text-xs" onClick={() => lan.openOnboard()}>
-            Headless Onboard
-          </button>
         </div>
         <ProgressBanner active={refreshing} label="Probing SSH reachability for every PC" />
         <ProgressBanner active={discovering} label="Fetching authorized ZeroTier members" />
@@ -197,7 +189,6 @@ export function MobileFleetScreen({
             sshUser={lan.sshUser}
             onSshUser={lan.setSshUser}
             onAdd={(device) => void lan.addLanHost(device)}
-            onHeadless={(device) => lan.openOnboard(`${device.ip}:22`, lan.sshUser)}
             onClose={lan.closeDevices}
           />
         ) : null}
@@ -242,6 +233,7 @@ export function MobileFleetScreen({
                       })()}
                       {devices[host.id]?.lidClosed === true ? <span className="badge">Lid Closed</span> : null}
                       {devices[host.id]?.displayOff === true && devices[host.id]?.lidClosed !== true ? <span className="badge">Display Off</span> : null}
+                      {host.dc2?.zerotierPending ? <span className="badge">ZeroTier pending approval</span> : null}
                     </div>
                     <span className="mobile-chevron" aria-hidden="true">
                       ›
@@ -259,6 +251,29 @@ export function MobileFleetScreen({
                 </div>
                 {menuHostId === host.id ? (
                   <div className="mt-2 flex flex-wrap gap-2" onClick={(event) => event.stopPropagation()}>
+                    <button
+                      className="btn text-xs"
+                      onClick={() => {
+                        void downloadPost(`/api/hosts/${host.id}/dc2/installer`, "Install-DHD-Connectivity-Agent.bat").catch((err) =>
+                          setError(err instanceof Error ? err.message : String(err)),
+                        );
+                      }}
+                    >
+                      Install DHD Connectivity Agent
+                    </button>
+                    <button
+                      className="btn text-xs"
+                      onClick={() => {
+                        void api<{ ok: boolean; skipped?: string[] }>(`/api/hosts/${host.id}/connectivity/finish-onboarding`, { method: "POST" })
+                          .then((data) => {
+                            setError(data.skipped?.length ? data.skipped.join(" ") : null);
+                            void reloadHosts();
+                          })
+                          .catch((err) => setError(err instanceof Error ? err.message : String(err)));
+                      }}
+                    >
+                      Finish onboarding (add mesh leg)
+                    </button>
                     <button className="btn text-xs" onClick={() => setEditing(host)}>
                       Edit
                     </button>
@@ -374,21 +389,6 @@ export function MobileFleetScreen({
         </div>
       ) : null}
 
-      {lan.setupOpen ? <SetupScriptModal onClose={() => lan.setSetupOpen(false)} /> : null}
-      {lan.onboardOpen ? (
-        <HeadlessOnboardModal
-          initialTarget={lan.onboardTarget}
-          initialUsername={lan.onboardUsername}
-          sshKeyPath={lan.sshKeyPath}
-          onClose={lan.closeOnboard}
-          onLinked={reloadHosts}
-          onOpenConsole={(host) => {
-            setHost(host.id);
-            navigate(mobileDrillHref(host.id, "console"));
-            lan.closeOnboard();
-          }}
-        />
-      ) : null}
       {lan.revokeHost ? (
         <RevokeSupportModal host={lan.revokeHost} onClose={() => lan.setRevokeHost(null)} onDone={reloadHosts} />
       ) : null}

@@ -11,6 +11,9 @@ export interface ConnectivitySettings {
   labHostKey: string;
   sshUser: string;
   reversePortStart: number;
+  tailscaleAuthKey: string;
+  tailscaleApiToken: string;
+  zerotierApiToken: string;
 }
 
 const settingsSchema = z.object({
@@ -22,6 +25,9 @@ const settingsSchema = z.object({
   labHostKey: z.string().trim().max(2000).default(""),
   sshUser: z.string().trim().min(1).max(64).default("dhd-dc2"),
   reversePortStart: z.coerce.number().int().min(1024).max(65535).default(23000),
+  tailscaleAuthKey: z.string().max(500).default(""),
+  tailscaleApiToken: z.string().max(500).default(""),
+  zerotierApiToken: z.string().max(500).default(""),
 });
 
 export const DEFAULT_CONNECTIVITY: ConnectivitySettings = {
@@ -33,7 +39,26 @@ export const DEFAULT_CONNECTIVITY: ConnectivitySettings = {
   labHostKey: "",
   sshUser: "dhd-dc2",
   reversePortStart: 23000,
+  tailscaleAuthKey: "",
+  tailscaleApiToken: "",
+  zerotierApiToken: "",
 };
+
+export function redactConnectivity(settings: ConnectivitySettings) {
+  return {
+    labIpv6Host: settings.labIpv6Host,
+    labIpv6Port: settings.labIpv6Port,
+    labZeroTierIp: settings.labZeroTierIp,
+    labTailscaleHost: settings.labTailscaleHost,
+    labProbePort: settings.labProbePort,
+    labHostKeyConfigured: Boolean(settings.labHostKey),
+    sshUser: settings.sshUser,
+    reversePortStart: settings.reversePortStart,
+    tailscaleAuthKeyConfigured: Boolean(settings.tailscaleAuthKey),
+    tailscaleApiTokenConfigured: Boolean(settings.tailscaleApiToken),
+    zerotierApiTokenConfigured: Boolean(settings.zerotierApiToken),
+  };
+}
 
 const DASHBOARD_DC2_KEYS = [
   "dc2LabIpv6Host",
@@ -112,6 +137,15 @@ export class ConnectivityStore {
       const tmp = `${this.settingsPath}.${process.pid}.tmp`;
       await fs.writeFile(tmp, `${JSON.stringify(settings, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
       await fs.rename(tmp, this.settingsPath);
+      if (process.platform === "win32") {
+        const { execFile } = await import("node:child_process");
+        const { promisify } = await import("node:util");
+        try {
+          await promisify(execFile)("icacls", [this.settingsPath, "/inheritance:r", "/grant:r", "SYSTEM:F", "Administrators:F"]);
+        } catch {
+          // Keep the file even if ACL tightening is unavailable in this environment.
+        }
+      }
     });
     await this.writeChain;
   }

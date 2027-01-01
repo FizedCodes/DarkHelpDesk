@@ -8,7 +8,7 @@ const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 describe("v1.24.19 LAN tunnel router preview", () => {
   it("bumps the app to 1.24.19 and keeps the SSH write side open for preview", async () => {
-    expect(APP_VERSION).toBe("1.24.28");
+    expect(APP_VERSION).toBe("1.24.29");
     const proxy = await readFile(path.join(root, "server/src/remote/proxy.ts"), "utf8");
     expect(proxy).toContain("holdUpstreamOpen");
     expect(proxy).toContain("request-sent");

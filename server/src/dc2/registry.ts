@@ -14,6 +14,7 @@ const hostRecordSchema = z.object({
   provisionToken: z.string().min(8),
   createdAt: z.string().min(1),
   lastBundleAt: z.string().nullable().default(null),
+  zerotierPending: z.boolean().default(false),
   lastAgentStatus: z
     .object({
       meshUp: z.boolean().optional(),
@@ -63,16 +64,20 @@ export class Dc2Registry {
         createdAt: new Date().toISOString(),
         lastBundleAt: null,
         lastAgentStatus: null,
+        zerotierPending: false,
       };
       hosts.push(record);
       return record;
     });
   }
 
-  async markBundled(hostId: string): Promise<void> {
+  async markBundled(hostId: string, zerotierPending = false): Promise<void> {
     await this.mutate((hosts) => {
       const record = hosts.find((host) => host.hostId === hostId);
-      if (record) record.lastBundleAt = new Date().toISOString();
+      if (record) {
+        record.lastBundleAt = new Date().toISOString();
+        record.zerotierPending = zerotierPending;
+      }
       return record;
     });
   }
