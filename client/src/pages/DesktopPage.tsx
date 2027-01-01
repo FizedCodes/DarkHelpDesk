@@ -233,6 +233,7 @@ export function DesktopPage({
   const [priorityMode, setPriorityMode] = useState<PriorityMode>(() => queryPriority.mode ?? defaultPriorityMode(featureFlags().viewerPriority));
   const [followIndex, setFollowIndex] = useState<number | null>(() => (queryPriority.mode !== "pin" ? queryPriority.monitor : null));
   const [pinIndex, setPinIndex] = useState<number | null>(() => queryPriority.monitor);
+  const pinMonitorIdRef = useRef<string | null>(null);
   const [viewZoomed, setViewZoomed] = useState(false);
   const [splitRatio, setSplitRatio] = useState(SPLIT_DEFAULT);
   const [fitMode, setFitMode] = useState<FitMode>("window");
@@ -408,12 +409,16 @@ export function DesktopPage({
   const applyMonitorList = (next: MonitorBounds[], options: { live?: boolean; fromStreamer?: boolean } = {}) => {
     const sorted = sortMonitorsByPhysical(next);
     if (!shouldAcceptMonitorList(monitorsRef.current, sorted, options)) return;
-    // Keep the streamer's capture order for packet, keyframe, and stats indexes.
-    // The tile grid still uses the physical sort.
-    streamerMonitorsRef.current = next;
+    // Only a streamer list is in capture order. An SSH list is already sorted by
+    // physical position, and using that order sends pin and caps to the wrong display.
+    if (options.fromStreamer) streamerMonitorsRef.current = next;
     monitorsRef.current = sorted;
     setMonitors(sorted);
     setMonitor((prev) => resolveSelectedMonitor(prev, sorted));
+    if (options.fromStreamer && pinMonitorIdRef.current) {
+      const pinned = streamerMonitorIndex(next, pinMonitorIdRef.current);
+      if (pinned >= 0) setPinIndex(pinned);
+    }
   };
   const captureIndexOf = (id: string) => {
     const index = streamerMonitorIndex(streamerMonitorsRef.current, id);
@@ -1639,7 +1644,8 @@ export function DesktopPage({
 
   useEffect(() => {
     if (status !== "Live") return;
-    webrtcRef.current?.send({ type: "priority", priorityMonitor: resolvedPriority.send, priorityMode });
+    const priorityId = resolvedPriority.send == null ? undefined : captureMonitors()[resolvedPriority.send]?.id;
+    webrtcRef.current?.send({ type: "priority", priorityMonitor: resolvedPriority.send, priorityMode, monitor: priorityId });
   }, [status, resolvedPriority.send]);
 
   const catchingUp = Boolean(
@@ -2424,6 +2430,7 @@ export function DesktopPage({
                         event.preventDefault();
                         event.stopPropagation();
                         setPriorityMode("pin");
+                        pinMonitorIdRef.current = item.id;
                         setPinIndex(captureIndexOf(item.id));
                       }}
                     >
@@ -2609,6 +2616,7 @@ export function DesktopPage({
                         event.preventDefault();
                         event.stopPropagation();
                         setPriorityMode("pin");
+                        pinMonitorIdRef.current = item.id;
                         setPinIndex(captureIndexOf(item.id));
                       }}
                     >

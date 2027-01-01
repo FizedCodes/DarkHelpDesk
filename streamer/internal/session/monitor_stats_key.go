@@ -13,6 +13,21 @@ func MonitorStatsIndex(monitors []protocol.Monitor, id string) int {
 	return -1
 }
 
+// ResolveMonitorIndex prefers the monitor id. The integer index is used only
+// when the id is absent, because a physically sorted viewer index is not the
+// streamer's capture index.
+func ResolveMonitorIndex(monitors []protocol.Monitor, id string, index *int) int {
+	if id != "" {
+		if found := MonitorStatsIndex(monitors, id); found >= 0 {
+			return found
+		}
+	}
+	if index != nil {
+		return *index
+	}
+	return -1
+}
+
 // KeyMonitorStats stores each capture monitor's stats under its capture index
 // and under its monitor id, so a physically sorted tile can look the row up by id.
 func KeyMonitorStats[T any](monitors []protocol.Monitor, byIndex map[int]T) map[string]T {

@@ -6,6 +6,44 @@ import (
 	"darkhelpdesk/streamer/internal/protocol"
 )
 
+func TestPinCapStatsAndTrackFollowMonitorIDWhenEnumerationSwaps(t *testing.T) {
+	laptopFirst := []protocol.Monitor{
+		{ID: "monitor-1", Name: `\\.\DISPLAY1`, X: 0, Y: 0},
+		{ID: "monitor-2", Name: `\\.\DISPLAY4`, X: -1920, Y: 0},
+	}
+	externalFirst := []protocol.Monitor{
+		{ID: "monitor-1", Name: `\\.\DISPLAY4`, X: -1920, Y: 0},
+		{ID: "monitor-2", Name: `\\.\DISPLAY1`, X: 0, Y: 0},
+	}
+	for _, monitors := range [][]protocol.Monitor{laptopFirst, externalFirst} {
+		pinnedID := ""
+		for _, mon := range monitors {
+			if mon.Name == `\\.\DISPLAY4` {
+				pinnedID = mon.ID
+			}
+		}
+		index := ResolveMonitorIndex(monitors, pinnedID, nil)
+		if index < 0 || monitors[index].ID != pinnedID || monitors[index].Name != `\\.\DISPLAY4` {
+			t.Fatalf("pin id %s resolved to %+v in %+v", pinnedID, monitors[index], monitors)
+		}
+		if got := MonitorFPSCapForLoad(true, index, index, 60, InactiveFPSCap, true, false); got != 60 {
+			t.Fatalf("pinned %s cap=%d want 60", pinnedID, got)
+		}
+		other := 1 - index
+		if got := MonitorFPSCapForLoad(true, other, index, 60, InactiveFPSCap, true, false); got != 10 {
+			t.Fatalf("unpinned %s cap=%d want 10", monitors[other].ID, got)
+		}
+		stats := KeyMonitorStats(monitors, map[int]string{index: "pinned-track", other: "background-track"})
+		if stats[pinnedID] != "pinned-track" {
+			t.Fatalf("stats for %s = %q", pinnedID, stats[pinnedID])
+		}
+		// The packet tag is the capture index. The tile that shows that track is the same id.
+		if monitors[index].ID != pinnedID {
+			t.Fatalf("track %d landed on %s, want %s", index, monitors[index].ID, pinnedID)
+		}
+	}
+}
+
 func TestMonitorStatsKeyFollowsCaptureOrderNotPhysicalOrder(t *testing.T) {
 	// EnumDisplayMonitors listed the laptop first. The external panel sits to
 	// the left, so a physical sort puts DISPLAY4 at tile 0.

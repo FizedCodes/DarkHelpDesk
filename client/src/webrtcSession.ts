@@ -737,7 +737,7 @@ export async function attachWebrtcViewer(options: {
 
   const canvasForMonitor = (monitorIndex: number): HTMLCanvasElement => {
     if (activeMonitor === "all") {
-      const id = streamMonitors[monitorIndex]?.id ?? monitors[monitorIndex]?.id;
+      const id = streamMonitors[monitorIndex]?.id;
       if (id) {
         const tile = options.stage?.querySelector(`canvas[data-monitor-id="${id}"]`);
         if (tile instanceof HTMLCanvasElement) return tile;
@@ -1550,6 +1550,8 @@ export async function attachWebrtcViewer(options: {
     setInputContext: (next) => {
       if (next.monitors) {
         monitors = next.monitors;
+        // Capture order is the packet index. A physically sorted list would draw
+        // the track onto the wrong tile.
         if (streamMonitors.length === 0) streamMonitors = next.monitors;
       }
       if (next.monitor) activeMonitor = next.monitor;

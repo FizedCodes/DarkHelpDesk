@@ -542,7 +542,7 @@ func (s *Server) handleMessage(writer *packetWriter, msg protocol.Message) {
 			diag.Printf("capture scope monitor=%s path=%s", msg.Monitor, s.CapturePath())
 		}
 	case "priority":
-		s.applyViewerPriority(writer, msg.PriorityMonitor, msg.PriorityMode)
+		s.applyViewerPriority(writer, s.resolvePriorityIndex(msg.Monitor, msg.PriorityMonitor), msg.PriorityMode)
 	case "ping":
 		// Bypass the JSON queue so stream RTT is not inflated by a waiting video write slot.
 		writer.writeJSONNow(protocol.Message{Type: "pong", CapturePath: s.CapturePath()})
@@ -1458,6 +1458,19 @@ func (s *Server) currentActiveMonitor() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.currentActiveMonitorLocked()
+}
+
+func (s *Server) resolvePriorityIndex(monitorID string, index *int) *int {
+	if monitorID == "" || s.cap == nil {
+		return index
+	}
+	for i, mon := range s.cap.Monitors() {
+		if mon.ID == monitorID {
+			resolved := i
+			return &resolved
+		}
+	}
+	return index
 }
 
 func (s *Server) applyViewerPriority(writer *packetWriter, index *int, mode string) {

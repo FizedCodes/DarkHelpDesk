@@ -18,6 +18,24 @@ export function monitorStatRow<T>(
   return undefined;
 }
 
+export interface MonitorRoute {
+  id: string;
+  captureIndex: number;
+  tileId: string;
+  trackMonitorId: string;
+}
+
+/** Pin, cap, stats, and the video track all address the streamer capture index for this monitor id. */
+export function routeMonitorIdentity(
+  streamerOrder: Array<{ id: string }>,
+  monitorId: string,
+): MonitorRoute | null {
+  const captureIndex = streamerMonitorIndex(streamerOrder, monitorId);
+  if (captureIndex < 0) return null;
+  const trackMonitorId = streamerOrder[captureIndex]?.id ?? "";
+  return { id: monitorId, captureIndex, tileId: monitorId, trackMonitorId };
+}
+
 export function screenshotCacheUrl(hostId: string, slot: "latest" | "previous", file: string, capturedAt?: string): string {
   const url = `/api/hosts/${encodeURIComponent(hostId)}/screenshots/cache/${slot}/${encodeURIComponent(file)}`;
   return capturedAt ? `${url}?v=${encodeURIComponent(capturedAt)}` : url;
