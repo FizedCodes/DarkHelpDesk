@@ -201,6 +201,23 @@ export interface AppSettings {
   relayMode: RelayModePref;
   relayEnabled: boolean;
   silentMode: boolean;
+  snapshotRetentionDays?: number;
+}
+
+export type DashboardRole = "admin" | "operator" | "viewer";
+export type CaptureDisplayState = "Running" | "Stopped" | "Offline" | "Stale/Unknown";
+export interface CaptureJob {
+  id: string; device_id: string; desired_state: "running" | "stopped";
+  interval_seconds: number; requested_by: string; created_at: string; updated_at: string;
+}
+export interface SnapshotRecord {
+  id: string; device_id: string; capture_job_id: string; captured_at: string; received_at: string;
+  sequence: number; width: number; height: number; bytes: number; file: string;
+}
+export interface CaptureView {
+  job: CaptureJob | null; status: CaptureDisplayState; lastHeartbeatAt: string | null;
+  lastAckAt: string | null; ackedState: string | null; agentEnrolled: boolean;
+  latest: SnapshotRecord | null; retentionDays: number; role?: DashboardRole;
 }
 
 export interface SystemLoad {

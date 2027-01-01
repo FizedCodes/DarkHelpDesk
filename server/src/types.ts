@@ -48,6 +48,7 @@ export interface DashboardPrefs {
   zerotierApiToken: string;
   relayMode: RelayModePref;
   silentMode: boolean;
+  snapshotRetentionDays: number;
 }
 
 export function resolveRelayMode(prefs: Pick<DashboardPrefs, "relayMode"> | { relayMode?: string | null }): boolean {
@@ -147,6 +148,45 @@ export interface AppSettings {
   relayMode: RelayModePref;
   relayEnabled: boolean;
   silentMode: boolean;
+  snapshotRetentionDays?: number;
+}
+
+export type DashboardRole = "admin" | "operator" | "viewer";
+/** Roles that may start/stop snapshot capture. Viewers are read-only. */
+export const CAPTURE_CONTROL_ROLES: DashboardRole[] = ["admin", "operator"];
+
+export type CaptureDesiredState = "running" | "stopped";
+export type CaptureDisplayState = "Running" | "Stopped" | "Offline" | "Stale/Unknown";
+
+export interface CaptureJob {
+  id: string;
+  device_id: string;
+  desired_state: CaptureDesiredState;
+  interval_seconds: number;
+  requested_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SnapshotRecord {
+  id: string;
+  device_id: string;
+  capture_job_id: string;
+  captured_at: string;
+  received_at: string;
+  sequence: number;
+  width: number;
+  height: number;
+  bytes: number;
+  file: string;
+}
+
+export interface CaptureAuditEntry {
+  at: string;
+  device_id: string;
+  actor: string;
+  action: "capture.start" | "capture.stop" | "capture.ack" | "capture.token" | "capture.retention" | "capture.prune";
+  detail: string;
 }
 
 export interface EnvConfig {
@@ -156,6 +196,12 @@ export interface EnvConfig {
   configPath: string;
   dashboardPin: string;
   sessionSecret: string;
+  /** Optional read-only (viewer role) PIN. The main PIN is the admin/operator PIN. */
+  dashboardViewerPin?: string;
+  /** Directory for periodic snapshot capture state + images. Defaults to <logRoot>/snapshots. */
+  snapshotDir?: string;
+  /** Fallback retention when dashboard prefs have not set one. */
+  snapshotRetentionDays?: number;
   probeIntervalMs: number;
   probeTimeoutMs: number;
   dashboardPath: string;
