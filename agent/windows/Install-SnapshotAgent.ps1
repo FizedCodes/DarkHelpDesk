@@ -31,10 +31,25 @@ $agentJson = @{ serverBaseUrl = $ServerBaseUrl; deviceId = $DeviceId; token = $A
 icacls $configDir /grant 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(CI)F' 'Users:(OI)(CI)R' | Out-Null
 
 $ps = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
-if (-not (Get-Service $serviceName -ErrorAction SilentlyContinue)) {
+# powershell.exe is not a service executable (SCM error 1053 on Windows 10
+# and 11), so compile the ServiceBase host with the in-box .NET Framework
+# compiler and register that .exe as the service binary instead.
+Copy-Item "$PSScriptRoot\SnapshotServiceHost.cs" -Destination $installDir -Force
+$csc = @(
+  "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe",
+  "$env:SystemRoot\Microsoft.NET\Framework\v4.0.30319\csc.exe"
+) | Where-Object { Test-Path $_ } | Select-Object -First 1
+if (-not $csc) { throw 'csc.exe (.NET Framework 4.x) not found. It ships with Windows 10 and 11; enable .NET Framework and retry.' }
+$serviceExe = Join-Path $installDir 'DarkHelpDeskSnapshotService.exe'
+$frameworkRef = Join-Path (Split-Path $csc) 'System.ServiceProcess.dll'
+& $csc /nologo /target:exe /out:$serviceExe /reference:$frameworkRef (Join-Path $installDir 'SnapshotServiceHost.cs')
+if ($LASTEXITCODE -ne 0) { throw "Failed to compile the snapshot service host (csc exit $LASTEXITCODE)." }
+if (Get-Service $serviceName -ErrorAction SilentlyContinue) {
+  Stop-Service $serviceName -ErrorAction SilentlyContinue
+  sc.exe config $serviceName binPath= "`"$serviceExe`"" | Out-Null
+} else {
   New-Service -Name $serviceName -DisplayName 'DarkHelpDesk Snapshot Agent' `
-    -BinaryPathName "`"$ps`" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$installDir\DarkHelpDesk.SnapshotService.ps1`"" `
-    -StartupType Automatic | Out-Null
+    -BinaryPathName "`"$serviceExe`"" -StartupType Automatic | Out-Null
 }
 sc.exe failure $serviceName reset= 60 actions= restart/5000/restart/5000/restart/5000 | Out-Null
 
