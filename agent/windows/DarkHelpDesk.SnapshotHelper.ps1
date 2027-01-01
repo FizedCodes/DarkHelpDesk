@@ -4,6 +4,9 @@
 # uploaded one at a time (no overlap), and skipped when unchanged.
 param([string]$ConfigDir = "$env:ProgramData\DarkHelpDesk\SnapshotAgent")
 $ErrorActionPreference = 'Stop'
+# Windows 10 (PS 5.1 / .NET Framework) may default below TLS 1.2; Windows 11
+# already negotiates it. Pin TLS 1.2 so HTTPS uploads work the same on both.
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $config = Get-Content (Join-Path $ConfigDir 'agent.json') -Raw | ConvertFrom-Json
 $desiredPath = Join-Path $ConfigDir 'desired.json'
@@ -18,6 +21,20 @@ $appliedJob = ''
 
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
+# Without DPI awareness, Windows virtualizes screen coordinates on scaled
+# (125%/150%) displays, which are common on Windows 10 and 11 laptops.
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class SnapshotDpi {
+  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+  [DllImport("shcore.dll")] public static extern int SetProcessDpiAwareness(int value);
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+}
+"@
+try { [void][SnapshotDpi]::SetProcessDpiAwarenessContext([IntPtr](-4)) } catch {}
+try { [void][SnapshotDpi]::SetProcessDpiAwareness(2) } catch {}
+try { [void][SnapshotDpi]::SetProcessDPIAware() } catch {}
 
 function Write-HelperState([string]$State, [string]$JobId) {
   $json = @{ applied_state = $State; capture_job_id = $JobId; sequence = $sequence; pid = $PID; at = (Get-Date).ToUniversalTime().ToString('o') } | ConvertTo-Json

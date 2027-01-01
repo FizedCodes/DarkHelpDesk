@@ -4,6 +4,8 @@
 # this loop just applies the server's desired_state.
 param([string]$ConfigDir = "$env:ProgramData\DarkHelpDesk\SnapshotAgent")
 $ErrorActionPreference = 'Continue'
+# Pin TLS 1.2: Windows 10's .NET Framework default may be lower (see helper).
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $configPath = Join-Path $ConfigDir 'agent.json'
 $desiredPath = Join-Path $ConfigDir 'desired.json'
